@@ -372,6 +372,28 @@ def test_head_window_does_not_make_the_page_look_finished():
     assert (ok, reason) == (True, None)
 
 
+def test_head_boundary_recheck_does_not_reach_outside_the_windows():
+    from app.services import conditional
+
+    cap = conditional._MAX_REGEX_TEXT_CHARS
+    # "CUT" ends exactly on the head window's cut; "MIDDLE" sits between the
+    # two windows, so neither window can see it.
+    text = "a" * (cap - 3) + "CUT" + "b" * 100_000 + "MIDDLE" + "b" * 300_000
+    mid = text.index("MIDDLE")
+    assert cap < mid
+    assert mid + len("MIDDLE") < len(text) - cap
+
+    # The head hit at the cut is not a real match; a re-check that searched
+    # forward would find "MIDDLE" out in the middle of the page and report it
+    # as if a window had matched.
+    ok, reason = conditional.should_alert(
+        _monitor(alert_config={"regex_must_not_match": r"CUT$|MIDDLE"}),
+        "before",
+        text,
+    )
+    assert (ok, reason) == (True, None)
+
+
 def test_tail_window_still_honours_a_real_end_anchor():
     from app.services import conditional
 

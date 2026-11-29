@@ -71,6 +71,20 @@ def _window_search(pattern: str, text: str, pos: int, endpos: int) -> Any:
     )
 
 
+def _window_match(pattern: str, text: str, pos: int, endpos: int) -> Any:
+    """regex.match anchored at *pos*; raises regex.error / TimeoutError."""
+    # pi-lens-ignore: python-unsafe-regex - length-capped, time-bounded,
+    # auth-scoped; regex.match forwards timeout into the engine.
+    return regex.match(
+        pattern,
+        text,
+        flags=regex.IGNORECASE,
+        pos=pos,
+        endpos=endpos,
+        timeout=_BOUNDED_SEARCH_TIMEOUT,
+    )
+
+
 def _bounded_search(pattern: str, text: str) -> bool | None:
     """regex.search with caps; None if invalid, oversized or timed out.
 
@@ -93,13 +107,17 @@ def _bounded_search(pattern: str, text: str) -> bool | None:
         if found is None:
             continue
         if endpos < length and found.end() == endpos:
-            # The head window stops mid-page, so ``$``/``\\Z`` can match at
-            # the cut even though the page continues. Ask again from the same
-            # start against the real end of the text.
+            # The head window stops mid-page, so ``$``/``\Z`` can match at
+            # the cut even though the page continues. Anchored at the head
+            # match's own start, ask whether *that* span is what the real end
+            # completes — a search here would let a match from the middle of
+            # the page (outside both windows) stand in for it.
             try:
-                found = _window_search(pattern, text, found.start(), length)
+                found = _window_match(pattern, text, found.start(), length)
             except (regex.error, TimeoutError):
                 return None
+            if found is not None and found.end() != length:
+                found = None
         if found is not None:
             return True
     return False
