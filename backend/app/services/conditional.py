@@ -37,18 +37,38 @@ _MAX_REFINE_CHARS = 16_000
 _BOUNDED_SEARCH_TIMEOUT = 0.05
 
 
-def _search_windows(text: str) -> tuple[str, ...]:
-    """The text windows a rule is matched against.
+def _search_spans(text: str) -> tuple[tuple[int, int], ...]:
+    """The ``(pos, endpos)`` windows a rule is matched against.
 
     Long pages are searched at both ends. Nav and boilerplate sit at the top,
     while the footer, price block and form a rule is usually authored against
     sit at the bottom — a head-only window made those rules unmatchable once
     the page passed ``_MAX_REGEX_TEXT_CHARS``.
+
+    The windows are offsets into the whole text, not slices: the engine keeps
+    seeing the real string, so ``^``, ``\\A`` and a lookbehind mean what they
+    mean on the full page instead of matching (or failing) at an artificial
+    window edge.
     """
     text = text or ""
-    if len(text) <= _MAX_REGEX_TEXT_CHARS:
-        return (text,)
-    return (text[:_MAX_REGEX_TEXT_CHARS], text[-_MAX_REGEX_TEXT_CHARS:])
+    length = len(text)
+    if length <= _MAX_REGEX_TEXT_CHARS:
+        return ((0, length),)
+    return ((0, _MAX_REGEX_TEXT_CHARS), (length - _MAX_REGEX_TEXT_CHARS, length))
+
+
+def _window_search(pattern: str, text: str, pos: int, endpos: int) -> Any:
+    """regex.search over one window; raises regex.error / TimeoutError."""
+    # pi-lens-ignore: python-unsafe-regex - length-capped, time-bounded,
+    # auth-scoped; regex.search forwards timeout into the engine.
+    return regex.search(
+        pattern,
+        text,
+        flags=regex.IGNORECASE,
+        pos=pos,
+        endpos=endpos,
+        timeout=_BOUNDED_SEARCH_TIMEOUT,
+    )
 
 
 def _bounded_search(pattern: str, text: str) -> bool | None:
@@ -56,37 +76,80 @@ def _bounded_search(pattern: str, text: str) -> bool | None:
 
     Each window is bounded by ``_MAX_REGEX_TEXT_CHARS`` and by
     ``_BOUNDED_SEARCH_TIMEOUT``, so the worst case for a pathological pattern
-    is two timed-out searches instead of one.
+    is two timed-out searches instead of one. ``endpos`` makes ``$`` report the
+    end of the *window*, so a hit ending exactly on the head window's cut is
+    re-checked against the real end of the text: a rule that needs the page end
+    still matches there, a coincidence at the cut does not.
     """
+    text = text or ""
     if len(pattern) > _MAX_PATTERN_LEN:
         return None
-    for window in _search_windows(text):
+    length = len(text)
+    for pos, endpos in _search_spans(text):
         try:
-            # pi-lens-ignore: python-unsafe-regex - length-capped, time-bounded,
-            # auth-scoped; regex.search forwards timeout into the engine.
-            found = regex.search(
-                pattern,
-                window,
-                flags=regex.IGNORECASE,
-                timeout=_BOUNDED_SEARCH_TIMEOUT,
-            )
+            found = _window_search(pattern, text, pos, endpos)
         except (regex.error, TimeoutError):
             return None
+        if found is None:
+            continue
+        if endpos < length and found.end() == endpos:
+            # The head window stops mid-page, so ``$``/``\\Z`` can match at
+            # the cut even though the page continues. Ask again from the same
+            # start against the real end of the text.
+            try:
+                found = _window_search(pattern, text, found.start(), length)
+            except (regex.error, TimeoutError):
+                return None
         if found is not None:
             return True
     return False
 
 
+# Slice comparison runs in C, so a long shared prefix or suffix costs a few
+# memcmp-class calls instead of a Python-level loop over every character.
+_TRIM_CHUNK_CHARS = 4096
+
+
+def _common_prefix_len(a: str, b: str) -> int:
+    limit = min(len(a), len(b))
+    matched = 0
+    while matched < limit:
+        step = min(_TRIM_CHUNK_CHARS, limit - matched)
+        if a[matched : matched + step] != b[matched : matched + step]:
+            break
+        matched += step
+    # Narrow the first differing chunk one character at a time.
+    while matched < limit and a[matched] == b[matched]:
+        matched += 1
+    return matched
+
+
+def _common_suffix_len(a: str, b: str, limit: int) -> int:
+    la, lb = len(a), len(b)
+    matched = 0
+    while matched < limit:
+        step = min(_TRIM_CHUNK_CHARS, limit - matched)
+        a_tail = a[la - matched - step : la - matched]
+        b_tail = b[lb - matched - step : lb - matched]
+        if a_tail != b_tail:
+            break
+        matched += step
+    while matched < limit and a[la - 1 - matched] == b[lb - 1 - matched]:
+        matched += 1
+    return matched
+
+
 def _trim_common(a: str, b: str) -> tuple[str, str]:
-    """Strip shared prefix and suffix in O(n)."""
-    prefix = 0
-    min_len = min(len(a), len(b))
-    while prefix < min_len and a[prefix] == b[prefix]:
-        prefix += 1
-    suffix = 0
-    rem_min = min_len - prefix
-    while suffix < rem_min and a[len(a) - 1 - suffix] == b[len(b) - 1 - suffix]:
-        suffix += 1
+    """Strip the shared prefix and suffix without a per-character loop.
+
+    The scan used to compare every character in Python; on a long body that is
+    identical apart from one edit, that was the most expensive part of
+    evaluating ``min_diff_chars`` for it. Slice comparisons do the same work in
+    C, one 4 KB chunk at a time.
+    """
+    limit = min(len(a), len(b))
+    prefix = _common_prefix_len(a, b)
+    suffix = _common_suffix_len(a, b, limit - prefix)
     a_mid = a[prefix : len(a) - suffix] if suffix else a[prefix:]
     b_mid = b[prefix : len(b) - suffix] if suffix else b[prefix:]
     return a_mid, b_mid

@@ -142,8 +142,11 @@ def purge_expired_snapshots(
         for run in runs:
             run.snapshot_id = None
         # Null out change event previous-snapshot refs (SET NULL, nullable).
-        # new_snapshot refs can no longer dangle here: referenced snapshots
-        # are skipped above, so events are never deleted by retention.
+        # A ``new_snapshot`` ref cannot dangle here either: a snapshot an
+        # event still points at is skipped above, and events that aged out
+        # (``change_event_retention_days``) were already purged at the top of
+        # this pass, before the snapshot query. ``NotificationOutbox`` survives
+        # both: its ``change_event_id`` is SET NULL.
         for ce in db.scalars(
             select(ChangeEvent).where(ChangeEvent.previous_snapshot_id == snap.id)
         ).all():

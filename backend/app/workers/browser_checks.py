@@ -37,6 +37,10 @@ def run_browser_check(run_id: str) -> None:
             from app.workers.checks import run_http_check
 
             run.status = RunStatus.QUEUED.value
+            # Restart the reaper's QUEUED clock: the browser backlog this
+            # message waited in is gone, and the HTTP queue has its own, far
+            # tighter cutoff — the old queued_at would read as a stuck run.
+            run.queued_at = datetime.now(UTC)
             bounced[0] = True
             db.commit()
             run_http_check.send(run_id)

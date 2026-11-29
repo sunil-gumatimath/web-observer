@@ -100,12 +100,28 @@ def test_reaper_gives_a_stale_plain_http_browser_row_the_http_grace(monkeypatch)
 # ---------------------------------------------------------------------------
 
 
-class _RetentionDB:
-    """Session double: records bulk DELETEs and ORM deletes."""
+def _bound_cutoff(stmt) -> datetime | None:
+    """The datetime a retention DELETE binds — the cutoff it filters on."""
+    from sqlalchemy.dialects import postgresql
 
-    def __init__(self, *, snapshots, referenced_ids):
+    params = stmt.compile(dialect=postgresql.dialect()).params
+    for value in params.values():
+        if isinstance(value, datetime):
+            return value
+    return None
+
+
+class _RetentionDB:
+    """Session double: records bulk DELETEs and ORM deletes.
+
+    ``execute`` counts the seeded events the statement's own bound cutoff would
+    delete, so the fixture cannot report a purge the query would not perform.
+    """
+
+    def __init__(self, *, snapshots, referenced_ids, events=()):
         self.snapshots = snapshots
         self.referenced_ids = referenced_ids
+        self.events = list(events)
         self.executed = []
         self.deleted = []
         self.committed = False
@@ -119,12 +135,15 @@ class _RetentionDB:
         if "FROM monitor_runs" in text:
             return _Scalars([])
         if "FROM change_events" in text:
-            return _Scalars([])
+            return _Scalars([e for e in self.events if e.previous_snapshot_id is not None])
         raise AssertionError(f"unexpected statement: {text[:200]}")
 
     def execute(self, stmt, *_a, **_k):
         self.executed.append(stmt)
-        return SimpleNamespace(rowcount=1)
+        cutoff = _bound_cutoff(stmt)
+        if cutoff is None:
+            return SimpleNamespace(rowcount=0)
+        return SimpleNamespace(rowcount=sum(1 for e in self.events if e.created_at < cutoff))
 
     def delete(self, obj):
         self.deleted.append(obj)
@@ -155,6 +174,15 @@ def _snapshot(days_old: int):
     )
 
 
+def _event(days_old: int):
+    return SimpleNamespace(
+        id=uuid4(),
+        created_at=datetime.now(UTC) - timedelta(days=days_old),
+        previous_snapshot_id=None,
+        new_snapshot_id=uuid4(),
+    )
+
+
 def test_change_events_are_purged_and_their_snapshots_freed(monkeypatch):
     from app.services import retention
 
@@ -165,7 +193,7 @@ def test_change_events_are_purged_and_their_snapshots_freed(monkeypatch):
     snap = _snapshot(60)
     # The event that pinned this snapshot aged out earlier in the same pass,
     # so nothing references the snapshot any more.
-    db = _RetentionDB(snapshots=[snap], referenced_ids=[])
+    db = _RetentionDB(snapshots=[snap], referenced_ids=[], events=[_event(400)])
 
     result = retention.purge_expired_snapshots(db)  # type: ignore[arg-type]
 
@@ -174,6 +202,28 @@ def test_change_events_are_purged_and_their_snapshots_freed(monkeypatch):
     assert snap in db.deleted
     assert "change_events" in str(db.executed[0])
     assert "created_at <" in str(db.executed[0])
+
+
+def test_change_event_inside_the_window_is_not_deleted(monkeypatch):
+    from app.services import retention
+
+    monkeypatch.setattr(retention, "get_settings", _retention_settings)
+    monkeypatch.setattr(retention, "delete_object", lambda key: None)
+    monkeypatch.setattr(retention, "object_exists", lambda key: False)
+
+    snap = _snapshot(60)
+    recent = _event(30)
+    db = _RetentionDB(snapshots=[snap], referenced_ids=[], events=[recent])
+
+    result = retention.purge_expired_snapshots(db)  # type: ignore[arg-type]
+
+    # The DELETE still runs with the cutoff from the settings, and an event
+    # inside the 365-day window survives it. Counting against the bound cutoff
+    # is what makes this fail if the fixture just reports a fixed row count.
+    assert "change_events" in str(db.executed[0])
+    assert _bound_cutoff(db.executed[0]) is not None
+    assert result.events_deleted == 0
+    assert result.snapshots_deleted == 1
 
 
 def test_change_event_retention_zero_keeps_events_forever(monkeypatch):
@@ -260,3 +310,123 @@ def test_short_page_thresholds_unchanged():
         "USD 24.99",
     )
     assert ok is True
+
+
+# ---------------------------------------------------------------------------
+# #93 follow-up — offsets, not slices, so window edges are not string edges
+# ---------------------------------------------------------------------------
+
+
+def _page_with_marker_at_tail_start() -> str:
+    """A page whose tail window begins exactly with ``MARKER``."""
+    from app.services import conditional
+
+    cap = conditional._MAX_REGEX_TEXT_CHARS
+    return "a" * cap + "MARKER" + "z" * (cap - 6)
+
+
+def test_tail_window_does_not_create_a_fake_string_start():
+    from app.services import conditional
+
+    text = _page_with_marker_at_tail_start()
+
+    # Slicing the window made the marker look like the start of the string, so
+    # a start-anchored exclusion below suppressed every alert on the page.
+    for pattern in ("^MARKER", r"\AMARKER"):
+        ok, reason = conditional.should_alert(
+            _monitor(alert_config={"regex_must_not_match": pattern}),
+            "before",
+            text,
+        )
+        assert (ok, reason) == (True, None), pattern
+
+
+def test_lookbehind_sees_text_before_the_window():
+    from app.services import conditional
+
+    text = _page_with_marker_at_tail_start()
+
+    # The marker is the first character of the tail window but is preceded by
+    # "a" on the page; a slice dropped that character, so the lookbehind
+    # failed and a must_match rule suppressed a genuine match.
+    ok, reason = conditional.should_alert(
+        _monitor(alert_config={"regex_must_match": "(?<=a)MARKER"}),
+        "before",
+        text,
+    )
+    assert (ok, reason) == (True, None)
+
+
+def test_head_window_does_not_make_the_page_look_finished():
+    from app.services import conditional
+
+    cap = conditional._MAX_REGEX_TEXT_CHARS
+    # "CUT" ends exactly at the head window's cut, and the page continues.
+    text = "a" * (cap - 3) + "CUT" + "b" * 500
+
+    ok, reason = conditional.should_alert(
+        _monitor(alert_config={"regex_must_not_match": r"CUT$"}),
+        "before",
+        text,
+    )
+    assert (ok, reason) == (True, None)
+
+
+def test_tail_window_still_honours_a_real_end_anchor():
+    from app.services import conditional
+
+    cap = conditional._MAX_REGEX_TEXT_CHARS
+    text = "z" * (cap * 2) + " CLOSED"
+
+    ok, reason = conditional.should_alert(
+        _monitor(alert_config={"regex_must_match": r"CLOSED$"}),
+        "before",
+        text,
+    )
+    assert (ok, reason) == (True, None)
+
+
+# ---------------------------------------------------------------------------
+# #88 follow-up — a bounce restarts the reaper's QUEUED clock
+# ---------------------------------------------------------------------------
+
+
+def test_browser_bounce_restarts_the_reaper_clock(monkeypatch):
+    from app.workers import browser_checks, checks
+
+    stale = datetime.now(UTC) - timedelta(minutes=30)
+    run = SimpleNamespace(
+        id=uuid4(),
+        monitor_id=uuid4(),
+        status=RunStatus.QUEUED.value,
+        queued_at=stale,
+    )
+    # js_required on a readme monitor: the API rejects the combination now,
+    # but a row written before that guard existed still carries it.
+    monitor = SimpleNamespace(id=run.monitor_id, mode="readme", js_required=True)
+    sent: list[str] = []
+    bounced: list[bool] = []
+
+    monkeypatch.setattr(
+        checks,
+        "run_http_check",
+        SimpleNamespace(send=lambda rid: sent.append(rid)),
+    )
+    monkeypatch.setattr(
+        browser_checks,
+        "capture_run_screenshot",
+        SimpleNamespace(send=lambda rid: sent.append(f"shot:{rid}")),
+    )
+
+    def _execute(run_id, fetch_fn, *, pre_run_hook=None, worker_label=""):
+        bounced.append(pre_run_hook(monitor, run, SimpleNamespace(commit=lambda: None)))
+
+    monkeypatch.setattr(browser_checks, "execute_monitored_run", _execute)
+
+    browser_checks.run_browser_check.fn(str(run.id))
+
+    assert bounced == [True]
+    assert sent == [str(run.id)]
+    # The run waited 30 minutes in the browser backlog; the HTTP worker's
+    # 2-minute cutoff would read that as a stuck run unless the clock restarts.
+    assert run.queued_at > stale

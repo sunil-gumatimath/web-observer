@@ -462,6 +462,10 @@ class NotificationOutbox(Base):
     __table_args__ = (
         UniqueConstraint("idempotency_key", name="uq_outbox_idempotency"),
         Index("ix_outbox_status_available", "status", "available_at"),
+        # Deleting a change event (retention, or a monitor/workspace cascade)
+        # applies ON DELETE SET NULL to every outbox row pointing at it;
+        # without this index that is a sequential scan of the outbox per event.
+        Index("ix_notification_outbox_change_event_id", "change_event_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
