@@ -92,6 +92,30 @@ PLAIN_HTTP_MODES: frozenset[str] = frozenset(
     )
 )
 
+
+def needs_browser(monitor: Any) -> bool:
+    """True when this monitor's checks must run on the browser (Playwright) queue.
+
+    The mode decides first, the flag second. ``js_required`` only means
+    something for a mode whose fetch actually renders the page: a monitor whose
+    mode is in :data:`PLAIN_HTTP_MODES` is fetched over plain HTTP by its
+    worker whatever the stored flag says, so routing it to ``browser_checks``
+    would only bounce it back to ``http_checks`` — one wasted round trip per
+    run, and (on a row written before the API rejected the combination) an
+    idle Playwright launch charged against the browser quota.
+
+    Every routing decision derives from this helper instead of testing
+    ``js_required`` inline, so the queue, the worker bounce and the reaper's
+    browser grace window cannot disagree.
+    """
+    mode = getattr(monitor, "mode", None)
+    if mode in PLAIN_HTTP_MODES:
+        return False
+    if mode == MonitorMode.VISUAL.value:
+        return True
+    return bool(getattr(monitor, "js_required", False))
+
+
 # List modes where an empty item list is a legitimate, readable result
 # ("everything was removed") rather than a broken extraction: a list_items
 # selector that matches nothing, a site_links sitemap that parses with no

@@ -288,7 +288,7 @@ Staging/production are not configured (hosting config removed).
 ## 9. Release basics
 
 - Migrations via Alembic (`alembic upgrade head`) — the schema's only source of truth
-  (head revision: `017_workspace_created_indexes`)
+  (head revision: `018_normalize_plain_http_js`)
 - Health/readiness probes (`/health`, `/ready`)
 - Prometheus metrics (`/metrics`, rate limited to 30/minute, cached for 30s):
   monitors total, runs and changes in the last 24h, outbox and webhook backlog
@@ -377,16 +377,18 @@ only caches once a public hostname and `CACHE_HOST` are configured.
 | Screenshot objects | 30 days (`SNAPSHOT_RETENTION_DAYS` for unreferenced; 90 days via `SNAPSHOT_OBJECT_RETENTION_DAYS` for change-referenced) |
 | Snapshots (DB rows) | 30 days (`SNAPSHOT_RETENTION_DAYS`) — **but** a snapshot still referenced as a change event's `new_snapshot` keeps its DB row & preview |
 | Monitor runs | 90 days (`RUN_RETENTION_DAYS`) |
-| Change events | **Never purged** by `retention_job`. Since migration `015` a change event's `run_id` is `SET NULL`, so run cleanup no longer destroys the alerts inbox, and a snapshot referenced as a change's `new_snapshot` is explicitly retained. |
+| Change events | 365 days (`CHANGE_EVENT_RETENTION_DAYS`; `0` keeps them forever). Since migration `015` a change event's `run_id` is `SET NULL`, so run cleanup does not destroy the alerts inbox. A snapshot referenced as a change's `new_snapshot` is kept while its event lives, and becomes purgeable with the normal snapshot window once the event ages out — events are deleted first, in the same pass. |
 | Outbox / deliveries | Not purged by `retention_job` |
 
 User delete monitor → delete associated history + enqueue object deletes.
 
-> Retention is deliberately biased towards keeping the inbox: a change event
-> without its snapshot is still a usable record (title, impact, summary, diff
-> summary), while losing a change event loses user-visible history.
-> See `backend/app/services/retention.py` and
-> `backend/tests/test_retention_events.py`.
+> Retention is deliberately biased towards keeping the inbox: events outlive
+> their snapshots by an order of magnitude, and a change event without its
+> snapshot is still a usable record (title, impact, summary, diff summary).
+> `CHANGE_EVENT_RETENTION_DAYS=0` removes the ceiling entirely.
+> See `backend/app/services/retention.py`,
+> `backend/tests/test_retention_events.py` and
+> `backend/tests/test_issue_fixes_88_93.py`.
 
 ## 14. Observability correlation IDs
 

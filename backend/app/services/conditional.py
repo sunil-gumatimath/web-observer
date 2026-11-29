@@ -37,24 +37,44 @@ _MAX_REFINE_CHARS = 16_000
 _BOUNDED_SEARCH_TIMEOUT = 0.05
 
 
+def _search_windows(text: str) -> tuple[str, ...]:
+    """The text windows a rule is matched against.
+
+    Long pages are searched at both ends. Nav and boilerplate sit at the top,
+    while the footer, price block and form a rule is usually authored against
+    sit at the bottom — a head-only window made those rules unmatchable once
+    the page passed ``_MAX_REGEX_TEXT_CHARS``.
+    """
+    text = text or ""
+    if len(text) <= _MAX_REGEX_TEXT_CHARS:
+        return (text,)
+    return (text[:_MAX_REGEX_TEXT_CHARS], text[-_MAX_REGEX_TEXT_CHARS:])
+
+
 def _bounded_search(pattern: str, text: str) -> bool | None:
-    """regex.search with caps; None if invalid, oversized or timed out."""
+    """regex.search with caps; None if invalid, oversized or timed out.
+
+    Each window is bounded by ``_MAX_REGEX_TEXT_CHARS`` and by
+    ``_BOUNDED_SEARCH_TIMEOUT``, so the worst case for a pathological pattern
+    is two timed-out searches instead of one.
+    """
     if len(pattern) > _MAX_PATTERN_LEN:
         return None
-    try:
-        # pi-lens-ignore: python-unsafe-regex - length-capped, time-bounded,
-        # auth-scoped; regex.search forwards timeout into the engine.
-        return (
-            regex.search(
+    for window in _search_windows(text):
+        try:
+            # pi-lens-ignore: python-unsafe-regex - length-capped, time-bounded,
+            # auth-scoped; regex.search forwards timeout into the engine.
+            found = regex.search(
                 pattern,
-                text[:_MAX_REGEX_TEXT_CHARS],
+                window,
                 flags=regex.IGNORECASE,
                 timeout=_BOUNDED_SEARCH_TIMEOUT,
             )
-            is not None
-        )
-    except (regex.error, TimeoutError):
-        return None
+        except (regex.error, TimeoutError):
+            return None
+        if found is not None:
+            return True
+    return False
 
 
 def _trim_common(a: str, b: str) -> tuple[str, str]:
@@ -132,14 +152,20 @@ def _changed_char_count(before: str, after: str) -> int:
     rewrite — including the common price case ``"USD 19.99" -> "USD 24.99"``,
     which would let ``min_diff_chars`` suppress a genuine price move. Counting
     the non-equal opcodes measures the real size of the edit instead.
+
+    The shared prefix/suffix is trimmed on the *full* text before the size cap
+    applies, so an edit at the tail of a long page (footer, price block) is
+    still measured. Capping first compared two identical head windows and
+    reported 0 changed characters for exactly those edits. ``_trim_common`` is
+    one linear pass, which is cheaper than the diff it saves.
     """
     if before == after:
         return 0
-    a = (before or "")[:_MAX_DIFF_COMPARE_CHARS]
-    b = (after or "")[:_MAX_DIFF_COMPARE_CHARS]
-    a_mid, b_mid = _trim_common(a, b)
+    a_mid, b_mid = _trim_common(before or "", after or "")
     if not a_mid and not b_mid:
         return 0
+    a_mid = a_mid[:_MAX_DIFF_COMPARE_CHARS]
+    b_mid = b_mid[:_MAX_DIFF_COMPARE_CHARS]
     if max(len(a_mid), len(b_mid)) <= _EXACT_DIFF_CHARS:
         return _exact_char_diff(a_mid, b_mid)
     return _tokenized_diff_count(a_mid, b_mid)

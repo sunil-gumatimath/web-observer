@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import Monitor, MonitorRun
-from app.models.entities import RunStatus
+from app.models.entities import RunStatus, needs_browser
 from app.services.run_reaper import reap_stuck_runs
 from app.services.usage import QuotaExceeded, assert_can_run_check
 from app.services.webhooks import reap_stuck_webhook_deliveries
@@ -159,13 +159,13 @@ def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
                     slot.isoformat(),
                 )
                 continue
-            needs_browser = bool(monitor.js_required or monitor.mode == "visual")
-            claimed.append((run.id, needs_browser))
+            browser_required = needs_browser(monitor)
+            claimed.append((run.id, browser_required))
             logger.info(
                 "enqueued monitor_id=%s run_id=%s browser=%s next_run_at=%s",
                 monitor.id,
                 run.id,
-                needs_browser,
+                browser_required,
                 monitor.next_run_at.isoformat(),
             )
 

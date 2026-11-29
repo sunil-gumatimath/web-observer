@@ -19,7 +19,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
 from app.models import Monitor, MonitorRun
-from app.models.entities import RunStatus
+from app.models.entities import RunStatus, needs_browser
 from app.services.failure_notify import record_run_outcome
 
 logger = logging.getLogger(__name__)
@@ -86,9 +86,10 @@ def reap_stuck_runs(db: Session) -> int:
         # (and RUNNING runs) keep the tight threshold.
         if old_status == RunStatus.QUEUED.value:
             _m = db.get(Monitor, run.monitor_id)
-            _is_browser = bool(getattr(_m, "js_required", False)) or (
-                getattr(_m, "mode", "") == "visual"
-            )
+            # Shared routing predicate: a plain-HTTP mode never takes the
+            # browser queue, whatever a stale js_required says, so it must not
+            # get the wider browser grace window either.
+            _is_browser = needs_browser(_m)
             if _is_browser and (now - (run.queued_at or now)) < timedelta(
                 minutes=STUCK_QUEUED_BROWSER_MINUTES
             ):

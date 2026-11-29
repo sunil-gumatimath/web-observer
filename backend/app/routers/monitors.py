@@ -38,6 +38,7 @@ from app.models.entities import (
     PLAIN_HTTP_MODES,
     VALUE_MODES,
     RunStatus,
+    needs_browser as monitor_needs_browser,
 )
 from app.rate_limit import limiter
 from app.schemas import (
@@ -568,7 +569,7 @@ def create_monitor(
         try:
             enqueue_check(
                 str(immediate_run.id),
-                needs_browser=bool(monitor.js_required or monitor.mode == "visual"),
+                needs_browser=monitor_needs_browser(monitor),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("create_auto_run_enqueue_failed monitor_id=%s error=%s", monitor.id, exc)
@@ -1378,7 +1379,7 @@ def manual_run(
             raise HTTPException(status_code=429, detail=str(exc)) from exc
 
         now = datetime.now(UTC)
-        needs_browser = bool(monitor.js_required or monitor.mode == "visual")
+        needs_browser = monitor_needs_browser(monitor)
 
         active = db.scalar(
             select(MonitorRun)
