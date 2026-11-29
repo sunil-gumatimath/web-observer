@@ -39,9 +39,7 @@ from app.models.entities import (
     VALUE_MODES,
     RunStatus,
 )
-from app.models.entities import (
-    needs_browser as monitor_needs_browser,
-)
+from app.models.entities import needs_browser as monitor_needs_browser
 from app.rate_limit import limiter
 from app.schemas import (
     AlertInboxItem,
