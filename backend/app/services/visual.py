@@ -580,6 +580,10 @@ def capture_with_provider_fallback(
             extract_html=extract_html,
         )
     except FetchError as exc:
+        # A missing clip selector is a content/selector outcome ("region
+        # missing"), not a transient block — do not burn provider credits on it.
+        if exc.code == "clip_selector_not_found":
+            raise
         from app.services import context_dev
 
         if not context_dev.is_configured():

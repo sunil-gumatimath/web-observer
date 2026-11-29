@@ -183,10 +183,11 @@ def run_browser_check(run_id: str) -> None:
 
     # Best-effort preview screenshot for the finished run (see
     # capture_run_screenshot). No-ops for visual mode (the check stored
-    # its own capture), failed runs, and monitors with screenshots off.
-    # A plain-HTTP job bounced to the HTTP worker above must not launch
-    # Chromium here just to screenshot a sitemap/feed/README.
-    if rerouted_mode[0] in PLAIN_HTTP_MODES:
+    # its own capture — or recorded a missing clip region), failed runs, and
+    # monitors with screenshots off. A plain-HTTP job bounced to the HTTP
+    # worker above must not launch Chromium here just to screenshot a
+    # sitemap/feed/README.
+    if rerouted_mode[0] in PLAIN_HTTP_MODES or rerouted_mode[0] == "visual":
         logger.debug("run_screenshot_skipped rerouted_mode=%s", rerouted_mode[0])
         return
     try:
@@ -327,7 +328,7 @@ def capture_run_screenshot(run_id: str) -> None:
         if monitor is None:
             logger.warning("screenshot_monitor_missing run_id=%s", run_id)
             return
-        if not monitor.screenshots_enabled:
+        if monitor.mode == "visual" or not monitor.screenshots_enabled:
             return
         screenshot_path = f"screenshots/{monitor.id}/{run.id}.png"
         if object_exists(screenshot_path):

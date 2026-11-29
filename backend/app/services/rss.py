@@ -44,8 +44,10 @@ def _belongs_to_feed(node: ET.Element, parent_ns: str, root_ns: str) -> bool:
     return not namespace or namespace in (parent_ns, root_ns, _ATOM_NS_LOWER)
 
 
-def _atom_entry_fields(entry: ET.Element, root_ns: str) -> tuple[str, str, str]:
-    """Return ``(title, link, entry_id)`` for one Atom ``<entry>``.
+def _extract_entry_fields(
+    entry: ET.Element, root_ns: str, *, prefer_text_link: bool = False
+) -> tuple[str, str, str]:
+    """Return ``(title, link, entry_id)`` for one Atom ``<entry>`` or RSS ``<item>``.
 
     The first value of each field wins, so document order stays meaningful:
     the entry's own (alternate/unspecified) link beats a ``rel="self"`` one
@@ -65,8 +67,9 @@ def _atom_entry_fields(entry: ET.Element, root_ns: str) -> tuple[str, str, str]:
             if value and not title:
                 title = value
         elif name == "link":
-            # Atom puts the target in ``href``; some producers wrap it in text.
-            href = (child.attrib.get("href") or "").strip() or (child.text or "").strip()
+            href_attr = (child.attrib.get("href") or "").strip()
+            text_val = (child.text or "").strip()
+            href = (text_val or href_attr) if prefer_text_link else (href_attr or text_val)
             if not href:
                 continue
             rel = (child.attrib.get("rel") or "").strip().lower()
@@ -113,7 +116,7 @@ def extract_rss_items(text: str, *, include_identity: bool = False) -> list[str]
         if not entries:
             entries = [e for e in root.iter() if _local_name(e.tag) == "entry"]
         for entry in entries:
-            title, link, entry_id = _atom_entry_fields(entry, root_ns)
+            title, link, entry_id = _extract_entry_fields(entry, root_ns, prefer_text_link=False)
             label = title or entry_id or link
             if not label:
                 continue
@@ -123,40 +126,7 @@ def extract_rss_items(text: str, *, include_identity: bool = False) -> list[str]
         for node in root.iter():
             if _local_name(node.tag) != "item":
                 continue
-            item_ns = _split_tag(node.tag)[0]
-            title = ""
-            link = ""
-            fallback_link = ""
-            guid = ""
-            for child in node:
-                if not _belongs_to_feed(child, item_ns, root_ns):
-                    continue
-                name = _local_name(child.tag)
-                if name == "title":
-                    value = (child.text or "").strip()
-                    if value and not title:
-                        title = value
-                elif name == "link":
-                    # RSS carries the URL as text; Atom-style href is tolerated.
-                    # Same relation policy as ``_atom_entry_fields``: a native
-                    # link or an Atom alternate wins over rel="self" no matter
-                    # where in the item the producer put them.
-                    href = (child.text or "").strip()
-                    if not href:
-                        href = (child.attrib.get("href") or "").strip()
-                    if not href:
-                        continue
-                    rel = (child.attrib.get("rel") or "").strip().lower()
-                    if rel in _ENTRY_LINK_RELS:
-                        if not link:
-                            link = href
-                    elif not fallback_link:
-                        fallback_link = href
-                elif name in ("guid", "id"):
-                    value = (child.text or "").strip()
-                    if value and not guid:
-                        guid = value
-            link = link or fallback_link
+            title, link, guid = _extract_entry_fields(node, root_ns, prefer_text_link=True)
             label = title or guid or link
             if not label:
                 continue

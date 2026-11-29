@@ -216,6 +216,8 @@ def discover_sitemap_urls(
 
     # 1) Try the configured sitemap location (when it has a path) and the
     #    standard well-known ones.
+    parsed_base = urlparse(base_url)
+    has_configured_path = bool(parsed_base.path and parsed_base.path != "/")
     candidate_locations = _local_urls(base_url)
     page_urls: list[str] = []
     child_sitemaps: list[tuple[str, int]] = []
@@ -245,7 +247,7 @@ def discover_sitemap_urls(
             return
         _record_leaf(root_tag, locs)
 
-    for loc in candidate_locations:
+    for idx, loc in enumerate(candidate_locations):
         req_timeout = _remaining_timeout()
         if req_timeout is None:
             break
@@ -261,9 +263,14 @@ def discover_sitemap_urls(
         if doc is None:
             continue
         _file_document(doc)
+        # An explicit sitemap path (e.g. /blog/sitemap.xml) that returned a
+        # real sitemap (<urlset> or <sitemapindex>, even if emptied) is
+        # authoritative — never merge or fall back to root sitemaps.
+        if has_configured_path and idx == 0 and doc[0] in ("urlset", "sitemapindex"):
+            break
 
     # 2) Fall back to robots.txt Sitemap: directives if nothing found yet.
-    if not page_urls and not child_sitemaps:
+    if not page_urls and not child_sitemaps and not empty_leaf_documents:
         robots_timeout = _remaining_timeout()
         robots_locs = (
             _robots_sitemap_urls(base_url, timeout_seconds=robots_timeout, max_bytes=max_bytes)

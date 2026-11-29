@@ -26,11 +26,13 @@ from pydantic import ValidationError
 from app.models import Monitor
 from app.models.entities import EMPTY_LIST_IS_CHANGE_MODES, PLAIN_HTTP_MODES, MonitorMode
 from app.schemas import MonitorCreate, MonitorUpdate
-from app.services import html_meta, pipeline, sitemap
+from app.services import context_dev, html_meta, pipeline, sitemap, visual
 from app.services.extract import ExtractionError
+from app.services.fetcher import FetchError
 from app.services.rss import extract_rss_items
 from app.services.sitemap import SitemapError, discover_sitemap_urls
 from app.services.visual import REGION_MISSING_MARKER
+from app.workers import browser_checks
 
 MARK = REGION_MISSING_MARKER
 
@@ -109,6 +111,12 @@ def test_discover_probes_the_configured_sitemap_path_first(monkeypatch) -> None:
         fetched.append(url)
         if url == "https://example.com/blog/sitemap.xml":
             return BLOG_URLSET
+        if url == "https://example.com/sitemap.xml":
+            return (
+                '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                "<url><loc>https://example.com/root-only</loc></url>"
+                "</urlset>"
+            )
         raise SitemapError("http_error", "HTTP 404")
 
     monkeypatch.setattr(sitemap, "_fetch_text", fake_fetch)
@@ -118,8 +126,31 @@ def test_discover_probes_the_configured_sitemap_path_first(monkeypatch) -> None:
         timeout_seconds=5,
     )
 
-    assert fetched[0] == "https://example.com/blog/sitemap.xml"
+    assert fetched == ["https://example.com/blog/sitemap.xml"]
     assert urls == ["https://example.com/blog/a", "https://example.com/blog/b"]
+
+
+def test_discover_emptied_configured_sitemap_is_not_masked_by_root(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fetched: list[str] = []
+
+    def fake_fetch(url, *, timeout_seconds, max_bytes):  # noqa: ANN001, ANN202
+        fetched.append(url)
+        if url == "https://example.com/blog/sitemap.xml":
+            return EMPTY_URLSET
+        if url == "https://example.com/sitemap.xml":
+            return BLOG_URLSET
+        if url == "https://example.com/robots.txt":
+            return "Sitemap: https://example.com/sitemap.xml\n"
+        raise SitemapError("http_error", "HTTP 404")
+
+    monkeypatch.setattr(sitemap, "_fetch_text", fake_fetch)
+
+    with pytest.raises(SitemapError) as exc:
+        discover_sitemap_urls("https://example.com/blog/sitemap.xml", timeout_seconds=5)
+    assert exc.value.code == "sitemap_empty"
+    assert fetched == ["https://example.com/blog/sitemap.xml"]
 
 
 # ---------------------------------------------------------------------------
@@ -255,6 +286,60 @@ def test_visual_region_change_returns_none_for_regular_captures() -> None:
 def test_repeated_missing_region_is_unchanged() -> None:
     """The marker digest is stable, so a still-missing region settles."""
     assert pipeline._visual_region_change(MARK, MARK, "#hero") is None
+
+
+def test_clip_selector_not_found_does_not_call_provider_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_capture(*_args, **_kwargs):  # noqa: ANN002, ANN003, ANN202
+        raise FetchError("clip_selector_not_found", "Clip selector '#hero' matched nothing")
+
+    def fail_provider(*_args, **_kwargs):  # noqa: ANN002, ANN003, ANN202
+        raise AssertionError("provider fallback must not run for a missing clip selector")
+
+    monkeypatch.setattr(visual, "capture_screenshot", fake_capture)
+    monkeypatch.setattr(context_dev, "is_configured", lambda: True)
+    monkeypatch.setattr(context_dev, "scrape_screenshot_png", fail_provider)
+
+    with pytest.raises(FetchError) as exc:
+        visual.capture_with_provider_fallback("https://example.com/", clip_selector="#hero")
+    assert exc.value.code == "clip_selector_not_found"
+
+
+def test_capture_run_screenshot_skips_visual_monitors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    from app.models.entities import RunStatus
+    from app.services import storage
+
+    run_id = uuid.uuid4()
+    monitor_id = uuid.uuid4()
+    run = SimpleNamespace(id=run_id, monitor_id=monitor_id, status=RunStatus.SUCCEEDED.value)
+    mon = SimpleNamespace(
+        id=monitor_id, mode="visual", screenshots_enabled=True, url="https://x.test"
+    )
+
+    class _DB:
+        def __enter__(self):  # noqa: ANN204
+            return self
+
+        def __exit__(self, *_args):  # noqa: ANN002, ANN204
+            return False
+
+        def get(self, model, _pk):  # noqa: ANN001, ANN204
+            return run if model.__name__ == "MonitorRun" else mon
+
+    monkeypatch.setattr(browser_checks, "SessionLocal", lambda: _DB())
+    monkeypatch.setattr(storage, "object_exists", lambda _key: False)
+    monkeypatch.setattr(
+        visual,
+        "capture_screenshot",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("must not capture visual run")),
+    )
+
+    browser_checks.capture_run_screenshot.fn(str(run_id))
 
 
 # ---------------------------------------------------------------------------
