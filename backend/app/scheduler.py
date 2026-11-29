@@ -192,9 +192,9 @@ def release_expired_logic() -> None:
 
 def _enqueue_batch(jobs: list[tuple[uuid.UUID, bool]]) -> None:
     """Best-effort enqueue per job so one broker failure does not strand the batch."""
-    for run_id, needs_browser in jobs:
+    for run_id, browser_required in jobs:
         try:
-            enqueue_check(str(run_id), needs_browser=needs_browser)
+            enqueue_check(str(run_id), needs_browser=browser_required)
         except Exception as exc:  # noqa: BLE001 - isolate broker failures per job
             logger.warning("scheduler_enqueue_failed run_id=%s error=%s", run_id, exc)
 
