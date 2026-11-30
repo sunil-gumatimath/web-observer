@@ -107,17 +107,17 @@ def _bounded_search(pattern: str, text: str) -> bool | None:
         if found is None:
             continue
         if endpos < length and found.end() == endpos:
-            # The head window stops mid-page, so ``$``/``\Z`` can match at
-            # the cut even though the page continues. Anchored at the head
-            # match's own start, ask whether *that* span is what the real end
-            # completes — a search here would let a match from the middle of
-            # the page (outside both windows) stand in for it.
+            # The head window stops mid-page, so ``$``/``\Z``/``\b`` can match
+            # at the cut even though the page continues. Anchored at the head
+            # match's own start against the full text, check whether *that*
+            # span still matches without the artificial boundary — a search
+            # here would let a match from the middle of the page stand in for
+            # it, while requiring ``found.end() == length`` would discard a
+            # normal unanchored match that happened to end at the cut.
             try:
                 found = _window_match(pattern, text, found.start(), length)
             except (regex.error, TimeoutError):
                 return None
-            if found is not None and found.end() != length:
-                found = None
         if found is not None:
             return True
     return False

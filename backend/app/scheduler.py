@@ -10,7 +10,8 @@ import random
 import signal
 import time
 import uuid
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, timedelta, tzinfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
@@ -40,15 +41,68 @@ def _handle_signal(signum: int, _frame: object) -> None:
     _running = False
 
 
-def _claim_slot(now: datetime, interval_minutes: int) -> datetime:
-    """Truncate *now* down to the monitor's schedule grid.
+def _resolve_timezone(tz_name: str | None) -> tzinfo:
+    name = (tz_name or "").strip()
+    if not name or name.upper() == "UTC":
+        return UTC
+    try:
+        return ZoneInfo(name)
+    except ZoneInfoNotFoundError:
+        logger.warning("unknown_monitor_timezone timezone=%s fallback=UTC", name)
+        return UTC
+
+
+def _claim_slot(now: datetime, interval_minutes: int, timezone: str | None = None) -> datetime:
+    """Truncate *now* down to the monitor's schedule grid in *timezone*.
 
     A retry/double-claim minutes later lands on the same slot, so the
     idempotency key derived from it is stable across duplicate claims.
     """
+    tz = _resolve_timezone(timezone)
     interval_seconds = max(int(interval_minutes or 60), 1) * 60
-    epoch = int(now.timestamp())
-    return datetime.fromtimestamp(epoch - (epoch % interval_seconds), tz=UTC)
+    if tz is UTC:
+        epoch = int(now.timestamp())
+        return datetime.fromtimestamp(epoch - (epoch % interval_seconds), tz=UTC)
+    local_now = now.astimezone(tz)
+    if interval_seconds <= 86_400:
+        local_midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
+        elapsed = max(int((local_now - local_midnight).total_seconds()), 0)
+        local_slot = local_midnight + timedelta(seconds=elapsed - (elapsed % interval_seconds))
+        return local_slot.astimezone(UTC)
+    offset = int((local_now.utcoffset() or timedelta(0)).total_seconds())
+    local_epoch = int(now.timestamp()) + offset
+    slot_epoch = (local_epoch - (local_epoch % interval_seconds)) - offset
+    return datetime.fromtimestamp(slot_epoch, tz=UTC)
+
+
+def _next_run_for_slot(
+    now: datetime, interval_minutes: int, timezone: str | None = None
+) -> datetime:
+    """Return the next schedule boundary after *now* in *timezone* (as UTC)."""
+    minutes = max(int(interval_minutes or 60), 1)
+    tz = _resolve_timezone(timezone)
+    slot = _claim_slot(now, minutes, timezone=timezone)
+    if tz is not UTC and minutes >= 1440 and minutes % 1440 == 0:
+        days = minutes // 1440
+        local_slot = slot.astimezone(tz)
+        candidate = (
+            (local_slot.replace(tzinfo=None) + timedelta(days=days))
+            .replace(tzinfo=tz)
+            .astimezone(UTC)
+        )
+        while candidate <= now:
+            local_cand = candidate.astimezone(tz)
+            candidate = (
+                (local_cand.replace(tzinfo=None) + timedelta(days=days))
+                .replace(tzinfo=tz)
+                .astimezone(UTC)
+            )
+        return candidate
+    step = timedelta(minutes=minutes)
+    candidate = slot + step
+    while candidate <= now:
+        candidate += step
+    return candidate
 
 
 def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
@@ -113,16 +167,18 @@ def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
                 continue
 
             jitter = random.randint(0, settings.scheduler_jitter_seconds)
-            interval = timedelta(minutes=monitor.schedule_interval_minutes)
+            tz_name = getattr(monitor, "timezone", None) or "UTC"
             monitor.lease_owner = _INSTANCE_ID
             monitor.lease_expires_at = lease_until
-            monitor.next_run_at = now + interval + timedelta(seconds=jitter)
+            monitor.next_run_at = _next_run_for_slot(
+                now, monitor.schedule_interval_minutes, timezone=tz_name
+            ) + timedelta(seconds=jitter)
 
             # Deterministic per (monitor, scheduled slot): a retry or a second
             # scheduler instance claiming the same slot reuses this key, so the
             # uq_monitor_run_idempotency constraint (plus the in-transaction
             # existence check below) collapses duplicates into ONE queued run.
-            slot = _claim_slot(now, monitor.schedule_interval_minutes)
+            slot = _claim_slot(now, monitor.schedule_interval_minutes, timezone=tz_name)
             idempotency_key = f"{monitor.id}:{int(slot.timestamp())}"
             existing_id = db.scalar(
                 select(MonitorRun.id).where(MonitorRun.idempotency_key == idempotency_key).limit(1)

@@ -195,7 +195,7 @@ def run_browser_check(run_id: str) -> None:
     # monitors with screenshots off. A job bounced to the HTTP worker above
     # must not launch Chromium here just to screenshot content this worker
     # never fetched.
-    if bounced[0] or rerouted_mode[0] == "visual":
+    if bounced[0] or rerouted_mode[0] is None or rerouted_mode[0] == "visual":
         logger.debug(
             "run_screenshot_skipped rerouted_mode=%s bounced=%s",
             rerouted_mode[0],
@@ -270,7 +270,11 @@ def capture_alert_screenshot(change_event_id: str) -> None:
             )
             return
         try:
-            from app.services.visual import capture_screenshot
+            from app.services.visual import (
+                MAX_SCREENSHOT_BYTES,
+                capture_screenshot,
+                encode_bounded_screenshot,
+            )
 
             # For visual monitors css_selector IS the clip region — honour it
             # so the attached screenshot matches the compared region. For other
@@ -283,10 +287,21 @@ def capture_alert_screenshot(change_event_id: str) -> None:
                 full_page=True,
                 clip_selector=clip,
             )
+            encoded = encode_bounded_screenshot(cap.png_bytes)
+            if encoded is None:
+                logger.info(
+                    "screenshot_skipped_too_large monitor_id=%s change_id=%s raw_bytes=%s limit=%s",
+                    monitor.id,
+                    change_event_id,
+                    len(cap.png_bytes),
+                    MAX_SCREENSHOT_BYTES,
+                )
+                return
+            shot_data, shot_content_type = encoded
             put_bytes(
                 key=screenshot_path,
-                data=cap.png_bytes,
-                content_type="image/png",
+                data=shot_data,
+                content_type=shot_content_type,
             )
         except Exception as exc:  # noqa: BLE001 - screenshot is advisory
             logger.warning(
@@ -346,7 +361,11 @@ def capture_run_screenshot(run_id: str) -> None:
         if object_exists(screenshot_path):
             return
         try:
-            from app.services.visual import capture_screenshot
+            from app.services.visual import (
+                MAX_SCREENSHOT_BYTES,
+                capture_screenshot,
+                encode_bounded_screenshot,
+            )
 
             cap = capture_screenshot(
                 monitor.url,
@@ -354,10 +373,21 @@ def capture_run_screenshot(run_id: str) -> None:
                 full_page=True,
                 clip_selector=None,
             )
+            encoded = encode_bounded_screenshot(cap.png_bytes)
+            if encoded is None:
+                logger.info(
+                    "run_screenshot_skipped_too_large monitor_id=%s run_id=%s raw_bytes=%s limit=%s",
+                    monitor.id,
+                    run.id,
+                    len(cap.png_bytes),
+                    MAX_SCREENSHOT_BYTES,
+                )
+                return
+            shot_data, shot_content_type = encoded
             put_bytes(
                 key=screenshot_path,
-                data=cap.png_bytes,
-                content_type="image/png",
+                data=shot_data,
+                content_type=shot_content_type,
             )
             logger.info(
                 "run_screenshot_captured monitor_id=%s run_id=%s",

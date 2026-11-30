@@ -1606,6 +1606,8 @@ def value_history(
     Other modes return an empty series — no error, so the UI can call it
     blindly.
     """
+    import math
+
     from app.schemas import ValuePoint
     from app.services.conditional import parse_monitor_value
 
@@ -1614,7 +1616,7 @@ def value_history(
         return ValueHistoryOut(monitor_id=monitor.id, mode=monitor.mode, points=[])
     rows = list(
         db.execute(
-            select(Snapshot.created_at, Snapshot.normalized_text)
+            select(Snapshot.id, Snapshot.created_at, Snapshot.parsed_value)
             .where(
                 Snapshot.monitor_id == monitor_id,
                 Snapshot.workspace_id == workspace_id,
@@ -1623,10 +1625,31 @@ def value_history(
             .limit(limit)
         ).all()
     )
+    # Lazy backfill for snapshots written before Snapshot.parsed_value existed;
+    # current checks populate it once at ingest time so normal chart loads do
+    # not pull or regex-parse up to 500 x 50k text blobs synchronously.
+    missing_ids = [snap_id for snap_id, _created_at, pv in rows if pv is None]
+    fallback_values: dict[UUID, float | None] = {}
+    if missing_ids:
+        text_rows = db.execute(
+            select(Snapshot.id, Snapshot.normalized_text).where(Snapshot.id.in_(missing_ids))
+        ).all()
+        to_backfill: list[tuple[UUID, float]] = []
+        for snap_id, text in text_rows:
+            v = parse_monitor_value(text or "", monitor.mode)
+            if v is not None and math.isfinite(v):
+                fallback_values[snap_id] = v
+                to_backfill.append((snap_id, v))
+        if to_backfill:
+            for snap_id, v in to_backfill:
+                # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+                db.execute(sa_update(Snapshot).where(Snapshot.id == snap_id).values(parsed_value=v))
+            db.commit()
+
     points = []
-    for created_at, text in reversed(rows):
-        v = parse_monitor_value(text or "", monitor.mode)
-        if v is not None and created_at is not None:
+    for snap_id, created_at, pv in reversed(rows):
+        v = pv if pv is not None else fallback_values.get(snap_id)
+        if v is not None and math.isfinite(v) and created_at is not None:
             points.append(ValuePoint(t=created_at, value=v))
     return ValueHistoryOut(monitor_id=monitor.id, mode=monitor.mode, points=points)
 
@@ -2030,9 +2053,14 @@ def mark_change_noise(
     change.is_noise = body.is_noise
     if not body.is_noise and (change.ai_summary or "").startswith("[AI triage]"):
         # A human marked this as a real signal: keep the model's own summary
-        # of what changed and drop the stale internal triage reason line.
-        lines = (change.ai_summary or "").split("\n", 1)
-        change.ai_summary = lines[1].strip() if len(lines) > 1 else ""
+        # of what changed and drop the stale internal triage reason line. When
+        # the triage note had only one line (no detail below it), keep that
+        # line minus the marker instead of blanking the summary.
+        head, _, rest = (change.ai_summary or "").partition("\n")
+        if rest.strip():
+            change.ai_summary = rest.strip()
+        else:
+            change.ai_summary = head.removeprefix("[AI triage]").strip()
     db.commit()
     db.refresh(change)
     return change

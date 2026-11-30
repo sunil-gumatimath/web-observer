@@ -452,3 +452,19 @@ def test_browser_bounce_restarts_the_reaper_clock(monkeypatch):
     # The run waited 30 minutes in the browser backlog; the HTTP worker's
     # 2-minute cutoff would read that as a stuck run unless the clock restarts.
     assert run.queued_at > stale
+
+
+def test_unanchored_match_ending_at_head_cut_still_matches():
+    """An unanchored rule ending right on the 200k cut must not be dropped."""
+    from app.services import conditional
+
+    cap = conditional._MAX_REGEX_TEXT_CHARS
+    text = "a" * (cap - 8) + "in stock" + "b" * (cap + 50_000)
+
+    for pattern in ("in stock", r"in stock.*"):
+        ok, reason = conditional.should_alert(
+            _monitor(alert_config={"regex_must_match": pattern}),
+            "out of stock",
+            text,
+        )
+        assert (ok, reason) == (True, None), pattern

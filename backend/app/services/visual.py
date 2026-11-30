@@ -135,6 +135,52 @@ class VisualCapture:
     final_url: str | None = None
 
 
+# Bounds for full-page screenshot captures and advisory preview attachments.
+# Prevents very tall pages from producing multi-megabyte PNGs per change.
+MAX_SCREENSHOT_HEIGHT_PX = 6_000
+MAX_SCREENSHOT_BYTES = 2_000_000
+
+
+def encode_bounded_screenshot(
+    png_bytes: bytes,
+    *,
+    max_bytes: int = MAX_SCREENSHOT_BYTES,
+) -> tuple[bytes, str] | None:
+    """Return ``(bytes, content_type)`` within *max_bytes*, or ``None`` if over cap.
+
+    Normal-sized captures stay PNG untouched. Oversized PNGs are re-encoded as
+    WebP/JPEG before giving up so tall-page previews remain viewable without
+    unbounded object storage growth.
+    """
+    if len(png_bytes) <= max_bytes:
+        return png_bytes, "image/png"
+    try:
+        from PIL import Image
+    except ImportError:
+        return None
+
+    try:
+        img = Image.open(io.BytesIO(png_bytes))
+        if img.mode not in ("RGB", "RGBA"):
+            img = img.convert("RGB")
+        rgb = img.convert("RGB")
+        for fmt, mime, quality in (
+            ("WEBP", "image/webp", 82),
+            ("JPEG", "image/jpeg", 82),
+            ("WEBP", "image/webp", 65),
+            ("JPEG", "image/jpeg", 65),
+        ):
+            buf = io.BytesIO()
+            target = img if fmt == "WEBP" else rgb
+            target.save(buf, format=fmt, quality=quality, optimize=True)
+            encoded = buf.getvalue()
+            if len(encoded) <= max_bytes:
+                return encoded, mime
+    except Exception as exc:  # noqa: BLE001 - best-effort compression
+        logger.warning("screenshot_compress_failed error=%s", exc)
+    return None
+
+
 # Normalized text recorded when a visual monitor's clip selector no longer
 # matches anything on the page. The watched region vanishing is a change once a
 # baseline exists, not a broken check — repeating the same marker keeps later
@@ -331,8 +377,26 @@ def _capture_screenshot_inline(
                         ) from exc
                     png = loc.screenshot(type="png")
                 else:
+                    shot_kwargs: dict[str, object] = {"type": "png", "full_page": full_page}
+                    if full_page:
+                        try:
+                            scroll_h = page.evaluate(
+                                "document.documentElement ? document.documentElement.scrollHeight : 0"
+                            )
+                            if (
+                                isinstance(scroll_h, (int, float))
+                                and scroll_h > MAX_SCREENSHOT_HEIGHT_PX
+                            ):
+                                shot_kwargs["clip"] = {
+                                    "x": 0,
+                                    "y": 0,
+                                    "width": 1280,
+                                    "height": MAX_SCREENSHOT_HEIGHT_PX,
+                                }
+                        except Exception:  # noqa: BLE001 - height probe is best-effort
+                            pass
                     try:
-                        png = page.screenshot(type="png", full_page=full_page)
+                        png = page.screenshot(**shot_kwargs)
                     except Exception as shot_exc:  # noqa: BLE001
                         logger.warning(
                             "full_page_screenshot_failed error=%s; using viewport",

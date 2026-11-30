@@ -4,6 +4,7 @@ import math
 import re
 import uuid
 from datetime import datetime
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import (
     BaseModel,
@@ -52,6 +53,19 @@ _EMAIL_ADAPTER: TypeAdapter[EmailStr] = TypeAdapter(EmailStr)
 def validate_email_address(value: str) -> str:
     """Validate and normalize an email address using Pydantic's EmailStr."""
     return str(_EMAIL_ADAPTER.validate_python(value.strip()))
+
+
+def _validate_timezone(value: str) -> str:
+    tz_name = (value or "").strip()
+    if not tz_name:
+        raise ValueError("timezone must be a valid IANA timezone (e.g. UTC, Europe/Berlin)")
+    if tz_name.upper() == "UTC":
+        return "UTC"
+    try:
+        ZoneInfo(tz_name)
+    except ZoneInfoNotFoundError as exc:
+        raise ValueError(f"unknown timezone: {tz_name}") from exc
+    return tz_name
 
 
 class HealthResponse(BaseModel):
@@ -329,6 +343,11 @@ class MonitorCreate(BaseModel):
             raise ValueError(f"schedule_interval_minutes must be >= {minimum}")
         return v
 
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, v: str) -> str:
+        return _validate_timezone(v)
+
     @model_validator(mode="after")
     def check_list_items_selector(self) -> MonitorCreate:
         if self.mode == "list_items" and not (self.css_selector or "").strip():
@@ -438,6 +457,13 @@ class MonitorUpdate(BaseModel):
         if v < minimum:
             raise ValueError(f"schedule_interval_minutes must be >= {minimum}")
         return v
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, v: str | None) -> str | None:
+        if v is None:
+            return v
+        return _validate_timezone(v)
 
     @model_validator(mode="after")
     def check_list_items_selector(self) -> MonitorUpdate:
