@@ -4,21 +4,21 @@
 
 # Web Observer
 
-> Tell me when the web pages I care about change — and clearly explain what changed.
+> Tell me when the web pages I care about change, and clearly explain what changed.
 
 Web Observer is a web change-detection and alerting platform. You create a monitor; workers check it on a schedule, hash what they see, and notify you only when a change matters.
 
-[Architecture](#architecture) · [Quick start](#quick-start) · [Documentation](docs/)
+[Architecture](#architecture) · [Get started](#get-started) · [Documentation](docs/)
 
 ## Highlights
 
-- **10 monitoring modes** — page content (including `js_required` SPAs), sitemaps, RSS/Atom, GitHub READMEs, prices, CSS-selector lists, JSON values, visual screenshots, Cloudflare security scans, and HTML/meta facts.
-- **Signal, not spam** — content-hash and perceptual-image diffs, conditional thresholds, watch-note AI triage, noise marking, adaptive intervals, and an alerts inbox.
-- **Reliable delivery** — email (Resend), Slack, Discord, HMAC-signed webhooks, and in-app alerts, driven by an outbox with bounded retries.
-- **Runs anywhere** — local processes against hosted Neon Postgres and local Redis, with opt-in $0 Cloudflare edge workers for failover fetching, share-page caching, and security verdicts.
-- **Built for teams** — workspaces, RBAC, audit log, API keys, invite links, public share pages, and per-workspace BYO keys.
+- **10 monitoring modes:** page content (including `js_required` SPAs), sitemaps, RSS/Atom, GitHub READMEs, prices, CSS-selector lists, JSON values, visual screenshots, Cloudflare security scans, and HTML/meta facts.
+- **Signal, not spam:** content-hash and perceptual-image diffs, conditional thresholds, watch-note AI triage, noise marking, adaptive intervals, and an alerts inbox.
+- **Reliable delivery:** email (Resend), Slack, Discord, HMAC-signed webhooks, and in-app alerts, driven by an outbox with bounded retries.
+- **Runs anywhere:** local processes against hosted Neon Postgres and local Redis, with opt-in $0 Cloudflare edge workers for failover fetching, share-page caching, and security verdicts.
+- **Built for teams:** workspaces, RBAC, audit log, API keys, invite links, public share pages, and per-workspace BYO keys.
 
-> **Status:** Phases 0–7 complete. Post-roadmap work added the alerts inbox, conditional thresholds, AI triage, Redis dedup caching, tags, run-log exports, brand enrichment, encrypted webhook secrets, and per-principal rate limits. Schema head: Alembic `021_snapshot_parsed_mode`. Test counts change as fixes land, so [CI](.github/workflows/ci.yml) is the source of truth.
+> **Status:** Phases 0 through 7 complete. Post-roadmap work added the alerts inbox, conditional thresholds, AI triage, Redis dedup caching, tags, run-log exports, brand enrichment, encrypted webhook secrets, and per-principal rate limits. Schema head: Alembic `021_snapshot_parsed_mode`. Test counts change as fixes land, so [CI](.github/workflows/ci.yml) is the source of truth.
 
 ## Architecture
 
@@ -28,7 +28,7 @@ Stack: **Next.js** (App Router, React 19, Clerk, Tailwind) → **FastAPI** → *
 
 ### At a glance (10-second view)
 
-The quick picture: who talks to what. The component map below expands it.
+In brief: who talks to what. The component map below expands it.
 
 ```mermaid
 flowchart LR
@@ -85,7 +85,7 @@ flowchart TB
         ST[("Snapshots<br/>./data/snapshots or S3/R2")]
     end
 
-    subgraph Edge["Cloudflare edge — opt-in, free tier"]
+    subgraph Edge["Cloudflare edge: opt-in, free tier"]
         BF["browser-failover worker<br/>edge Chromium, retry path only<br/>(dormant where workers.dev is blocked)"]
         SCS["share-cache worker<br/>caches /share/ on the app hostname (routes + CACHE_HOST)"]
         SCAN["URL Scanner<br/>security_scan verdicts"]
@@ -150,7 +150,7 @@ sequenceDiagram
     alt First success
         W->>DB: Save baseline (no alert)
     else Unchanged (hash or visual pHash)
-        W-->>UI: Quiet — adaptive interval may stretch
+        W-->>UI: Quiet, adaptive interval may stretch
     else Changed
         W->>DB: Save diff + AI summary (thresholds + noise triage applied)
         W->>Q: Enqueue notifications
@@ -168,9 +168,9 @@ flowchart LR
     B -->|yes| FAIL["Run failed<br/>logged; failure alert after N"]
     B -->|no| C["Hash content"]
     C --> D{"First success?"}
-    D -->|yes| BASE["Baseline — no alert"]
+    D -->|yes| BASE["Baseline, no alert"]
     D -->|no| E{"Hash / visual pHash<br/>same as previous?"}
-    E -->|yes| SAME["Unchanged — no alert"]
+    E -->|yes| SAME["Unchanged, no alert"]
     E -->|no| F{"Conditional thresholds +<br/>watch-note AI triage"}
     F -->|"noise or below threshold"| NOISE["Held in Alerts inbox<br/>is_noise=true · no notify"]
     F -->|signal| CHANGE["Change event<br/>diff + AI summary<br/>+ screenshot if enabled"]
@@ -180,7 +180,7 @@ flowchart LR
 <details>
 <summary><strong>Under the hood (for contributors)</strong></summary>
 
-- Workers are Python `dramatiq` on four queues — `http_checks`, `browser_checks`, `notifications`, `ai_enrichment` — via `RedisBroker`; alerts fan out from `NotificationOutbox` / `WebhookDelivery` rows with at-least-once sends (`max_retries=5`).
+- Workers are Python `dramatiq` on four queues via `RedisBroker`: `http_checks`, `browser_checks`, `notifications`, `ai_enrichment`. Alerts fan out from `NotificationOutbox` / `WebhookDelivery` rows with at-least-once sends (`max_retries=5`).
 - Due-monitor claiming is Postgres-driven (`FOR UPDATE SKIP LOCKED`, 60s lease + jitter), so schedulers never double-claim. `run_reaper` recovers stuck runs, and terminal writes are fenced (`UPDATE ... WHERE status = 'running'`) so no reaper or late exception can overwrite a committed run state.
 - Snapshots store raw HTML + normalized text with a SHA256 `content_hash`; visual mode uses SHA512-based pHash (256 bits, threshold 8). Change rows carry `is_noise` / `is_read`; webhooks are HMAC-signed with encrypted secrets.
 - Rate limits use Redis counters per verified principal (or IP), failing open to in-memory counters when Redis is down. Regex rules run under a 50 ms timeout; CSS selectors (300 chars) and URLs (2048 chars) are capped at the schema and bulk-import layers.
@@ -204,22 +204,24 @@ Full diagrams: [docs/architecture.md](docs/architecture.md).
 | [docs/guides/monitoring-modes.md](docs/guides/monitoring-modes.md) | The 10 monitoring modes, options, and limits |
 | [docs/security/threat-model.md](docs/security/threat-model.md) | Security policy: SSRF, tenant isolation, out of scope |
 
-## Quick start
+Alongside the Markdown docs, the app serves in-app documentation at `/docs` (source: `frontend/src/app/(docs)/docs/page.tsx`).
+
+## Get started
 
 ### Prerequisites
 
 | Piece | This project |
 | --- | --- |
-| Database | **Neon** Postgres (or local Postgres) — `DATABASE_URL` in `backend/.env` |
+| Database | **Neon** Postgres (or local Postgres): `DATABASE_URL` in `backend/.env` |
 | Queue | **Redis** on `localhost:6379` |
-| Auth | **Clerk** — keys in `frontend/.env.local`, JWKS in `backend/.env` |
-| Email | **Resend** — optional for alerts |
+| Auth | **Clerk:** keys in `frontend/.env.local`, JWKS in `backend/.env` |
+| Email | **Resend**, optional for alerts |
 | Snapshots | Local disk (`STORAGE_BACKEND=local`) or S3-compatible storage |
-| Toolchain | Python 3.12+, Node.js 20+, Playwright Chromium for JS rendering / screenshots |
+| Toolchain | Python 3.12+, Node.js 22, Playwright Chromium for JS rendering / screenshots |
 
 ### 1. Configure environment
 
-Secrets live in gitignored env files — never commit them.
+Secrets live in gitignored env files. Never commit them.
 
 `backend/.env` (minimum):
 
@@ -278,7 +280,7 @@ python -m playwright install chromium
 cd ..\frontend; npm ci
 ```
 
-`npm ci` is CI-canonical (`bun install` also works). Python 3.12+ and Node.js 20+.
+`npm ci` is CI-canonical (`bun install` also works). Python 3.12+ and Node.js 22.
 
 ### 3. Run the stack
 
@@ -297,7 +299,7 @@ The browser worker is required for `js_required` monitors and opt-in screenshots
 
 Optional jobs for manual/non-Docker runs: `python -m app.digest_job --loop` (daily/weekly digests) and `python -m app.retention_job [--loop]` (purge old snapshots/runs).
 
-Docker alternative — one container with everything inside (includes `digest` and `retention` loops via `docker/supervisord.conf`):
+Docker alternative: one container with everything inside (includes `digest` and `retention` loops via `docker/supervisord.conf`):
 
 ```bash
 ./scripts/docker-up.sh              # build + start (API :8002, frontend :3000, workers, scheduler, digest, retention, redis)
@@ -325,18 +327,18 @@ Docker alternative — one container with everything inside (includes `digest` a
 
 ## Features
 
-A quick tour of what the platform does. Expand the reference for the full detail.
+A short tour of what the platform does. Expand the reference for the full detail.
 
 <details>
 <summary><strong>Full feature reference</strong></summary>
 
 ### Monitoring modes
 
-`page_content` (main content; `js_required` for SPAs) · `site_links` (sitemap URL set) · `rss_feed` (RSS/Atom entries) · `readme` (GitHub README via `owner/repo` or URL — GitHub API first, then bounded raw fallbacks) · `product_price` (price + currency, daily schedule by default) · `list_items` (links under a CSS selector) · `json_field` (one JSONPath-style value, e.g. `$.data.price`) · `visual` (perceptual screenshot comparison: 256-bit pHash, threshold 8, before/after slider) · `security_scan` (Cloudflare URL Scanner verdict + technology inventory; needs API token, plain HTTP only) · `html_meta` (title, meta tags, canonical/alternate URLs, JSON-LD types, script srcs; plain HTTP only). Also: point-and-click CSS-selector picker, opt-in screenshots on signal changes (every run for `visual`), watch notes, up to 10 tags, bulk CSV/JSON import/export with sitemap batch creation, adaptive scheduling, and a public status badge (`GET .../badge.svg`, no auth — the monitor UUID in the URL is the capability token). Details and limits: [docs/guides/monitoring-modes.md](docs/guides/monitoring-modes.md).
+`page_content` (main content; `js_required` for SPAs) · `site_links` (sitemap URL set) · `rss_feed` (RSS/Atom entries) · `readme` (GitHub README via `owner/repo` or URL, GitHub API first, then bounded raw fallbacks) · `product_price` (price + currency, daily schedule by default) · `list_items` (links under a CSS selector) · `json_field` (one JSONPath-style value, e.g. `$.data.price`) · `visual` (perceptual screenshot comparison: 256-bit pHash, threshold 8, before/after slider) · `security_scan` (Cloudflare URL Scanner verdict + technology inventory; needs API token, plain HTTP only) · `html_meta` (title, meta tags, canonical/alternate URLs, JSON-LD types, script srcs; plain HTTP only). Also: point-and-click CSS-selector picker, opt-in screenshots on signal changes (every run for `visual`), watch notes, up to 10 tags, bulk CSV/JSON import/export with sitemap batch creation, adaptive scheduling, chartable value history for `product_price` and `json_field` via `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/value-history`, and a public status badge (`GET .../badge.svg`, no auth, the monitor UUID in the URL is the capability token). Details and limits: [docs/guides/monitoring-modes.md](docs/guides/monitoring-modes.md).
 
 ### Change intelligence
 
-GitHub-style unified/split diffs plus readable views for list/price/value modes · optional AI summaries (heuristic default, any OpenAI-compatible gateway via `LLM_API_BASE`, catalog at `GET /api/v1/model-catalog`) · optional SubQ Decisions triage gate (`SUBQ_ENABLED`) for noise rejection, category and impact scoring before summarization · per-monitor `watch_note` relevance filter marking routine noise `is_noise=true` (held in inbox, excluded from notifications/digests, fails open on LLM error) · plain-English semantic triggers · per-monitor `alert_config` JSONB: `price_below`/`price_above` + `percent_change`, `list_min_added`/`list_min_removed`, `min_diff_chars`, regex must/must-not-match (oversized, unparseable or >50 ms regexes suppress with an explicit reason) · per-plan daily notification quotas and a 60-minute failure-notice cooldown · change Q&A (`POST /changes/{id}/ask-ai`, 5/minute) · alerts inbox with `is_read`/`is_noise` and Signal/Unread/Noise filters.
+GitHub-style unified/split diffs plus readable views for list/price/value modes · optional AI summaries (heuristic default, any OpenAI-compatible gateway via `LLM_API_BASE`, catalog at `GET /api/v1/model-catalog`) · optional SubQ Decisions triage gate (`SUBQ_ENABLED`) for noise rejection, category and impact scoring before summarization · per-monitor `watch_note` relevance filter marking routine noise `is_noise=true` (held in inbox, excluded from notifications/digests, fails open on LLM error) · plain-English semantic triggers · per-monitor `alert_config` JSONB: `price_below`/`price_above` for `product_price`, `value_below`/`value_above` for `json_field`, plus `percent_change`, `list_min_added`/`list_min_removed`, `min_diff_chars`, regex must/must-not-match (oversized, unparseable or >50 ms regexes suppress with an explicit reason) · per-plan daily notification quotas and a 60-minute failure-notice cooldown · change Q&A (`POST /changes/{id}/ask-ai`, 5/minute) · alerts inbox with `is_read`/`is_noise` and Signal/Unread/Noise filters.
 
 ### Alerting & delivery
 
@@ -352,9 +354,9 @@ RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace sw
 
 ### Cloudflare free tier (optional)
 
-Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), Browser Rendering **failover** for `js_required` fetches (local Playwright stays primary), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). The `share-cache` Worker is active on the app hostname (`app.sunilted.qzz.io/share/*`, with `CACHE_HOST`). Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
+Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), Browser Rendering **failover** for `js_required` fetches (local Playwright stays primary), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). The `share-cache` Worker is not deployed for this project, and its configuration hard-codes a third-party hostname that must be replaced before use. Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
 
-Monitor previews are snapshots from the last successful check, not live views. With `STORAGE_BACKEND=local` they live on the machine that ran the check; moving the database needs fresh runs (or S3 storage). Bot-protected, login-only, and private-network URLs can fail even if accepted — see [fetch reliability](docs/guides/monitoring-modes.md#fetch-reliability-and-previews).
+Monitor previews are snapshots from the last successful check, not live views. With `STORAGE_BACKEND=local` they live on the machine that ran the check; moving the database needs fresh runs (or S3 storage). Bot-protected, login-only, and private-network URLs can fail even if accepted. See [fetch reliability](docs/guides/monitoring-modes.md#fetch-reliability-and-previews).
 
 </details>
 
@@ -386,11 +388,11 @@ cd ..\frontend
 npm run lint; npm test; npm run build
 ```
 
-[CI](.github/workflows/ci.yml) runs backend unit + Postgres-backed integration tests, Gitleaks, and frontend type-check / lint / test / build in separate jobs. It is the source of truth for required checks and current counts.
+[CI](.github/workflows/ci.yml) has six jobs: backend, backend-integration, migrations, frontend, workers, and container. They cover backend unit and Postgres-backed integration tests, Alembic round-trip tests, frontend type-check, lint, test, build, Gitleaks, Cloudflare worker validation, and Docker image checks. The repository ruleset (`.github/rulesets/main.json`), not CI, is the source of truth for required checks. It lists five checks and omits the migrations job, so migration safety is not currently merge-blocking. CI remains the source of truth for job definitions and current test counts.
 
 ## Contributing
 
-`main` is protected by a repository ruleset (`.github/rulesets/main.json`): no force-push or branch deletion, and every change lands through a PR with all five CI jobs green. No approving review is required, but CodeRabbit comments must be addressed or resolved before merging.
+`main` is protected by a repository ruleset (`.github/rulesets/main.json`): no force-push or branch deletion, and every change lands through a PR with the five ruleset-required checks green. No approving review is required, but CodeRabbit comments must be addressed or resolved before merging.
 
 ```bash
 git switch -c my-change

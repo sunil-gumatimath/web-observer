@@ -2,12 +2,14 @@
 
 Web Observer supports **10 monitoring modes**. The authoritative list lives in
 `backend/app/models/entities.py` (`MonitorMode` / `MONITOR_MODES`); the UI
-mirror is `frontend/src/lib/modes.ts` (`MONITOR_MODE_OPTIONS`). A unit test
+mirror is `frontend/src/lib/modes.ts` (`MONITOR_MODE_OPTIONS`). Each side has a
+regression test with its own hard-coded copy of the ten modes
 (`backend/tests/test_monitor_modes_regression.py` and
-`frontend/src/lib/modes.test.ts`) guards that both stay in sync.
+`frontend/src/lib/modes.test.ts`). Nothing cross-checks the two lists, so a
+change to one must be mirrored by hand.
 
-Every mode answers the same question — *what did you extract from the URL, and
-what counts as a change?* — but they extract different things and diff them
+Every mode answers the same question, *what did you extract from the URL, and
+what counts as a change?*, but they extract different things and diff them
 differently.
 
 ---
@@ -39,15 +41,15 @@ These six keys are accepted on any monitor, on top of the per-mode keys above
 
 | Key | Effect |
 | --- | ------ |
-| `min_diff_chars` | Minimum size of the change. For `visual` it means the **perceptual distance** (pHash, or aHash for legacy snapshots) instead of a character count — and it *is* the comparison threshold, so a larger value means a coarser comparison (fewer alerts), the opposite direction to the other modes. |
+| `min_diff_chars` | Minimum size of the change. For `visual` it means the **perceptual distance** (pHash, or aHash for legacy snapshots) instead of a character count, and it *is* the comparison threshold, so a larger value means a coarser comparison (fewer alerts), the opposite direction to the other modes. |
 | `regex_must_match` | The new content must match this pattern, otherwise the change is held back. |
 | `regex_must_not_match` | If the new content matches this pattern, the change is held back. |
-| `cooldown_minutes` | Quiet period after a signal alert — no further notifications for this monitor. |
+| `cooldown_minutes` | Quiet period after a signal alert, no further notifications for this monitor. |
 | `flap_window_minutes` + `flap_max_alerts` | Flapping guard: when this many signal changes fire inside the window, alerts are bundled. |
 
 One caveat:
 
-- The regex filters are **not offered for `visual` mode** in the UI — a
+- The regex filters are **not offered for `visual` mode** in the UI, a
   screenshot's content is a hash, so a content regex can never match it.
 - For `visual`, `min_diff_chars` is a *perceptual distance* threshold, not a
   minimum edit size, so it runs in the opposite direction: a **larger** value
@@ -68,13 +70,13 @@ detected main content are not watched.
 
 - Use **Ignore selectors** / **Ignore regexes** to hide cookie banners, ad
   slots, and CSRF tokens so they don't fire false alerts.
-- Enable `js_required` for SPAs — the page is then rendered in a real browser
+- Enable `js_required` for SPAs, the page is then rendered in a real browser
   (Playwright) and the **browser worker** must be running.
 - Thresholds: `percent_change` (edited characters as a share of the longer
   snapshot; same-length rewrites count),
   `min_diff_chars`, and the two regex filters.
 - When a page is served by the Context.dev fallback the input is already
-  cleaned Markdown, so `ignore_selectors` cannot be applied there — only
+  cleaned Markdown, so `ignore_selectors` cannot be applied there, only
   `ignore_regexes` are. Ignore selectors always apply to the normal HTTP and
   browser fetches.
 
@@ -97,12 +99,12 @@ reported as a set diff, so re-ordering the sitemap is not a change.
 Scans the page for the first price-like token and normalizes it
 (`$19.99` → `USD 19.99`). Reports the price and currency when either changes.
 
-- Defaults to a **daily** schedule — price pages rarely move faster than that
+- Defaults to a **daily** schedule, price pages rarely move faster than that
   and each browser check burns quota.
 - Use the optional CSS selector to scope the price search
   (e.g. `#price, .product-price`) and avoid picking up a cross-sell widget.
   The selector (and any ignore selectors) always win over the optional
-  Context.dev structured-price provider — with a selector configured the
+  Context.dev structured-price provider, with a selector configured the
   price is read locally first and the provider is only consulted if that
   finds nothing, so scoping keeps working when the provider key is set.
 - Gets a **value-history chart** on the monitor page.
@@ -116,7 +118,7 @@ reports what was added or removed, as clickable links.
 - The **CSS selector is required** (e.g. `.post-list li a`). Use the
   point-and-click **selector picker** on the New/Edit monitor form to write it
   for you.
-- Thresholds: `list_min_added`, `list_min_removed` — e.g. alert only when at
+- Thresholds: `list_min_added`, `list_min_removed`, e.g. alert only when at
   least 3 entries were added.
 
 ### `json_field`
@@ -140,7 +142,7 @@ entries is not a change.
 
 ### `readme`
 
-Watches the `README.md` of a GitHub repository — on the default branch, or
+Watches the `README.md` of a GitHub repository, on the default branch, or
 pinned to a specific one via `/tree/<branch>` / `/blob/<branch>/...` URLs.
 
 - Accepts the `owner/repo` shorthand (`vercel/next.js`) or a full GitHub URL.
@@ -156,7 +158,7 @@ pinned to a specific one via `/tree/<branch>` / `/blob/<branch>/...` URLs.
 
 Renders the page in a browser and compares screenshots perceptually.
 
-- Forces `js_required` and `screenshots_enabled` — the browser worker is
+- Forces `js_required` and `screenshots_enabled`, the browser worker is
   required.
 - Comparison uses a **DCT pHash** (256-bit, `VISUAL_PHASH_THRESHOLD=8` bits of
   hamming distance). Snapshots captured before the pHash path existed still use
@@ -165,11 +167,11 @@ Renders the page in a browser and compares screenshots perceptually.
   which is the cheapest way to stop a rotating banner from firing alerts. If
   the region disappears after a baseline exists, the change is reported as
   **watched region missing** (and "region restored" when it comes back) rather
-  than failing every run; on the very first check a selector that matches
+  than failing every run; on the first check a selector that matches
   nothing is still an error, so a typo is visible immediately.
 - The change detail shows the two compared runs as a **before/after slider**
   (`screenshots/<monitor_id>/<run_id>.png`) with the perceptual-hash summary in
-  a collapsible panel, so you see the pixels that actually moved, not just the
+  a collapsible panel, so you see the pixels that actually moved, not only the
   latest two screenshots. One detected change is enough: the baseline comes from
   the change's `previous_snapshot_id` run, falling back to the preceding
   succeeded run when the monitor detail page has only one change recorded.
@@ -183,17 +185,17 @@ watches the security verdict.
   `CLOUDFLARE_URLSCANNER_TOKEN`. Without a token the check fails with a clear
   error (it never silently passes).
 - Failures are surfaced with filterable error codes: `scan_not_configured`
-  (no token), `scan_rejected` (the Scanner refused/aborted the target —
+  (no token), `scan_rejected` (the Scanner refused/aborted the target,
   status `failed`/`aborted`/`rejected`/`error`), `scan_task_error` (Cloudflare
   reported an unsuccessful scan, e.g. code 5021 "hostname was recently
   scanned"), `scan_error` (transient submit/result API or transport failure),
   and `read_timeout` (the scan did not finish in time).
-- The digest is one fact per line — `malicious=`, `categories=`, `tags=`,
+- The digest is one fact per line, `malicious=`, `categories=`, `tags=`,
   `task.status=`, `task.apexDomain=`, `certificate=`, `server=`, `asn=`, and
-  `tech=` — so the diff shows exactly which fact moved.
+  `tech=`, so the diff shows exactly which fact moved.
 - Volatile counters (cookie counts, link counts, performance metrics) are
   deliberately excluded so an unchanged page does not alert on noise.
-- `js_required` is rejected — the scan happens on Cloudflare's edge.
+- `js_required` is rejected, the scan happens on Cloudflare's edge.
 - Keep the interval **daily or slower**: each check is a real edge scan.
 
 ### `html_meta`
@@ -230,14 +232,14 @@ opt-in upgrades. With no key, every mode behaves exactly as documented above.
 
 | Mode | Upgrade | Trigger |
 | ---- | ------- | ------- |
-| `product_price` | Structured price/currency from Context.dev `formats.product` instead of the first price-like regex match | Every check when the key is set **and the monitor has no price selector / ignore selectors** — an explicit scope is always honoured locally first; falls back to local regex on any provider error |
+| `product_price` | Structured price/currency from Context.dev `formats.product` instead of the first price-like regex match | Every check when the key is set **and the monitor has no price selector / ignore selectors**, an explicit scope is always honoured locally first; falls back to local regex on any provider error |
 | `site_links` | URL inventory from the Map URLs endpoint when no sitemap exists | Only after the normal sitemap discovery fails; a non-empty result replaces the `no_sitemap` error |
 | `page_content` / `visual` | Markdown or screenshot capture from Context.dev | Only when the local fetch/capture fails with `bot_challenge`, `http_error` (401/403/429), `read_timeout`, or a Playwright error |
 
 The provider is best-effort: failures never fail a check that would have worked
 locally, and the original local error is preserved when the fallback also fails.
 Each successful fallback spends Context.dev credits (1 per scrape / screenshot,
-plus 1 when the product extraction succeeds), so keep schedules sane — a
+plus 1 when the product extraction succeeds), so keep schedules sane, a
 hourly monitor is roughly 720 credits/month.
 
 ## Fetch reliability and previews
@@ -257,6 +259,14 @@ You can add any public `http(s)` URL as a monitor, but a monitor only produces a
 
 If a check fails, open the monitor's run history to see the error code before debugging the preview.
 
+## Creating monitors in the UI
+
+The New monitor form has a **Use a starter template** picker with seven presets: Pricing page, Product price, Changelog, Job listings, Docs page, Site links, and README. Choosing one sets the mode and a suggested check interval, and sets the name only when the name field is still empty. These are starting points; every field remains editable before you save.
+
+The **From sitemap** tab on the same form discovers URLs from a site's sitemap and creates one monitor per selected URL. It offers seven modes: `page_content`, `site_links`, `product_price`, `list_items`, `json_field`, `visual`, and `html_meta`. The three excluded modes are `rss_feed`, `readme`, and `security_scan`. `rss_feed` needs a feed URL and `readme` needs a GitHub repository, neither of which is a page URL taken from a sitemap, so those monitors would fail on every check. `security_scan` is also left out of the import dropdown, though it stays available in the single URL create flow.
+
+Both the New and Edit monitor forms expose a **Watch note** and a **Semantic alert condition** field under Advanced options. Use the watch note to record what you care about and to focus AI summaries. The semantic alert condition needs a configured LLM and filters out non-matching changes; when AI evaluation is unavailable or fails, the change is allowed through (fail open). These fields are where you put intent that a threshold alone cannot express.
+
 ## Choosing a mode
 
 | If you want to watch... | Use |
@@ -274,5 +284,5 @@ If a check fails, open the monitor's run history to see the error code before de
 
 ## Related
 
-- [docs/architecture.md](../architecture.md) — where each mode is dispatched
-- [docs/local-dev.md](../local-dev.md) — running the workers each mode needs
+- [docs/architecture.md](../architecture.md), where each mode is dispatched
+- [docs/local-dev.md](../local-dev.md), running the workers each mode needs

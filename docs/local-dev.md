@@ -6,10 +6,10 @@
 
 You need:
 
-1. **Python 3.11+** (3.12 fine)
-2. **Node.js 20+**
-3. **PostgreSQL** — **Neon** cloud URL or local install
-4. **Redis** — local install / WSL / Memurai
+1. **Python >=3.12** (`backend/pyproject.toml`; CI pins 3.12)
+2. **Node.js 22** (Docker image and CI)
+3. **PostgreSQL**, **Neon** cloud URL or local install
+4. **Redis**, local install / WSL / Memurai
 
 Snapshots go to `./data/snapshots`.
 
@@ -57,7 +57,7 @@ DATABASE_URL=postgresql+psycopg://monitor:monitor@localhost:5432/web_observer
 
 ### Redis
 
-- Redis — local install / WSL2 / Memurai / Scoop; default `redis://localhost:6379/0`
+- Redis, local install / WSL2 / Memurai / Scoop; default `redis://localhost:6379/0`
 
 **Redis inside WSL2** (Windows host, Linux VM) needs two adjustments:
 
@@ -80,7 +80,8 @@ cd backend
 # DATABASE_URL, REDIS_URL, STORAGE_BACKEND=local, INTERNAL_API_TOKEN, Clerk JWKS
 ```
 
-`APP_ENV` controls schema bootstrap: default `development`; dev values `development`/`dev`/`local`/`test`/`testing` auto-create tables via `create_all` (see `app/main.py` lifespan), `production`/`staging` require `alembic upgrade head`. Set `APP_ENV=production` in prod.
+`APP_ENV` must be set explicitly: an unset value is treated as production, not development. Outside development the startup guards require a pinned `SECRET_KEY` and `INTERNAL_API_TOKEN` and fail closed when they are missing (`backend/app/config.py`).
+Dev values `development`/`dev`/`local`/`test`/`testing` auto-create tables via `create_all` (see `backend/app/main.py` lifespan); other values require `alembic upgrade head`. Copy `APP_ENV=development` from `.env.example` into `backend/.env` for local runs and set `APP_ENV=production` in prod.
 
 ---
 
@@ -98,7 +99,7 @@ Playwright Chromium is **required** for `js_required` monitors (checks routed to
 
 ---
 
-## 4. Start the stack — Docker, one container
+## 4. Start the stack: Docker, one container
 
 One image / one container runs the full stack via `docker/supervisord.conf` (API :8002, HTTP+notifications worker, AI enrichment worker, browser worker, scheduler, digest loop, retention loop, frontend :3000, and Redis on `127.0.0.1:6379` inside the container):
 
@@ -108,26 +109,26 @@ One image / one container runs the full stack via `docker/supervisord.conf` (API
 ./scripts/docker-up.sh down      # stop
 ```
 
-Postgres is not containerised — `DATABASE_URL` in `backend/.env` points at a managed Neon database, so no second container is needed.
+Postgres is not containerised, `DATABASE_URL` in `backend/.env` points at a managed Neon database, so no second container is needed.
 
 `NEXT_PUBLIC_*` values in `frontend/.env.local` are baked into the bundle at build time, so changes there require a rebuild: `./scripts/docker-up.sh up -d --build --force-recreate`.
 
 Or start each process manually (working directory: `backend`, except frontend):
 
 ```powershell
-# 1 — API (port must match frontend NEXT_PUBLIC_API_BASE_URL)
+# 1: API (port must match frontend NEXT_PUBLIC_API_BASE_URL)
 .\.venv\Scripts\uvicorn app.main:app --host 127.0.0.1 --port 8002
 
-# 2 — HTTP + notifications
+# 2: HTTP + notifications
 .\.venv\Scripts\dramatiq app.workers --queues http_checks notifications --processes 1 --threads 2
 # separate process for slow LLM enrichment:
 dramatiq app.workers --queues ai_enrichment --processes 1 --threads 1
 
-# 3 — Browser / JS-rendered checks (Playwright) — REQUIRED for js_required monitors
+# 3: Browser / JS-rendered checks (Playwright), REQUIRED for js_required monitors
 # Windows: always --threads 1 (sync Playwright is not multi-thread safe)
 .\.venv\Scripts\dramatiq app.workers --queues browser_checks --processes 1 --threads 1
 
-# 4 — Scheduler (scheduled checks; manual Run now works without it)
+# 4: Scheduler (scheduled checks; manual Run now works without it)
 .\.venv\Scripts\python -m app.scheduler
 ```
 
@@ -158,7 +159,7 @@ bun run dev --port 3000
 | <http://127.0.0.1:8002/ready> | DB connectivity |
 | <http://127.0.0.1:8002/metrics> | Prometheus metrics |
 
-Tables are auto-created only when APP_ENV is development/test/testing (see app/main.py lifespan); production schema is managed by Alembic migrations. Set APP_ENV=production in prod and run `alembic upgrade head`
+Tables are auto-created only when `APP_ENV` is explicitly set to a development/test value (`development`/`dev`/`local`/`test`/`testing`, see `backend/app/main.py` lifespan); other values require Alembic migrations. Keep `APP_ENV=development` in `backend/.env` for local runs. In prod set `APP_ENV=production` and run `alembic upgrade head`.
 
 ---
 
@@ -191,28 +192,37 @@ With Clerk keys set, the app requires **sign-in**; it will not fall back to the 
 
 | Capability | Endpoint / notes |
 | ------------ | ------------------ |
-| Change activity | `GET /api/v1/workspaces/{id}/changes/activity?days=14&include_noise=false` — per-day counts + per-category breakdown for the dashboard card (`days` 1–90, noise excluded by default, aggregated with SQL `GROUP BY` over the full range with no 20,000-row cap, null category → `uncategorized`) |
-| Run logs | `GET /api/v1/workspaces/{id}/runs` — workspace-wide check history with outcome (`all`/`success`/`failed`/`changed`), monitor and date filters; `backend/app/services/run_logs.py` is the shared filter source of truth |
-| Runs export | `GET /api/v1/workspaces/{id}/export/runs?format=csv\|json` — CSV/JSON export honouring the same filters as the logs list (20k-run cap, `runs.exported` audit entry) |
-| Monitor SSE stream | `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/events` — run-status/change events; 1-hour lifetime, 15s heartbeat, Redis ORM-wakeup hints from `app/services/live_events.py` (candidates: pipeline, workers, scheduler, reaper). Without Redis the publisher circuit-breaks and the stream falls back to a 1.5s poll tick |
+| Change activity | `GET /api/v1/workspaces/{id}/changes/activity?days=14&include_noise=false`, per-day counts + per-category breakdown for the dashboard card (`days` 1–90, noise excluded by default, aggregated with SQL `GROUP BY` over the full range with no 20,000-row cap, null category → `uncategorized`) |
+| Run logs | `GET /api/v1/workspaces/{id}/runs`, workspace-wide check history with outcome (`all`/`success`/`failed`/`changed`), monitor and date filters; `backend/app/services/run_logs.py` is the shared filter source of truth |
+| Runs export | `GET /api/v1/workspaces/{id}/export/runs?format=csv\|json`, CSV/JSON export honouring the same filters as the logs list (20k-run cap, `runs.exported` audit entry) |
+| Monitor SSE stream | `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/events`, run-status/change events; 1-hour lifetime, 15s heartbeat, Redis ORM-wakeup hints from `app/services/live_events.py` (candidates: pipeline, workers, scheduler, reaper). Without Redis the publisher circuit-breaks and the stream falls back to a 1.5s poll tick |
 | Bulk pause / resume | `POST /api/v1/workspaces/{id}/monitors/pause-all`, `.../resume-all` (resume re-schedules `next_run_at`) |
-| Selector preview | `POST /api/v1/workspaces/{id}/monitors/selector-preview` — sanitized HTML for the point-and-click picker |
-| Brand info | `POST /api/v1/workspaces/{id}/monitors/brand-info` — logo/title/description auto-fill |
-| Change Q&A | `POST /api/v1/workspaces/{id}/changes/{change_id}/ask-ai` — ask a question about one change (5/minute) |
-| Status badge | `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/badge.svg` — deliberately public SVG badge, no auth; both UUIDs must match and the monitor UUID acts as the capability token |
-| Value history | `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/value-history` — chartable series for `product_price` / `json_field` |
+| Sitemap discovery / bulk create | `POST /api/v1/workspaces/{id}/monitors/discover-sitemap` (read-only URL list), then `POST /api/v1/workspaces/{id}/monitors/from-sitemap` (creates selected URLs through the bulk-import pipeline) |
+| Pause / resume one monitor | `POST /api/v1/workspaces/{id}/monitors/{monitor_id}/pause`, `.../resume` (resume schedules `next_run_at` about 5s out) |
+| Selector preview | `POST /api/v1/workspaces/{id}/monitors/selector-preview`, sanitized HTML for the point-and-click picker |
+| Brand info | `POST /api/v1/workspaces/{id}/monitors/brand-info`, logo/title/description auto-fill |
+| Change Q&A | `POST /api/v1/workspaces/{id}/changes/{change_id}/ask-ai`, ask a question about one change (5/minute) |
+| Status badge | `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/badge.svg`, deliberately public SVG badge, no auth; both UUIDs must match and the monitor UUID acts as the capability token |
+| Value history | `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/value-history`: chartable series for `product_price` / `json_field` (`limit` 2-500; older snapshots are lazily backfilled from `parsed_value`) |
 | Mark all read | `POST /api/v1/workspaces/{id}/alerts/read-all` |
 | Snapshot download | `GET /api/v1/workspaces/{id}/snapshots/{snapshot_id}` |
-| Prometheus metrics | `GET /metrics` — monitors total, runs/changes in 24h, outbox and webhook backlog (30/minute) |
+| Raw snapshot | `GET /api/v1/workspaces/{id}/snapshots/{snapshot_id}/raw` (forced download with a sandboxed CSP, not an inline preview) |
+| Prometheus metrics | `GET /metrics`, monitors total, runs/changes in 24h, outbox and webhook backlog (30/minute) |
+| Model catalog | `GET /api/v1/model-catalog` (public list of selectable LLM models by provider) |
+| Usage | `GET /api/v1/workspaces/{id}/usage` (workspace usage snapshot) |
+| Billing plans / checkout | `GET /api/v1/billing/plans`, `POST /api/v1/workspaces/{id}/billing/checkout` (simulated plan change without `STRIPE_SECRET_KEY`; returns 501 when Stripe is configured) |
+| Webhook retry | `POST /api/v1/workspaces/{id}/webhook-deliveries/{delivery_id}/retry` (re-enqueues a failed or pending delivery without resetting its attempt count) |
 
 Fetch behavior worth knowing while debugging:
 
-- The SSRF-pinned fetcher tries **every** validated IP in turn — one dead CDN PoP won't fail a check; only connect-level errors trigger failover (`backend/app/services/fetcher.py:_pinned_get`).
+- The SSRF-pinned fetcher tries **every** validated IP in turn, one dead CDN PoP won't fail a check; only connect-level errors trigger failover (`backend/app/services/fetcher.py:_pinned_get`).
 - `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default branch otherwise), then fall back to raw probes bounded by a wall-clock budget (fits inside the worker's 120s time limit).
 - LLM summaries fail over across `LLM_FALLBACK_MODELS`; `none` disables failover. The catalog default is the model list of the provider that `LLM_API_BASE` points at (see `backend/app/services/model_catalog.py`).
-- The Kilo picker is a **six-model shortlist**, re-checked against the live Gateway catalog on 2026-11-18 and ranked using this app's prompts. `reflection/beam-free` is the recommended default; `nvidia/nemotron-3.5-super-vl`, `nvidia/nemotron-3-ultra`, `baidu/ernie-5.5-flash-preview`, and `particle-ai/particle-1` are verified fallbacks. `dots-studio/dots-3-note-preview` is listed but not recommended after empty Q&A/digest responses. The former default `poolside/laguna-s-2.1:free` is no longer served by Kilo. Free availability and rate limits can change; NVIDIA free endpoints have trial-use data handling terms.
+- The Kilo picker is a **six-model shortlist**, re-checked against the live Gateway catalog on 2026-11-18 and ranked using this app's prompts. `reflection/beam-free` is the recommended default; `nvidia/nemotron-3.5-super-vl:free`, `nvidia/nemotron-3-ultra-550b-a55b:free`, `baidu/ernie-5.5-flash-preview:free`, and `particle-ai/particle-1:free` are verified fallbacks. `dots-studio/dots-3-note-preview:free` is listed but not recommended after empty Q&A/digest responses. The former default `poolside/laguna-s-2.1:free` is no longer served by Kilo. Free availability and rate limits can change; NVIDIA free endpoints have trial-use data handling terms.
 - `js_required` monitors fall back to the **Cloudflare Browser Rendering Worker** when the local Playwright fetch fails (`CLOUDFLARE_BROWSER_URL` + `CLOUDFLARE_BROWSER_TOKEN`). Local stays primary so the free ~10 min/day edge-browser quota is preserved. Covered by `backend/tests/test_browser_failover.py`.
 - `security_scan` monitors run on Cloudflare's edge via the URL Scanner (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN`). With no token the check fails with a clear error instead of silently passing.
+- Scheduled checks use each monitor's `timezone` field (default `UTC`, `backend/app/models/entities.py`). The scheduler resolves IANA names, falls back to UTC for unknown names, and measures sub-daily slots in elapsed UTC seconds since local midnight so both occurrences of a repeated DST fall-back hour get distinct slots and idempotency keys (`backend/app/scheduler.py`).
+- Conditional `must_match`/`must_not_match` regexes are capped at 256 characters and 200,000 text characters, run with a 50 ms budget per window, and search both the head and tail of longer pages. A hit at a window cut is rechecked against the full text; invalid, oversized or timed-out patterns are indeterminate rather than a silent pass (`backend/app/services/conditional.py`).
 
 ### Snapshot previews on a second machine
 
@@ -287,7 +297,7 @@ Staging/production are not configured (hosting config removed).
 
 ## 9. Release basics
 
-- Migrations via Alembic (`alembic upgrade head`) — the schema's only source of truth
+- Migrations via Alembic (`alembic upgrade head`), the schema's only source of truth
   (head revision: `021_snapshot_parsed_mode`)
 - Health/readiness probes (`/health`, `/ready`)
 - Prometheus metrics (`/metrics`, rate limited to 30/minute, cached for 30s):
@@ -299,12 +309,12 @@ Staging/production are not configured (hosting config removed).
 - Webhook deliveries retry only transient failures (network errors, 408/425/429,
   5xx) with 30s → 2m → 8m → 30m backoff, honouring `Retry-After`; other 4xx
   responses fail the delivery immediately
-- Worker concurrency via env
+- Worker concurrency is fixed in `docker/supervisord.conf`: `--processes 1` with `--threads 2` for HTTP/notifications and `--threads 1` for AI and browser workers, not set via env.
 
 ## 10. Service targets
 
 The operating targets this service is held to. These are the private-beta
-acceptance thresholds, not aspirations — a regression against any of them is
+acceptance thresholds, not aspirations, a regression against any of them is
 a defect.
 
 | Metric | Target |
@@ -335,7 +345,7 @@ a defect.
 
 Per-workspace quota **values** (max monitors, checks/day, browser checks/day,
 response size, storage, deliveries/day, per-domain rate and concurrency, API
-rate limit) are not repeated here — they are configuration, and
+rate limit) are not repeated here, they are configuration, and
 [`.env.example`](../.env.example) is the source of truth for their defaults.
 The security rationale behind the limits lives in the
 [threat model](security/threat-model.md).
@@ -347,12 +357,9 @@ Two Workers live in `workers/` and are deployed separately from the app:
 | Worker | Purpose | Source |
 | ------ | ------- | ------ |
 | `browser-failover` | Edge Chromium used **only** as a failover for `js_required` fetches, after a local Playwright fetch has already failed. Free quota is ~10 min of browser time per UTC day, so local stays primary. | `workers/browser-failover/` |
-| `share-cache` | Edge cache for public share pages and Next.js static assets (`/share/`, `/_next/static/`). Deployed standalone but passes through until a route is attached **and** `CACHE_HOST` is set — the shipped `wrangler.toml` has both unset/commented. | `workers/share-cache/` |
+| `share-cache` | Stale third-party config for caching public share pages and Next.js static assets (`/share/`, `/_next/static/`). `workers/share-cache/wrangler.toml` has active routes and `CACHE_HOST` for `app.sunilted.qzz.io`, a hostname this project does not own. Replace the zone, routes and host before any deploy; this Worker is not part of the local Docker runtime. | `workers/share-cache/` |
 
-Neither Worker is required for the stack to run. If `CLOUDFLARE_BROWSER_URL` is
-unset, the failover is simply off and a failed browser check fails; it is also
-dormant by design on networks that block `*.workers.dev`. The share-cache Worker
-only caches once a public hostname and `CACHE_HOST` are configured.
+Neither Worker is required for the local Docker stack. If `CLOUDFLARE_BROWSER_URL` is unset, the failover is off and a failed browser check fails; it is also dormant by design on networks that block `*.workers.dev`. The share-cache config in `workers/share-cache/wrangler.toml` targets a hostname the project does not own and must be replaced before any deploy. Do not treat that hostname as an active site.
 
 ## 12. Secrets
 
@@ -361,9 +368,14 @@ only caches once a public hostname and `CACHE_HOST` are configured.
 | `DATABASE_URL` | api, scheduler, workers |
 | `REDIS_URL` | api, scheduler, workers |
 | `CLERK_*` | api, web |
-| `S3_*` / `R2_*` | workers, api (optional object storage) |
+| `S3_*` | api (optional object storage) |
+| `SUBQ_API_KEY` | api + workers (SubQ decisions) |
+| `CONTEXT_DEV_API_KEY` | api + workers (fetch failover and enrichment) |
+| `CLOUDFLARE_ACCOUNT_ID` | api (`security_scan` mode) |
+| `SENTRY_DSN` | api (error tracking) |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | api (billing, not wired up yet) |
 | `RESEND_API_KEY` | notification worker |
-| `SECRET_KEY` | api (encryption key + API-key HMAC — pin in production) |
+| `SECRET_KEY` | api (encryption key + API-key HMAC, pin in production) |
 | `INTERNAL_API_TOKEN` | admin |
 | `LLM_API_KEY` | api + workers (AI summaries, triage) |
 | `CLOUDFLARE_BROWSER_TOKEN` | workers (Browser Rendering failover) |
@@ -375,9 +387,9 @@ only caches once a public hostname and `CACHE_HOST` are configured.
 | ---- | ------- |
 | Raw HTML + normalized-text objects | 30 days (`SNAPSHOT_RETENTION_DAYS`, purged with unreferenced snapshots; 90 days via `SNAPSHOT_OBJECT_RETENTION_DAYS` for change-referenced snapshots while keeping DB row + preview) |
 | Screenshot objects | 30 days (`SNAPSHOT_RETENTION_DAYS` for unreferenced; 90 days via `SNAPSHOT_OBJECT_RETENTION_DAYS` for change-referenced) |
-| Snapshots (DB rows) | 30 days (`SNAPSHOT_RETENTION_DAYS`) — **but** a snapshot still referenced as a change event's `new_snapshot` keeps its DB row & preview |
+| Snapshots (DB rows) | 30 days (`SNAPSHOT_RETENTION_DAYS`), **but** a snapshot still referenced as a change event's `new_snapshot` keeps its DB row & preview |
 | Monitor runs | 90 days (`RUN_RETENTION_DAYS`) |
-| Change events | 365 days (`CHANGE_EVENT_RETENTION_DAYS`; `0` keeps them forever). Since migration `015` a change event's `run_id` is `SET NULL`, so run cleanup does not destroy the alerts inbox. A snapshot referenced as a change's `new_snapshot` is kept while its event lives, and becomes purgeable with the normal snapshot window once the event ages out — events are deleted first, in the same pass. |
+| Change events | 365 days (`CHANGE_EVENT_RETENTION_DAYS`; `0` keeps them forever). Since migration `015` a change event's `run_id` is `SET NULL`, so run cleanup does not destroy the alerts inbox. A snapshot referenced as a change's `new_snapshot` is kept while its event lives, and becomes purgeable with the normal snapshot window once the event ages out, events are deleted first, in the same pass. |
 | Outbox / deliveries | Not purged by `retention_job` |
 
 User delete monitor → delete associated history + enqueue object deletes.
@@ -392,7 +404,7 @@ User delete monitor → delete associated history + enqueue object deletes.
 
 ## 14. Observability correlation IDs
 
-Always log these IDs — and never log page bodies, credentials, or sensitive
+Always log these IDs, and never log page bodies, credentials, or sensitive
 headers:
 
 - `workspace_id`
@@ -403,7 +415,7 @@ headers:
 
 ## 15. Production / hosting
 
-- No staging/production deploy target or pipeline is configured yet (runs locally or via the all-in-one Docker container).
+- No staging/production deploy target or pipeline is configured for the app itself (runs locally or via the all-in-one Docker container). A leftover `workers/share-cache/wrangler.toml` still points at a third-party hostname; replace that config before any deploy.
 - Enterprise deploy and cloud hosting targets (Cloud Run, Cloud Build, Render, Vercel) are not configured.
 
 ---
@@ -416,31 +428,48 @@ headers:
 | Stuck **Loading…** | Sign in with Clerk; hard-refresh; ensure API up |
 | Hydration `rtrvr-ls` warning | Browser extension (Retriever); suppress or disable on localhost |
 | Can't connect to DB | Neon awake? `sslmode=require`? `postgresql+psycopg://`? |
-| Dramatiq / Redis errors | Start Redis; `REDIS_URL=redis://localhost:6379/0`; Windows→WSL forwarding flaps — `wsl --shutdown` then `wsl` |
-| Limiter logs "storage unreachable - falling back" | Redis was down mid-traffic; rate limiting degraded to per-process in-memory (requests keep working, auto-recovers when Redis returns) — restart Redis |
+| Dramatiq / Redis errors | Start Redis; `REDIS_URL=redis://localhost:6379/0`; Windows→WSL forwarding flaps, `wsl --shutdown` then `wsl` |
+| Limiter logs "storage unreachable - falling back" | Redis was down mid-traffic; rate limiting degraded to per-process in-memory (requests keep working, auto-recovers when Redis returns), restart Redis |
 | `429` responses | API rate limits are enforced (default 60/min per verified principal or IP, stricter on decorated endpoints); check `Retry-After` |
 | Visual: Bad file descriptor | Browser worker `--threads 1`; restart workers; Playwright install chromium |
 | Visual: Executable doesn't exist | `python -m playwright install chromium` |
 | Snapshot storage errors | `STORAGE_BACKEND=local` |
-| `security_scan` monitor fails immediately | No `CLOUDFLARE_URLSCANNER_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` on the server — the mode errors clearly rather than silently passing. Both are dashboard-only tokens. |
+| `security_scan` monitor fails immediately | No `CLOUDFLARE_URLSCANNER_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` on the server, the mode errors clearly rather than silently passing. Both are dashboard-only tokens. |
 | Browser check fails but plain HTTP works | The Cloudflare Browser Rendering failover is a *fallback*, not a replacement: it only engages after a local Playwright fetch has already failed. Check `CLOUDFLARE_BROWSER_URL` / `CLOUDFLARE_BROWSER_TOKEN`, and that the edge hostname is reachable (some ISPs block `*.workers.dev`). |
-| Screenshots 404 on the monitor page | The screenshot is still in the browser queue — the image is only stored once the change is captured. The visual diff slider retries with a cache-buster. Also check `S3_SCREENSHOT_BUCKET` vs `NEXT_PUBLIC_SCREENSHOT_CDN_URL` agree. |
-| Frontend CORS | API allows `localhost:3000` and `127.0.0.1:3000` (dev only — prod uses an explicit allow-list via `CORS_ORIGINS`) |
+| Screenshots 404 on the monitor page | The screenshot is still in the browser queue, the image is only stored once the change is captured. The visual diff slider retries with a cache-buster. Also check `S3_SCREENSHOT_BUCKET` vs `NEXT_PUBLIC_SCREENSHOT_CDN_URL` agree. |
+| Frontend CORS | API allows `localhost:3000` and `127.0.0.1:3000` (dev only, prod uses an explicit allow-list via `CORS_ORIGINS`) |
 
 ---
 
 ## Tests & Linting
 
 ```powershell
-# Backend
+# Backend (CI uses APP_ENV=development and a disposable Postgres via DATABASE_URL/TEST_DATABASE_URL)
 cd backend
 .\.venv\Scripts\ruff check app tests
 .\.venv\Scripts\ruff format --check app tests
 .\.venv\Scripts\python -m pytest tests -q -m "not integration"
+.\.venv\Scripts\alembic upgrade head
+.\.venv\Scripts\python -m pytest tests -q -m "integration"
+.\.venv\Scripts\python -m pytest tests/test_issue_fixes_65_69.py -q -m "integration"
 
 # Frontend
 cd ..\frontend
 npm run lint
 npm test
 npm run build
+
+# Cloudflare Workers (config validation only, not part of the local Docker runtime)
+cd ..\workers\browser-failover
+npm ci
+npm test
+npx wrangler deploy --dry-run --outdir "$env:TEMP\browser-failover"
+cd ..\share-cache
+npm test
+..\browser-failover\node_modules\.bin\wrangler deploy --dry-run --config wrangler.toml --outdir "$env:TEMP\share-cache"
+
+# Container (from the repo root)
+cd ..\..
+docker compose config --quiet
+docker buildx build --load --tag web-observer:ci --build-arg NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8002 .
 ```

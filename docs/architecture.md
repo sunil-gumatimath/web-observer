@@ -1,8 +1,8 @@
 <p align="center">
-  <img src="../assets/web-observer.svg" alt="Web Observer logo" width="320" />
+  <img src="../assets/web-observer.svg" alt="Web Observer logo" width="380" />
 </p>
 
-# Web Observer — Architecture as UML
+# Web Observer: Architecture as UML
 
 Generated from a code review of the `backend/` and `frontend/` trees.
 Stack: FastAPI + Dramatiq/Redis workers, Next.js, Neon Postgres, Clerk, Resend, local-disk (or S3-compatible) object storage, optional Playwright.
@@ -30,6 +30,9 @@ flowchart TB
         WEBHW["deliver_webhook_message (notifications)"]
         AIEW["enrich_change_event (ai_enrich)"]
         BRANDW["enrich_monitor_brand (http_checks)"]
+        BRANDPW["capture_brand_preview (browser_checks)"]
+        ALERTSW["capture_alert_screenshot (browser_checks)"]
+        RUNSW["capture_run_screenshot (browser_checks)"]
     end
     subgraph LoopProc["Standalone loop processes (not dramatiq)"]
         DIGEST["python -m app.digest_job [--loop]\npoll digest_poll_seconds=300s"]
@@ -68,6 +71,9 @@ flowchart TB
     REDIS -->|"notifications"| WEBHW
     REDIS -->|"ai_enrichment"| AIEW
     REDIS -->|"http_checks"| BRANDW
+    REDIS -->|"browser_checks"| BRANDPW
+    REDIS -->|"browser_checks"| ALERTSW
+    REDIS -->|"browser_checks"| RUNSW
     HTTPW -.->|"run-status writes publish\nafter_flush wakeup hints"| REDIS
     LIVE -->|"re-reads authoritative\nrun state every tick"| NEO
     HTTPW -->|"fetch_url"| TARGET
@@ -103,7 +109,7 @@ flowchart LR
         rt["routers/\nmonitors (SSE stream + runs), workspaces,\nnotifications, sharing (public share + invites),\nenterprise (exports), internal"]
         svc["services/\nfetcher, pipeline, diffing,\nextract, ai_summary, webhooks,\nemail, storage, usage, plans,\ndigest, run_logs, live_events,\nbulk_import, api_keys, audit,\nbranding, domain_guard, run_reaper,\ncontext_dev, model_catalog, ssrf helpers..."]
         wk["workers/\nbroker, checks, browser_checks,\nnotifications, webhooks, ai_enrich,\nbranding, run_guard, enqueue"]
-        mdl["models/\nORM entities — __init__ installs\ninstall_orm_hooks(): every process\npublishing status writes →\nRedis wakeup hints"]
+        mdl["models/\nORM entities, __init__ installs\ninstall_orm_hooks(): every process\npublishing status writes →\nRedis wakeup hints"]
         sec["security/ssrf.py"]
         sched["scheduler.py"]
         jobs["digest_job.py\nretention_job.py"]
@@ -153,13 +159,14 @@ classDiagram
         +String url
         +String mode  page_content|site_links|product_price|list_items|json_field|visual|rss_feed|readme|security_scan|html_meta
         +String css_selector  (list_items/json_field selector or JSONPath)
-        +bool js_required  (true routes to browser_checks queue)
+        +bool js_required  (routing hint, needs_browser() has final say)
+        +String timezone  (IANA name, DST-aware schedule slots; default UTC)
         +bool screenshots_enabled  (capture screenshot on signal)
         +String watch_note  (AI triage hint)
         +String semantic_trigger  (plain-English alert rule)
         +JSON alert_config  (conditional thresholds, migration 011)
         +JSON brand  (title/description/logo_url/hero_url)
-        +JSON tags  (up to 10 strings — migration 013; API + bulk import, no UI yet)
+        +JSON tags  (up to 10 strings, migration 013; API + bulk import, no UI yet)
         +int schedule_interval_minutes
         +bool enabled
         +int config_version
@@ -184,13 +191,15 @@ classDiagram
         +UUID monitor_id
         +UUID run_id
         +String content_hash
+        +float parsed_value  (migrations 020/021, nullable)
+        +String parsed_value_mode  (migration 021, nullable)
         +String raw_object_key
         +String text_object_key
     }
     class ChangeEvent {
         +UUID id
         +UUID monitor_id
-        +UUID run_id  (nullable — migration 015 SET NULL; events survive run/monitor cleanup)
+        +UUID run_id  (nullable, migration 015 SET NULL; events survive run/monitor cleanup)
         +UUID new_snapshot_id
         +UUID previous_snapshot_id
         +String diff_summary
@@ -223,7 +232,7 @@ classDiagram
         +UUID id
         +UUID workspace_id
         +String url
-        +String secret  (encrypted at rest — migration 014)
+        +String secret  (encrypted at rest, migration 014)
     }
     class WebhookDelivery {
         +UUID id
@@ -242,7 +251,7 @@ classDiagram
         +UUID monitor_id
         +String token_hash  (opaque token in URL, hash stored)
         +String token_prefix
-        +String note  (optional — migration 016)
+        +String note  (optional, migration 016)
         +bool enabled
     }
     class WorkspaceInvite {
@@ -289,7 +298,7 @@ classDiagram
     WebhookEndpoint "1" --> "*" WebhookDelivery
 ```
 
-## 4. Sequence Diagram — Scheduled Live Check
+## 4. Sequence Diagram: Scheduled Live Check
 
 ```mermaid
 sequenceDiagram
@@ -302,6 +311,7 @@ sequenceDiagram
     participant G as ssrf/domain_guard
     participant F as Fetcher / Playwright
     participant P as Pipeline
+    participant BW as Browser Worker
     participant OBJ as Object Storage
     participant N as Notification Worker
     participant WH as Webhook Worker
@@ -327,17 +337,17 @@ sequenceDiagram
     else content_hash equal, or visual mode pHash within visual_phash_threshold
         P-->>W: PipelineResult(unchanged=true)
     else content differs
-        P->>P: should_alert() (conditional.py:130) over alert_config
+        P->>P: should_alert() (conditional.py:352) over alert_config
         alt threshold not met (conditional suppression)
             P->>DB: insert ChangeEvent (is_noise=true, ai_summary=[Conditional] reason)
-            P-->>W: PipelineResult(noise early-return, pipeline.py:814-815 — no outbox/webhook)
+            P-->>W: PipelineResult(noise early-return, pipeline.py:937-996, no outbox/webhook)
         else threshold met
             P->>P: enrich_change with watch_note triage + semantic_trigger
             P->>DB: insert ChangeEvent (+ AI summary, title/impact/confidence)
             alt AI-triaged noise
-                P-->>W: PipelineResult(noise early-return — no outbox/webhook)
+                P-->>W: PipelineResult(noise early-return, no outbox/webhook)
             else signal
-                P->>OBJ: capture screenshot when screenshots_enabled
+                P->>P: store screenshots/<monitor_id>/<run_id>.png key only (pipeline.py:1041-1046)
                 P->>DB: insert NotificationOutbox per channel
                 P->>DB: insert WebhookDelivery per endpoint
                 W->>R: deliver_outbox_message.send(oid)
@@ -346,9 +356,12 @@ sequenceDiagram
                 N->>EXT: send via Resend/Slack/Discord
                 R->>WH: POST signed (X-MTW-Signature) payload
             end
+    note over W,BW: after terminal commit, screenshots_enabled enqueues
+capture_alert_screenshot on browser_checks (pipeline.py:1481);
+browser runs enqueue capture_run_screenshot (browser_checks.py:204-217)
         end
     end
-    note over W,P: terminal status staged only on committed paths —<br/>the pre-commit reaper fence probes it via a fresh session<br/>so a run's own staged state is never seen as external news
+    note over W,P: terminal status staged only on committed paths.<br/>The pre-commit reaper fence probes it via a fresh session<br/>so a run's own staged state is never seen as external news
     W->>DB: RunStatus = succeeded/failed + run_guard outcome
     DB-->>R: after_flush publishes wakeup hint (live_events.py, best-effort)
     R-->>SSE: subscriber wakes ahead of the poll tick
@@ -357,7 +370,7 @@ sequenceDiagram
     W->>G: release_domain_slot
 ```
 
-## 5. Sequence Diagram — Manual / API-Triggered Run
+## 5. Sequence Diagram: Manual / API-Triggered Run
 
 ```mermaid
 sequenceDiagram
@@ -396,41 +409,43 @@ flowchart TD
     G -->|exists| I{content_hash equal?\nvisual: pHash within visual_phash_threshold}
     I -->|yes| J[(UNCHANGED\nno alert)]
     I -->|no| K[compute diff / list diff / value diff]
-    K --> T{should_alert?\nconditional.py:130 over alert_config}
-    T -->|threshold not met| S[(NOISE — ChangeEvent is_noise=true\nConditional reason, no notify\nnoise early-return pipeline.py:814-815)]
-    T -->|met| L[enrich_change — AI summary + title/impact/confidence\nwatch_note triage + semantic_trigger]
+    K --> T{should_alert?\nconditional.py:352 over alert_config}
+    T -->|threshold not met| S[(NOISE, ChangeEvent is_noise=true\nConditional reason, no notify\nnoise early-return pipeline.py:937-996)]
+    T -->|met| L[enrich_change, AI summary + title/impact/confidence\nwatch_note triage + semantic_trigger]
     L --> Q{AI-triaged noise?}
     Q -->|yes| S
-    Q -->|no signal| V[capture screenshot when screenshots_enabled\nscreenshots/<monitor_id>/<run_id>.png]
-    V --> C2{cooldown / flapping guard?\nconditional.py:282}
+    Q -->|no signal| V[store screenshots/<monitor_id>/<run_id>.png key\npipeline.py:1041-1046]
+    V --> C2{cooldown / flapping guard?\nconditional.py:516-575}
     C2 -->|suppressed| S3[(change recorded, notify skipped)]
     C2 -->|allowed| M[queue NotificationOutbox\nper enabled channel]
     M --> N[enqueue WebhookDelivery\nper enabled endpoint]
     N --> O[(CHANGE DETECTED\nnotify out)]
+    O --> POST[after terminal commit\nenqueue capture_alert_screenshot\non browser_checks queue]
+    POST --> SHOT[(browser worker captures bytes\nand attaches to pending outbox)]
 ```
 
 ## 7. Frontend Architecture & Brand System
 
 ```mermaid
 flowchart TB
-    subgraph BrandSrc["Brand Source of Truth — assets/"]
-        SVG["web-observer.svg\n320×48 wordmark\n+ web-observer-icon.svg 32×32"]
+    subgraph BrandSrc["Brand Source of Truth, assets/"]
+        SVG["web-observer.svg 380×72 wordmark\n+ web-observer-icon.svg 64×64 icon"]
     end
-    subgraph NextApp["Next.js App Router — frontend/src/app"]
+    subgraph NextApp["Next.js App Router, frontend/src/app"]
         ICON["icon.svg → /icon.svg\napple-icon.svg → /apple-icon.svg\nopengraph-image.svg → /opengraph-image.svg"]
         MANIFEST["manifest.ts → /manifest.webmanifest"]
         LAYOUT["layout.tsx\nmetadata.icons + openGraph"]
     end
-    subgraph Public["Static Public — frontend/public"]
+    subgraph Public["Static Public, frontend/public"]
         PUB["web-observer.svg\nweb-observer-icon.svg"]
     end
-    subgraph Components["Components — frontend/src/components"]
-        LOGO["logo.tsx\nLogoIcon (32px target mark)\nLogo (icon + wordmark)"]
+    subgraph Components["Components, frontend/src/components"]
+        LOGO["logo.tsx\nLogoIcon (terminal chevron + cursor)\nLogo (lowercase web / observer)"]
         SHELL["shell.tsx → HeaderLogo\n+ page.tsx / sign-in / sign-up"]
     end
 
-    SVG -->|"copy-on-build"| ICON
-    SVG -->|"copy"| PUB
+    SVG -->|"same mark, maintained by hand in src/app"| ICON
+    SVG -->|"static copy"| PUB
     LAYOUT --> ICON
     LAYOUT --> MANIFEST
     LOGO --> SHELL
@@ -438,30 +453,32 @@ flowchart TB
     ICON -->|"file-based metadata route"| SHELL
 ```
 
-**Brand spec — `assets/web-observer.svg:1` / `frontend/src/components/logo.tsx:15`**
+**Brand spec: `assets/web-observer.svg:1` / `assets/web-observer-icon.svg:1` / `frontend/src/components/logo.tsx:8`**
 
-* Mark: 32×32 (36×36 at 18px center) — `slate-900` rounded square `rx 9.5`, hairline track `r 9.5 @ 14% white`, scanning arc `sky-400 #38bdf8 1.55px` `M 16 6.5 A 9.5 9.5`, ping `r1.35 + r2.45@18%`, middle ring `r5.9 1.35px white 95%`, center dot `r2.35 white`. No literal eye / no zig-zag — reads at 16px favicon.
-* Wordmark: `Inter 700 -0.03em` `Web #0f172a → #f8fafc (dark)` + `Observer 500 #64748b → #cbd5e1 (dark)`; SVG embeds `@media (prefers-color-scheme: dark)` so `assets/web-observer.svg` is theme-aware; React `Logo` uses `text-slate-900/dark:text-white` + `text-slate-500/dark:text-slate-300`.
-* Assets: source in `assets/` (also `frontend/public/` for direct serving, `frontend/src/app/` for Next.js file-based metadata). Root `README.md` header uses `assets/web-observer.svg` (320w).
+* Wordmark asset: `web-observer.svg` is `380×72`, a lowercase `web / observer` breadcrumb plus a tagline, with a dark-scheme `@media` block.
+* Icon asset: `web-observer-icon.svg` is `64×64`, a rounded `#0f1011` square with a violet terminal chevron (`#828fff`) and a green cursor (`#34d399`).
+* React: `Logo` renders lowercase `web / observer` using CSS variables (`--fg`, `--ink-tertiary`, `--ink-subtle`) and a mono slash; `LogoIcon` inlines the chevron/cursor mark. `shell.tsx:67` passes `iconSize={32}`. There is no copy-on-build step in the Dockerfile.
+* Assets: source in `assets/`, with hand-maintained copies in `frontend/public/` for direct serving and `frontend/src/app/` for Next.js file-based metadata. Root `README.md` header uses `assets/web-observer.svg` (320w).
 
 ## Notes
 
 * **Auth modes** (`auth.py`): Clerk JWT (`Authorization: Bearer`), workspace API keys (`mtw_...`), and internal token (`X-Internal-Token`) for dev/smoke tests. RBAC via `require_workspace_member` / `require_role(min_role)`.
-* **Mode routing** (`workers/enqueue.py`): monitors with the `js_required` flag route to the `browser_checks` queue (Playwright); everything else goes to `http_checks`. (`site_links` rejects `js_required` at the schema layer since sitemaps are fetched over plain HTTP.)
+* **Mode routing** (`models/entities.py:96-110`, `workers/enqueue.py:38-46`, `schemas.py:35-47`): `needs_browser()` decides the queue, so a visual monitor always runs on `browser_checks` and every plain-HTTP mode stays on `http_checks` even if the stored `js_required` flag is set. `enqueue_check()` only dispatches that boolean; the schema rejects `js_required` for all five plain-HTTP modes (`site_links`, `rss_feed`, `readme`, `security_scan`, `html_meta`).
 * **Outbox pattern**: change detection writes `NotificationOutbox` + `WebhookDelivery` rows, then workers fan out. This decouples detection from delivery and gives at-least-once send with retry (`max_retries=5`).
 * **Rate limiting** (`app/rate_limit.py`): default 60/min per verified principal (or IP), enforced on every route by `SlowAPIMiddleware` (decorated endpoints keep stricter limits). Counters are shared via Redis; when Redis is unreachable the limiter **fails open** to per-process in-memory counters with automatic recovery (`in_memory_fallback_enabled`), so a Redis outage cannot turn unrelated requests into 500s.
-* **Delivery reliability (review follow-ups)**: outbox and webhook sends claim rows atomically (`PENDING→PROCESSING`) with an attempts cap and a reaper that re-enqueues abandoned rows; usage counters use Postgres `ON CONFLICT` upserts + atomic increments; the browser-check daily quota is plan-aware with a once-per-run reservation; the stuck-run reaper uses a fenced conditional `UPDATE...WHERE status`, and `run_guard` refuses to run hooks/claims for runs not in `scheduled`/`queued` — preventing double-sends after retries.
-* **SSRF guard** (`security/ssrf.py`): blocks private/loopback/link-local/metadata IPs and credentialed URLs before any fetch; redirects are re-validated in the fetcher. The pinned fetcher (`services/fetcher.py:_pinned_get`) tries every validated IP in turn, so one dead CDN PoP can't fail a check — only connect-level errors trigger failover. `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default-branch otherwise), then fall back to raw probes bounded by a wall-clock budget.
+* **Delivery reliability (review follow-ups)**: outbox and webhook sends claim rows atomically (`PENDING→PROCESSING`) with an attempts cap and a reaper that re-enqueues abandoned rows; usage counters use Postgres `ON CONFLICT` upserts + atomic increments; the browser-check daily quota is plan-aware with a once-per-run reservation; the stuck-run reaper uses a fenced conditional `UPDATE...WHERE status`, and `run_guard` refuses to run hooks/claims for runs not in `scheduled`/`queued`, preventing double-sends after retries.
+* **SSRF guard** (`security/ssrf.py`): blocks private/loopback/link-local/metadata IPs and credentialed URLs before any fetch; redirects are re-validated in the fetcher. The pinned fetcher (`services/fetcher.py:_pinned_get`) tries every validated IP in turn, so one dead CDN PoP can't fail a check, only connect-level errors trigger failover. `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default-branch otherwise), then fall back to raw probes bounded by a wall-clock budget.
 * **Cloudflare Browser Rendering failover** (`services/browser_fetch.py`): local Playwright is always the primary path. Only when a local browser fetch has *actually failed* does the check retry once against the edge Worker (`CLOUDFLARE_BROWSER_URL`, token in `CLOUDFLARE_BROWSER_TOKEN`). The edge is a separate trust boundary: the Worker returns raw HTML, so the backend re-applies SSRF validation to the *final* URL, the size caps, and bot-challenge detection on the way back in. The free tier allows ~10 minutes of browser time per UTC day, which is why local stays primary. Worker source: `workers/browser-failover/`; covered by `backend/tests/test_browser_failover.py`.
 * **`security_scan` mode** (`services/security_scan.py`): the URL is submitted to the Cloudflare URL Scanner and the result is flattened into a deterministic one-fact-per-line digest (`malicious=`, `categories=`, `tags=`, `task.status=`, `task.apexDomain=`, `certificate=`, `server=`, `asn=`, `tech=`). Volatile counters are deliberately excluded so an unchanged page does not alert on noise, and the fact list diffs as an item set. The mode needs `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN`; without a token the check fails loudly instead of silently passing. It renders on Cloudflare's edge, so `js_required` is rejected.
 * **Screenshot storage** (`services/storage.py`): object keys starting with `screenshots/` route to `S3_SCREENSHOT_BUCKET` when it is set, so screenshots can live in a separate public bucket behind a CDN custom domain (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`) while snapshots and brand assets stay in the primary bucket behind the API's asset proxy. The bucket is chosen per key, not per process.
-* **Visual change detail** (`routers/monitors.py:get_change`): for `visual` monitors the change-detail response carries `previous_run_id` (from the previous snapshot's run) and a perceptual-hash diff built by `services/visual.py:visual_diff_summary`, instead of the text diff used by content modes; `GET .../snapshots/{id}` exposes `run_id` too. The UI keys screenshots by run — `screenshots/<monitor_id>/<run_id>.png` — so the before/after pair is the pair that was actually compared, not the two newest screenshots. When only one change exists, monitor detail falls back to the preceding succeeded run as the baseline.
-* **Observability**: `GET /metrics` serves Prometheus-compatible text (monitors total, runs and changes in the last 24h, outbox and webhook backlog). It is rate limited to 30/minute like every other route, and the rendered body is cached in-process for 30 seconds so scrapes cannot turn into repeated table scans. Setting `SENTRY_DSN` enables Sentry error tracking for the API process (`app/observability.py`; credential headers and cookies are scrubbed before events are sent).
-* **Newer endpoints not in the diagrams above**: `GET .../runs` (workspace run logs, shared filters via `services/run_logs.py`), `GET .../export/runs` (CSV/JSON, 20k-run cap, audited), `GET .../monitors/{id}/events` (SSE live run status), `GET .../changes/activity` (dashboard card), `POST .../monitors/pause-all` / `resume-all`, `POST .../monitors/selector-preview` + `.../brand-info` (picker + brand auto-fill), `POST .../alerts/read-all`, `GET .../snapshots/{id}`, `POST .../changes/{id}/ask-ai` (change Q&A), `GET .../monitors/{id}/badge.svg` (public status badge), `GET .../monitors/{id}/value-history` (price/JSON series), `GET /metrics` (Prometheus).
-* **Live status streaming** (`services/live_events.py`): an ORM `after_flush` hook installed in `models/__init__.py` publishes best-effort Redis hints on every `MonitorRun.status` write site (pipeline, workers, scheduler, reaper) — one hook instead of ~15 instrumented call sites. The SSE endpoint always re-reads authoritative state from Postgres before emitting, so a lost or spurious hint changes latency only, never correctness. Without Redis the publisher circuit-breaks and the stream falls back to a 1.5s poll tick.
+* **Visual change detail** (`routers/monitors.py:get_change`): for `visual` monitors the change-detail response carries `previous_run_id` (from the previous snapshot's run) and a perceptual-hash diff built by `services/visual.py:visual_diff_summary`, instead of the text diff used by content modes; `GET .../snapshots/{id}` exposes `run_id` too. The UI keys screenshots by run, `screenshots/<monitor_id>/<run_id>.png`, so the before/after pair is the pair that was actually compared, not the two newest screenshots. When only one change exists, monitor detail falls back to the preceding succeeded run as the baseline.
+* **Observability**: `GET /metrics` serves Prometheus-compatible text (monitors total, runs and changes in the last 24h, outbox and webhook backlog). The global default is 60/minute per principal (`app/rate_limit.py:74`); `/metrics` is a stricter exception at 30/minute (`main.py:209`). The rendered body is cached in-process for 30 seconds so scrapes cannot turn into repeated table scans. Setting `SENTRY_DSN` enables Sentry error tracking for the API process (`app/observability.py`; credential headers and cookies are scrubbed before events are sent).
+* **Newer endpoints not in the diagrams above**: `GET .../runs` (workspace run logs, shared filters via `services/run_logs.py`), `GET .../export/runs` (CSV/JSON, 20k-run cap, audited), `GET .../monitors/{id}/events` (SSE live run status), `GET .../changes/activity` (dashboard card), `POST .../monitors/pause-all` / `resume-all`, `POST .../monitors/selector-preview` + `.../brand-info` (picker + brand auto-fill), `POST .../alerts/read-all`, `GET .../snapshots/{id}`, `POST .../changes/{id}/ask-ai` (change Q&A), `GET .../monitors/{id}/badge.svg` (public status badge), `GET .../monitors/{id}/value-history` (price/JSON series), `GET .../workspaces/{id}/usage`, `POST .../monitors/discover-sitemap` + `.../from-sitemap` (sitemap discovery and bulk create), `POST .../monitors/{id}/pause` + `.../resume`, `GET .../snapshots/{id}/raw`, `GET /model-catalog` (public LLM model catalog), `GET /billing/plans` + `POST .../billing/checkout` + `POST .../webhook-deliveries/{id}/retry` (enterprise billing), `GET /metrics` (Prometheus).
+* **Live status streaming** (`services/live_events.py`): an ORM `after_flush` hook installed in `models/__init__.py` publishes best-effort Redis hints on every `MonitorRun.status` write site (pipeline, workers, scheduler, reaper), one hook instead of ~15 instrumented call sites. The SSE endpoint always re-reads authoritative state from Postgres before emitting, so a lost or spurious hint changes latency only, never correctness. Without Redis the publisher circuit-breaks and the stream falls back to a 1.5s poll tick.
 * **Run-status staging** (`services/pipeline.py`): the terminal `SUCCEEDED` status is staged only on paths that commit immediately, so the pre-commit reaper fence never reads a run's own staged value as external news (a reaper bug once rolled back genuine changes on the *changed* path); the fence probe goes through a fresh session.
+* **AI enrichment providers**: `services/subq.py` implements the optional SubQ Decisions gatekeeper (`SUBQ_ENABLED`, `SUBQ_API_KEY`, `SUBQ_API_BASE`, `SUBQ_MODEL`, `SUBQ_NOISE_THRESHOLD`, `config.py:179-184`) for low-latency noise/category/impact decisions before the LLM call (`services/ai_summary.py:1166-1330`). `services/context_dev.py` is an optional fetch-failover and structured-enrichment client (`CONTEXT_DEV_API_KEY`, `config.py:186-188`); `workers/checks.py:32-129` uses it for `page_content` failover and price extraction. Other optional config names are `CLOUDFLARE_ACCOUNT_ID`, `SENTRY_DSN`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`; set them via the environment, never in this document.
 * **Quotas/plans** (`services/usage.py`, `services/plans.py`): daily check/notification/storage counters per workspace, gated by plan.
 * **Crypto purpose separation** (`services/crypto.py`): Fernet keys, share-link/invite tokens, and API-key hashes are each derived from `SECRET_KEY` via HKDF with distinct purpose labels; `v2` formats keep verifying legacy `v1`/plaintext schemes for backward compatibility (no data migration required).
-* **ReDoS/size caps**: `must_match`/`must_not_match` regexes and CSS selectors are validated and capped at the schema layer (pattern count, length) and enforced again at runtime in `extract.py`/`conditional.py` (`_bounded_search`); oversized/invalid `must_match` patterns suppress with a reason (fail-closed).
+* **ReDoS/size caps**: `must_match`/`must_not_match` regexes and CSS selectors are validated and capped at the schema layer (pattern count, length) and enforced again at runtime in `extract.py`/`conditional.py:17-140` (`_bounded_search`). Each window gets a 50 ms timeout; long pages are matched in head and tail windows with a `$` re-check against the real end of the text. Oversized, invalid or timed-out patterns suppress with a reason (fail-closed). `ChangeEvent.change_category` (`entities.py:437`) records the enrichment category.
 * **Lease + reaper**: scheduler claims monitors with a 60s lease; `run_reaper` recovers stuck runs so HA scheduler/workers don't double-run.
-* **Branding pipeline**: `assets/` is the source of truth; `frontend/public/web-observer.svg` and `web-observer-icon.svg` are the static copies; `frontend/src/app/icon.svg` etc are Next.js metadata routes (generates `/icon.svg`, `/manifest.webmanifest`). `LogoIcon` is inline SVG (not `<img>`) so it inherits Tailwind theming and scales via `size` prop (`shell.tsx:49` `iconSize={36}`). OG image `opengraph-image.svg` (1200×630) is served from `src/app` and referenced in `layout.tsx`.
+* **Branding pipeline**: `assets/` is the source of truth; `frontend/public/web-observer.svg` and `web-observer-icon.svg` are the static copies; `frontend/src/app/icon.svg` etc are Next.js metadata routes (generates `/icon.svg`, `/manifest.webmanifest`). `LogoIcon` is inline SVG (not `<img>`) so it inherits CSS-variable theming and scales via its `size` prop (`shell.tsx:67` `iconSize={32}`). OG image `opengraph-image.svg` (1200×630) is served from `src/app` and referenced in `layout.tsx`.

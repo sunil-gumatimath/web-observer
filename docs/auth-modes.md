@@ -4,9 +4,10 @@
 
 # Auth modes
 
-The API accepts **three** credentials. The frontend uses the first two
+The API accepts **three** workspace credentials. The frontend uses the first two
 depending on whether Clerk is configured; the third is for scripts and
-integrations.
+integrations. Share and invite links use public token routes, not workspace
+credentials.
 
 | Mode | Credential | Header | Who uses it |
 |------|-----------|--------|-------------|
@@ -18,10 +19,14 @@ The frontend picks its mode automatically:
 
 | Mode | When | Frontend | Backend |
 |------|------|----------|---------|
-| **Dev** | No Clerk publishable key | `X-Internal-Token` | Accepts internal token |
+| **Dev** | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` is empty | `X-Internal-Token` | Accepts internal token |
 | **Clerk** | Keys configured | `Authorization: Bearer <session JWT>` | Verifies JWT via JWKS; auto-provisions user + workspace |
 
+`frontend/.env.example` ships a `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` placeholder. Copying it into `frontend/.env.local` without clearing the value makes `config.clerkEnabled` and `config.useClerkAuth` true, so the frontend selects Clerk even in dev mode. To use the internal token, leave that variable empty.
+
 With Clerk enabled, the UI **does not** fall back to the internal token (avoids wrong workspace / 404s). App routes are gated by `RequireAuth` (sign-in required).
+
+Public share and invite links are separate token surfaces. Their tokens travel in the URL path and are checked against stored token hashes in `backend/app/routers/sharing.py`, with no workspace credential required. The UI pages are `frontend/src/app/share/[token]/page.tsx` and `frontend/src/app/invite/[token]/page.tsx`. Invite preview and share views are public; invite redemption requires a signed-in principal.
 
 > `NEXT_PUBLIC_INTERNAL_API_TOKEN` is bundled into the browser, so it is
 > visible to anyone who can load the page. It is a **development-only** shared
@@ -51,9 +56,10 @@ NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
 ```env
 CLERK_JWKS_URL=https://verb-noun-00.clerk.accounts.dev/.well-known/jwks.json
 CLERK_ISSUER=https://verb-noun-00.clerk.accounts.dev
-CLERK_SECRET_KEY=sk_test_...   # optional; email enrichment
 INTERNAL_API_TOKEN=dev-internal-token
 ```
+
+The backend declares `CLERK_SECRET_KEY` but does not read it; JWT verification uses the JWKS URL and issuer.
 
 Restart API after changing env.
 
@@ -69,16 +75,14 @@ Restart API after changing env.
 1. Create a key in **Settings → API keys**. The raw `mtw_...` value is shown
    **once**; only a hash is stored.
 2. Send it as `Authorization: Bearer mtw_...` on every request.
-3. Revoke it from the same panel — revocation is immediate.
+3. Revoke it from the same panel; revocation is immediate.
 
-Keys are hashed with an HKDF-derived secret and a `v2$` scheme prefix; the
-legacy `v1$` and plain-text schemes are still verified, so old keys keep
-working and no migration is needed. See `backend/app/services/api_keys.py`.
+New keys are hashed with an HKDF-derived purpose key and a `v2$` scheme prefix. Previously issued API keys used an unprefixed HMAC digest keyed by `SECRET_KEY`, and those still verify. The `v1$` prefix and unsalted SHA-256 scheme belong to share and invite tokens, not API keys. See `backend/app/services/api_keys.py` and `backend/app/services/tokens.py`.
 
 ## Rate limiting
 
 Every route is rate limited (default 60/min) against the **verified**
-principal — a Clerk user, an API key, the internal token, or the caller's IP
+principal: a Clerk user, an API key, the internal token, or the caller's IP
 when unauthenticated. Counter storage is Redis-backed and **fails open** to
 per-process memory if Redis is unreachable, so a Redis outage cannot turn
 traffic into 500s. See `backend/app/rate_limit.py`.
@@ -90,4 +94,4 @@ traffic into 500s. See `backend/app/rate_limit.py`.
 
 ## Related
 
-- [docs/guides/clerk.md](guides/clerk.md) — dev setup and production hardening
+- [docs/guides/clerk.md](guides/clerk.md): dev setup and production hardening

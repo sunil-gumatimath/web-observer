@@ -2,9 +2,9 @@
   <img src="../../assets/web-observer.svg" alt="Web Observer logo" width="320" />
 </p>
 
-# Threat Model — SSRF & Tenant Isolation
+# Threat Model: SSRF & Tenant Isolation
 
-Status: **Approved — standing security policy.** The controls below are
+Status: **Approved, standing security policy.** The controls below are
 shipped; the checklist at the end records their state.
 
 Scope: public web monitoring.
@@ -42,7 +42,7 @@ decision is recorded as an ADR.
 - Allow only `http` / `https`  
 - Reject embedded credentials in URLs  
 - Reject malformed / ambiguous URLs  
-- Safe IDN handling  
+- Hostname normalization only (lowercase, trailing dot stripped); no IDNA/punycode or homograph checks  
 - Block loopback, private, link-local, multicast, reserved  
 - Block cloud metadata endpoints  
 - Validate **all** DNS results (A/AAAA)  
@@ -51,7 +51,8 @@ decision is recorded as an ADR.
 - DNS rebinding defenses (pin resolved IP for request where possible)  
 - Playwright pins Chromium to the initially validated IP and blocks cross-origin requests; pages that require third-party assets may render without those assets
 - Restrict egress network where possible  
-- Same controls for future webhook destinations  
+- Same validation and pinned-IP transport for shipped webhook destinations  
+- Cloudflare bot-challenge detection marks challenge pages so they are not stored as snapshots  
 
 **Tests:** unit + integration suite for IPv4/IPv6, redirects, metadata hosts, rebinding cases.
 
@@ -64,6 +65,8 @@ decision is recorded as an ADR.
 - Every query scoped by `workspace_id` from membership  
 - No reliance on security-through-obscurity of UUIDs alone  
 - Signed short-lived URLs for R2 objects  
+- Owner-invite self-promotion blocked at invite creation and redemption; legacy owner invites are inert  
+- Rate-limit keys derived from the verified principal only, never an unverified JWT sub  
 - Tenant isolation automated tests  
 
 ### 3. XSS via stored HTML / diffs (High)
@@ -74,7 +77,7 @@ decision is recorded as an ADR.
 
 - Never directly render downloaded HTML in app chrome  
 - Sanitize diff output before display  
-- Future HTML preview only in sandboxed iframe, scripts disabled  
+- Shipped selector preview sanitizes HTML server-side (scripts, frames, handlers removed) before inert injection; raw snapshots and assets are forced to download under CSP sandbox headers  
 
 ### 4. Resource exhaustion (High)
 
@@ -84,10 +87,11 @@ decision is recorded as an ADR.
 
 - Timeouts (connect, read, total)  
 - Max response / decompressed size  
-- Content-type allowlist  
+- Binary content-type block (image/, video/, audio/, pdf); other types pass and are sniffed after buffering  
 - Per-domain concurrency and rate  
 - Global worker concurrency  
-- Workspace quotas (monitors, checks/day, storage)  
+- Workspace quotas (monitors, checks/day, browser checks, notifications); storage counted, not capped  
+- User-supplied regex text bounded to 200k chars (patterns to 256) with a 50 ms match budget; a timeout yields an indeterminate None  
 - Min check interval  
 
 ### 5. Duplicate alerts / replay (Medium)
@@ -107,10 +111,9 @@ decision is recorded as an ADR.
 **Mitigations:**
 
 - Public pages only  
-- robots.txt respect (RFC 9309) + honest User-Agent with contact  
-- Back off on 429 / repeated 403  
-- Domain owner contact / block path  
-- Quotas and admin kill-switch  
+- Best-effort robots.txt check with a User-Agent carrying a contact placeholder; a disallow is a soft skip and the fetch proceeds, and several user-driven fetches disable the check  
+- No target-facing backoff; 401/403/429 trigger a paid-provider fallback or, after repeated failures, the generic per-domain circuit; Retry-After is honoured only for outbound webhooks  
+- Automated per-domain rate limiting and circuit breaking; no owner contact or manual kill-switch path  
 
 ### 7. Secrets leakage in logs (Medium)
 
@@ -121,6 +124,12 @@ decision is recorded as an ADR.
 - Never log credentials or sensitive headers  
 - Redact page content from default logs  
 - Correlation IDs only (workspace, monitor, run, etc.)  
+- Sentry drops credential headers and sets send_default_pii=False  
+- Webhook deliveries carry HMAC signatures (X-MTW-Signature, X-MTW-Timestamp), and webhook secrets are encrypted at rest with dual-read of legacy plaintext  
+- HKDF domain separation for Fernet, API-key HMAC, and token HMAC keys, with dual-read of legacy schemes  
+- Fail-closed production startup guards for SECRET_KEY and INTERNAL_API_TOKEN, plus a startup check that no NEXT_PUBLIC_* value equals the internal owner token  
+
+Note: the gitleaks allowlist permits paths under `logs/`, but that path is not git-ignored, so a non-`.log` secret placed there would be silently skipped by the scan.
 
 ## Out of scope (accepted residual risk)
 
@@ -130,7 +139,7 @@ decision is recorded as an ADR.
 
 ## Security requirements checklist
 
-Status: **implemented** — the controls shipped in the core detection, browser,
+Status: **implemented**, the controls shipped in the core detection, browser,
 and enterprise phases. See [docs/architecture.md](../architecture.md) for where
 each control lives in code (SSRF guard, pinned fetcher, outbox idempotency,
 rate limits, crypto purpose separation) and
@@ -142,9 +151,9 @@ for the operational limits and retention rules.
 - [x] Workspace isolation tests green  
 - [x] Diff rendering safe (no raw HTML inject)  
 - [x] Secrets not in logs  
-- [x] Quotas enforced at API and worker edges  
+- [x] Quotas enforced at API and worker edges (storage counted, not capped)  
 
 ## Related
 
-- [docs/architecture.md](../architecture.md) — component map and security notes
-- [docs/local-dev.md](../local-dev.md) — quotas, retention, secrets
+- [docs/architecture.md](../architecture.md), component map and security notes
+- [docs/local-dev.md](../local-dev.md), quotas, retention, secrets
