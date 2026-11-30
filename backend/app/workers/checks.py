@@ -9,7 +9,7 @@ import dramatiq
 
 from app.config import get_settings
 from app.models import Monitor
-from app.models.entities import PLAIN_HTTP_MODES, RunStatus
+from app.models.entities import RunStatus, needs_browser
 from app.services import context_dev
 from app.services.fetcher import FetchError, FetchResult, fetch_url
 from app.services.sitemap import SitemapError, sitemap_monitor_text
@@ -115,12 +115,11 @@ def run_http_check(run_id: str) -> None:
     """Execute a single HTTP monitor run end-to-end."""
 
     def _pre_run_hook(monitor, run, db):
-        # Misrouted browser job. site_links/rss_feed/readme must stay on THIS
-        # worker even when js_required is set: their fetch paths are plain
-        # HTTP, so handing them to Playwright would snapshot the wrong content.
-        if (monitor.js_required or monitor.mode == "visual") and monitor.mode not in (
-            PLAIN_HTTP_MODES
-        ):
+        # Misrouted browser job. The queue is derived from the mode (see
+        # needs_browser), so this fires only for a monitor that genuinely needs
+        # Playwright: site_links/rss_feed/readme/security_scan/html_meta stay
+        # on THIS worker even when a stale js_required says otherwise.
+        if needs_browser(monitor):
             from app.workers.browser_checks import run_browser_check
 
             run.status = RunStatus.QUEUED.value

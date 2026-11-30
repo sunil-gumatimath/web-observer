@@ -7,6 +7,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -22,6 +23,7 @@ class RetentionResult:
     snapshots_deleted: int
     runs_deleted: int
     objects_deleted: int
+    events_deleted: int = 0
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -62,6 +64,11 @@ def purge_expired_snapshots(
     are therefore *kept* (event and DB preview survive intact); once past
     ``snapshot_object_retention_days`` their large storage objects are still
     reclaimed so storage does not grow unboundedly.
+
+    Events themselves are bounded by ``change_event_retention_days`` (default
+    365, 0 = keep forever) and are purged *before* the snapshot query, so the
+    snapshots they pinned become reclaimable in the same pass. Without it the
+    one row that grows forever was the one the product exists to produce.
     """
     settings = get_settings()
     now = now or datetime.now(UTC)
@@ -75,6 +82,26 @@ def purge_expired_snapshots(
     )
     object_cutoff = now - timedelta(days=object_retention_days)
     run_cutoff = now - timedelta(days=settings.run_retention_days)
+
+    # Change events first. An event pins its ``new_snapshot`` row (NOT NULL,
+    # ON DELETE CASCADE), so while the event exists the snapshot can only be
+    # kept — which is why a busy monitor used to hold one snapshot row per
+    # change forever while every unchanged run's snapshot was deleted. Purging
+    # events past ``change_event_retention_days`` (0 = keep forever) here lets
+    # the snapshot query below reclaim the rows they were pinning in the same
+    # pass, with no second policy to keep in sync.
+    events_deleted = 0
+    event_retention_days = int(getattr(settings, "change_event_retention_days", 0) or 0)
+    if event_retention_days > 0:
+        event_cutoff = now - timedelta(days=event_retention_days)
+        event_q = sa_delete(ChangeEvent).where(ChangeEvent.created_at < event_cutoff)
+        if workspace_id is not None:
+            event_q = event_q.where(ChangeEvent.workspace_id == workspace_id)
+        # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+        deleted = db.execute(event_q.execution_options(synchronize_session=False))
+        events_deleted = int(getattr(deleted, "rowcount", 0) or 0)
+        if events_deleted:
+            logger.info("retention_change_events_deleted count=%s", events_deleted)
 
     snap_q = select(Snapshot).where(Snapshot.created_at < snapshot_cutoff)
     if workspace_id is not None:
@@ -115,8 +142,11 @@ def purge_expired_snapshots(
         for run in runs:
             run.snapshot_id = None
         # Null out change event previous-snapshot refs (SET NULL, nullable).
-        # new_snapshot refs can no longer dangle here: referenced snapshots
-        # are skipped above, so events are never deleted by retention.
+        # A ``new_snapshot`` ref cannot dangle here either: a snapshot an
+        # event still points at is skipped above, and events that aged out
+        # (``change_event_retention_days``) were already purged at the top of
+        # this pass, before the snapshot query. ``NotificationOutbox`` survives
+        # both: its ``change_event_id`` is SET NULL.
         for ce in db.scalars(
             select(ChangeEvent).where(ChangeEvent.previous_snapshot_id == snap.id)
         ).all():
@@ -139,12 +169,14 @@ def purge_expired_snapshots(
         snapshots_deleted=len(purged),
         runs_deleted=len(old_runs),
         objects_deleted=objects_deleted,
+        events_deleted=events_deleted,
     )
     logger.info(
-        "retention_purge snapshots=%s runs=%s objects=%s kept_referenced=%s",
+        "retention_purge snapshots=%s runs=%s objects=%s events=%s kept_referenced=%s",
         result.snapshots_deleted,
         result.runs_deleted,
         result.objects_deleted,
+        result.events_deleted,
         skipped_referenced,
     )
     return result

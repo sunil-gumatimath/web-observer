@@ -92,6 +92,30 @@ PLAIN_HTTP_MODES: frozenset[str] = frozenset(
     )
 )
 
+
+def needs_browser(monitor: Any) -> bool:
+    """True when this monitor's checks must run on the browser (Playwright) queue.
+
+    The mode decides first, the flag second. ``js_required`` only means
+    something for a mode whose fetch actually renders the page: a monitor whose
+    mode is in :data:`PLAIN_HTTP_MODES` is fetched over plain HTTP by its
+    worker whatever the stored flag says, so routing it to ``browser_checks``
+    would only bounce it back to ``http_checks`` — one wasted round trip per
+    run, and (on a row written before the API rejected the combination) an
+    idle Playwright launch charged against the browser quota.
+
+    Every routing decision derives from this helper instead of testing
+    ``js_required`` inline, so the queue, the worker bounce and the reaper's
+    browser grace window cannot disagree.
+    """
+    mode = getattr(monitor, "mode", None)
+    if mode in PLAIN_HTTP_MODES:
+        return False
+    if mode == MonitorMode.VISUAL.value:
+        return True
+    return bool(getattr(monitor, "js_required", False))
+
+
 # List modes where an empty item list is a legitimate, readable result
 # ("everything was removed") rather than a broken extraction: a list_items
 # selector that matches nothing, a site_links sitemap that parses with no
@@ -363,6 +387,8 @@ class Snapshot(Base):
     )
     content_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     normalized_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    parsed_value: Mapped[float | None] = mapped_column(Float, nullable=True)
+    parsed_value_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
     raw_object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     text_object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_type: Mapped[str | None] = mapped_column(String(128), nullable=True)
@@ -438,6 +464,10 @@ class NotificationOutbox(Base):
     __table_args__ = (
         UniqueConstraint("idempotency_key", name="uq_outbox_idempotency"),
         Index("ix_outbox_status_available", "status", "available_at"),
+        # Deleting a change event (retention, or a monitor/workspace cascade)
+        # applies ON DELETE SET NULL to every outbox row pointing at it;
+        # without this index that is a sequential scan of the outbox per event.
+        Index("ix_notification_outbox_change_event_id", "change_event_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)

@@ -25,6 +25,7 @@ from app.models.entities import (
     EMPTY_LIST_IS_CHANGE_MODES,
     LIST_DIFF_MODES,
     PLAIN_HTTP_MODES,
+    VALUE_MODES,
     MonitorMode,
     OutboxStatus,
     RunStatus,
@@ -554,6 +555,16 @@ def _extract_and_store_snapshot(
 
     # Store up to SNAPSHOT_DB_PREVIEW_CHARS in the Postgres column to prevent truncated captures
     db_normalized = normalized[:SNAPSHOT_DB_PREVIEW_CHARS] if normalized else ""
+    parsed_value: float | None = None
+    parsed_value_mode: str | None = monitor.mode if monitor.mode in VALUE_MODES else None
+    if parsed_value_mode is not None and normalized:
+        import math
+
+        from app.services.conditional import parse_monitor_value
+
+        val = parse_monitor_value(normalized, monitor.mode)
+        if val is not None and math.isfinite(val):
+            parsed_value = val
 
     snapshot = Snapshot(
         workspace_id=monitor.workspace_id,
@@ -561,6 +572,8 @@ def _extract_and_store_snapshot(
         run_id=run.id,
         content_hash=digest,
         normalized_text=db_normalized,
+        parsed_value=parsed_value,
+        parsed_value_mode=parsed_value_mode,
         raw_object_key=object_key,
         text_object_key=text_key,
         content_type=ct,

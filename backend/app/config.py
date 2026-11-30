@@ -128,6 +128,11 @@ class Settings(BaseSettings):
     snapshot_retention_days: int = 30
     snapshot_object_retention_days: int = 90
     run_retention_days: int = 90
+    # Change events are the alerts inbox. They are kept far longer than the
+    # snapshots they point at, but not forever: an event pins its
+    # ``new_snapshot`` row, so a monitor that changes often grew without bound.
+    # 0 disables the purge (keep every event).
+    change_event_retention_days: int = 365
     retention_poll_seconds: float = 21600.0
 
     # Storage: "local" (default, no MinIO) | "s3" | "auto"

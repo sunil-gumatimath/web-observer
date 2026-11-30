@@ -25,6 +25,7 @@ def _cmd_screenshot(args: argparse.Namespace) -> int:
             clip_selector=args.clip_selector or None,
             allow_public_assets=args.allow_public_assets,
             extract_html=args.extract_html,
+            max_height_px=args.max_height,
         )
     except Exception as exc:  # noqa: BLE001
         # FetchError and others: surface message for parent parsing
@@ -106,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     shot.add_argument("--clip-selector", default="")
     shot.add_argument("--allow-public-assets", action="store_true", default=False)
     shot.add_argument("--extract-html", action="store_true", default=False)
+    shot.add_argument("--max-height", type=int, default=None)
     shot.set_defaults(func=_cmd_screenshot)
 
     fetch = sub.add_parser("fetch", help="JS-rendered page fetch")
