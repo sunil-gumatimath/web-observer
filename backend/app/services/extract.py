@@ -511,10 +511,10 @@ def extract_price(
         if selector:
             nodes = tree.css(selector)
             if not nodes:
-                raise ExtractionError("price_not_found", f"Price selector matched nothing: {selector}")
-            visible = " ".join(
-                t for n in nodes if (t := n.text(separator=" ", strip=True))
-            )
+                raise ExtractionError(
+                    "price_not_found", f"Price selector matched nothing: {selector}"
+                )
+            visible = " ".join(t for n in nodes if (t := n.text(separator=" ", strip=True)))
             raw_nodes = " ".join(n.html or "" for n in nodes)
             text = f"{visible} {raw_nodes}".strip() if visible else raw_nodes
         else:

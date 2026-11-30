@@ -95,9 +95,7 @@ def resolve_json_path(data: Any, path: str) -> Any:
             cur = cur[tok]
         elif isinstance(cur, list):
             if not _INT_TOKEN_RE.fullmatch(tok):
-                raise ExtractionError(
-                    "selector_not_found", f"Invalid index '{tok}' in path {path}"
-                )
+                raise ExtractionError("selector_not_found", f"Invalid index '{tok}' in path {path}")
             i = int(tok)
             if i < -len(cur) or i >= len(cur):
                 raise ExtractionError("selector_not_found", f"Index {i} missing in path {path}")

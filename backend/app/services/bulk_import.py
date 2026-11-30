@@ -165,7 +165,9 @@ def import_monitors(
                 raise ValueError("alert_config must be an object")
             raw_tags = row.get("tags")
             if isinstance(raw_tags, str):
-                raw_tags = [t for t in raw_tags.split(",") if t.strip()] if raw_tags.strip() else None
+                raw_tags = (
+                    [t for t in raw_tags.split(",") if t.strip()] if raw_tags.strip() else None
+                )
             if raw_tags is not None and not isinstance(raw_tags, list):
                 raise ValueError("tags must be a list of strings")
             row["tags"] = normalize_tags(raw_tags)

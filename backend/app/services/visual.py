@@ -346,7 +346,9 @@ def _capture_screenshot_inline(
                         return route.abort()
 
                 page.route("**/*", _route_handler)
-                response = page.goto(validated.url, wait_until="domcontentloaded", timeout=timeout_ms)
+                response = page.goto(
+                    validated.url, wait_until="domcontentloaded", timeout=timeout_ms
+                )
                 try:
                     page.wait_for_load_state("networkidle", timeout=min(20_000, timeout_ms))
                 except PlaywrightTimeout:

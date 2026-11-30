@@ -288,8 +288,10 @@ def discover_sitemap_urls(
         # An explicit sitemap path (e.g. /blog/sitemap.xml) that returned a
         # real sitemap (<urlset> or <sitemapindex>, even if emptied) is
         # authoritative — never merge or fall back to root sitemaps.
-        if has_configured_path and idx == 0 and (
-            doc[0] in ("urlset", "sitemapindex") or explicit_xml_path
+        if (
+            has_configured_path
+            and idx == 0
+            and (doc[0] in ("urlset", "sitemapindex") or explicit_xml_path)
         ):
             break
 

@@ -188,7 +188,9 @@ def test_visual_capture_preserves_http_status_and_pipeline_fails_503(
             url=url, hostname="example.com", resolved_ips=["93.184.216.34"]
         ),
     )
-    _install_fake_playwright(monkeypatch, status=503, html="<html><body>Service Unavailable</body></html>")
+    _install_fake_playwright(
+        monkeypatch, status=503, html="<html><body>Service Unavailable</body></html>"
+    )
 
     cap = visual._capture_screenshot_inline("https://example.com/")
     assert cap.status_code == 503
@@ -279,7 +281,15 @@ def test_playwright_job_preserves_http_status_for_screenshot_and_fetch(
     out_png = tmp_path / "shot.png"
     meta_json = tmp_path / "meta.json"
     rc = playwright_job.main(
-        ["screenshot", "--url", "https://example.com", "--out", str(out_png), "--meta", str(meta_json)]
+        [
+            "screenshot",
+            "--url",
+            "https://example.com",
+            "--out",
+            str(out_png),
+            "--meta",
+            str(meta_json),
+        ]
     )
     assert rc == 0
     assert json.loads(meta_json.read_text(encoding="utf-8"))["status_code"] == 404
@@ -288,10 +298,20 @@ def test_playwright_job_preserves_http_status_for_screenshot_and_fetch(
     monkeypatch.setattr(
         browser_fetch,
         "fetch_url_browser",
-        lambda *a, **k: (_ for _ in ()).throw(FetchError("bot_challenge", "blocked", http_status=403)),
+        lambda *a, **k: (_ for _ in ()).throw(
+            FetchError("bot_challenge", "blocked", http_status=403)
+        ),
     )
     rc_err = playwright_job.main(
-        ["fetch", "--url", "https://example.com", "--out", str(tmp_path / "b"), "--meta", str(tmp_path / "m")]
+        [
+            "fetch",
+            "--url",
+            "https://example.com",
+            "--out",
+            str(tmp_path / "b"),
+            "--meta",
+            str(tmp_path / "m"),
+        ]
     )
     assert rc_err == 1
     err_json = json.loads(capsys.readouterr().err.strip())
@@ -393,7 +413,9 @@ def test_browser_checks_enable_public_assets_for_visual_and_alert_screenshots(
         "app.services.visual.capture_with_provider_fallback",
         lambda *a, **kw: (
             seen_flags.append(kw.get("allow_public_assets"))
-            or visual.VisualCapture(png_bytes=_tiny_png(), ahash="0", sha256="0", width=32, height=32)
+            or visual.VisualCapture(
+                png_bytes=_tiny_png(), ahash="0", sha256="0", width=32, height=32
+            )
         ),
     )
     monkeypatch.setattr(storage, "put_bytes", lambda **kw: kw["key"])
@@ -422,7 +444,11 @@ def test_browser_checks_enable_public_assets_for_visual_and_alert_screenshots(
     run_id = uuid.uuid4()
     change = SimpleNamespace(id=change_id, monitor_id=mon.id, run_id=run_id)
     mon_page = SimpleNamespace(
-        id=mon.id, mode="page_content", url="https://example.com", css_selector=None, screenshots_enabled=True
+        id=mon.id,
+        mode="page_content",
+        url="https://example.com",
+        css_selector=None,
+        screenshots_enabled=True,
     )
 
     class _DB:
@@ -448,7 +474,9 @@ def test_browser_checks_enable_public_assets_for_visual_and_alert_screenshots(
         "capture_screenshot",
         lambda *a, **kw: (
             seen_flags.append(kw.get("allow_public_assets"))
-            or visual.VisualCapture(png_bytes=_tiny_png(), ahash="0", sha256="0", width=32, height=32)
+            or visual.VisualCapture(
+                png_bytes=_tiny_png(), ahash="0", sha256="0", width=32, height=32
+            )
         ),
     )
     browser_checks.capture_alert_screenshot.fn(str(change_id))
@@ -466,7 +494,9 @@ def test_cf_failover_skipped_inside_child_process(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(
         browser_fetch,
         "get_settings",
-        lambda: SimpleNamespace(cloudflare_browser_url="https://worker.example", cloudflare_browser_token="tok"),
+        lambda: SimpleNamespace(
+            cloudflare_browser_url="https://worker.example", cloudflare_browser_token="tok"
+        ),
     )
     monkeypatch.setattr(
         browser_fetch,
@@ -481,7 +511,9 @@ def test_cf_failover_skipped_inside_child_process(monkeypatch: pytest.MonkeyPatc
     )
 
     with pytest.raises(FetchError) as exc:
-        browser_fetch.fetch_url_browser("https://example.com", timeout_seconds=30, max_response_bytes=1000)
+        browser_fetch.fetch_url_browser(
+            "https://example.com", timeout_seconds=30, max_response_bytes=1000
+        )
     assert exc.value.code == "read_timeout"
     assert cf_calls == []
 
@@ -653,7 +685,9 @@ def test_capture_alert_screenshot_reuses_existing_run_screenshot_for_non_visual(
     run_id = uuid.uuid4()
     change_id = uuid.uuid4()
     change = SimpleNamespace(id=change_id, monitor_id=mon_id, run_id=run_id)
-    mon = SimpleNamespace(id=mon_id, mode="page_content", url="https://example.com", css_selector=None)
+    mon = SimpleNamespace(
+        id=mon_id, mode="page_content", url="https://example.com", css_selector=None
+    )
     outbox = SimpleNamespace(payload={"kind": "change"}, status=OutboxStatus.PENDING.value)
 
     class _DB:
@@ -673,7 +707,9 @@ def test_capture_alert_screenshot_reuses_existing_run_screenshot_for_non_visual(
             return None
 
     monkeypatch.setattr(browser_checks, "SessionLocal", lambda: _DB())
-    monkeypatch.setattr(storage, "object_exists", lambda key: key == f"screenshots/{mon_id}/{run_id}.png")
+    monkeypatch.setattr(
+        storage, "object_exists", lambda key: key == f"screenshots/{mon_id}/{run_id}.png"
+    )
     monkeypatch.setattr(
         visual,
         "capture_screenshot",
@@ -739,7 +775,11 @@ def test_deliver_outbox_message_includes_screenshot_ref_and_url(
         notifications.deliver_outbox_message(str(oid))
         assert len(slack_posts) == 1
         blocks = slack_posts[0]["blocks"]
-        assert any(b.get("type") == "image" and b.get("image_url") == "https://cdn.example.com/screenshots/mon/run.png" for b in blocks)
+        assert any(
+            b.get("type") == "image"
+            and b.get("image_url") == "https://cdn.example.com/screenshots/mon/run.png"
+            for b in blocks
+        )
         assert "https://cdn.example.com/screenshots/mon/run.png" in blocks[1]["text"]["text"]
     finally:
         engine.dispose()
@@ -762,7 +802,9 @@ def test_retention_deletes_run_screenshot_when_monitor_run_purged(
             ),
         )
         monkeypatch.setattr(retention, "object_exists", lambda key: key.startswith("screenshots/"))
-        monkeypatch.setattr(retention, "delete_object", lambda key: deleted_keys.append(key) or True)
+        monkeypatch.setattr(
+            retention, "delete_object", lambda key: deleted_keys.append(key) or True
+        )
 
         now = datetime.now(UTC)
         with factory() as db:

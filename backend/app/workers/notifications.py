@@ -364,9 +364,7 @@ def _pinned_post(url: str, payload: dict, *, timeout: float = 30.0) -> httpx.Res
         return client.post(url, json=payload)
 
 
-def _send_slack(
-    webhook_url: str, title: str, body: str, screenshot_url: str | None = None
-) -> str:
+def _send_slack(webhook_url: str, title: str, body: str, screenshot_url: str | None = None) -> str:
     """Post a Block Kit message to a Slack incoming webhook."""
     blocks: list[dict] = [
         {
