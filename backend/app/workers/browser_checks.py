@@ -272,6 +272,7 @@ def capture_alert_screenshot(change_event_id: str) -> None:
         try:
             from app.services.visual import (
                 MAX_SCREENSHOT_BYTES,
+                MAX_SCREENSHOT_HEIGHT_PX,
                 capture_screenshot,
                 encode_bounded_screenshot,
             )
@@ -286,6 +287,7 @@ def capture_alert_screenshot(change_event_id: str) -> None:
                 timeout_seconds=30,
                 full_page=True,
                 clip_selector=clip,
+                max_height_px=MAX_SCREENSHOT_HEIGHT_PX if monitor.mode != "visual" else None,
             )
             encoded = encode_bounded_screenshot(cap.png_bytes)
             if encoded is None:
@@ -363,6 +365,7 @@ def capture_run_screenshot(run_id: str) -> None:
         try:
             from app.services.visual import (
                 MAX_SCREENSHOT_BYTES,
+                MAX_SCREENSHOT_HEIGHT_PX,
                 capture_screenshot,
                 encode_bounded_screenshot,
             )
@@ -372,6 +375,7 @@ def capture_run_screenshot(run_id: str) -> None:
                 timeout_seconds=30,
                 full_page=True,
                 clip_selector=None,
+                max_height_px=MAX_SCREENSHOT_HEIGHT_PX,
             )
             encoded = encode_bounded_screenshot(cap.png_bytes)
             if encoded is None:

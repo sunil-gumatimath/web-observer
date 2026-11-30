@@ -63,7 +63,7 @@ def _validate_timezone(value: str) -> str:
         return "UTC"
     try:
         ZoneInfo(tz_name)
-    except ZoneInfoNotFoundError as exc:
+    except (ZoneInfoNotFoundError, ValueError, OSError) as exc:
         raise ValueError(f"unknown timezone: {tz_name}") from exc
     return tz_name
 

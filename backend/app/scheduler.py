@@ -47,7 +47,7 @@ def _resolve_timezone(tz_name: str | None) -> tzinfo:
         return UTC
     try:
         return ZoneInfo(name)
-    except ZoneInfoNotFoundError:
+    except (ZoneInfoNotFoundError, ValueError, OSError):
         logger.warning("unknown_monitor_timezone timezone=%s fallback=UTC", name)
         return UTC
 
@@ -57,6 +57,10 @@ def _claim_slot(now: datetime, interval_minutes: int, timezone: str | None = Non
 
     A retry/double-claim minutes later lands on the same slot, so the
     idempotency key derived from it is stable across duplicate claims.
+
+    Sub-daily grids measure elapsed *UTC* seconds since local midnight so
+    both occurrences of a repeated DST fall-back hour produce distinct UTC
+    slots (and distinct idempotency keys) rather than colliding on ``fold=0``.
     """
     tz = _resolve_timezone(timezone)
     interval_seconds = max(int(interval_minutes or 60), 1) * 60
@@ -65,10 +69,15 @@ def _claim_slot(now: datetime, interval_minutes: int, timezone: str | None = Non
         return datetime.fromtimestamp(epoch - (epoch % interval_seconds), tz=UTC)
     local_now = now.astimezone(tz)
     if interval_seconds <= 86_400:
-        local_midnight = local_now.replace(hour=0, minute=0, second=0, microsecond=0)
-        elapsed = max(int((local_now - local_midnight).total_seconds()), 0)
-        local_slot = local_midnight + timedelta(seconds=elapsed - (elapsed % interval_seconds))
-        return local_slot.astimezone(UTC)
+        local_midnight_utc = local_now.replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).astimezone(UTC)
+        if interval_seconds == 86_400:
+            return local_midnight_utc
+        elapsed_utc = max(int((now - local_midnight_utc).total_seconds()), 0)
+        return local_midnight_utc + timedelta(
+            seconds=elapsed_utc - (elapsed_utc % interval_seconds)
+        )
     offset = int((local_now.utcoffset() or timedelta(0)).total_seconds())
     local_epoch = int(now.timestamp()) + offset
     slot_epoch = (local_epoch - (local_epoch % interval_seconds)) - offset

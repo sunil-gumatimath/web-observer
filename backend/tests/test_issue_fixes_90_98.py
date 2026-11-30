@@ -167,6 +167,8 @@ def test_monitor_timezone_validation() -> None:
     with pytest.raises(ValidationError, match="unknown timezone"):
         MonitorCreate(name="Bad", url="https://example.com", timezone="Mars/Olympus")
     with pytest.raises(ValidationError, match="unknown timezone"):
+        MonitorCreate(name="BadPath", url="https://example.com", timezone="../etc")
+    with pytest.raises(ValidationError, match="unknown timezone"):
         MonitorUpdate(timezone="Not/A_Zone")
 
     ok = MonitorCreate(name="Berlin", url="https://example.com", timezone="Europe/Berlin")
@@ -190,6 +192,24 @@ def test_scheduler_grid_uses_monitor_timezone() -> None:
     assert _next_run_for_slot(now, 1440, timezone="Europe/Berlin") == datetime(
         2026, 11, 30, 23, 0, 0, tzinfo=UTC
     )  # next Berlin midnight
+
+    # Malformed legacy DB timezone (raises ValueError in ZoneInfo) falls back cleanly to UTC.
+    assert _claim_slot(now, 60, timezone="../etc") == _claim_slot(now, 60, timezone="UTC")
+
+
+def test_scheduler_hourly_grid_distinguishes_dst_fallback_hour() -> None:
+    from app.scheduler import _claim_slot, _next_run_for_slot
+
+    # 2026-10-25 in Europe/Berlin: 02:00-03:00 occurs twice (00:xx UTC = CEST, 01:xx UTC = CET).
+    first_pass = datetime(2026, 10, 25, 0, 15, 0, tzinfo=UTC)
+    second_pass = datetime(2026, 10, 25, 1, 15, 0, tzinfo=UTC)
+
+    slot1 = _claim_slot(first_pass, 60, timezone="Europe/Berlin")
+    slot2 = _claim_slot(second_pass, 60, timezone="Europe/Berlin")
+    assert slot1 == datetime(2026, 10, 25, 0, 0, 0, tzinfo=UTC)
+    assert slot2 == datetime(2026, 10, 25, 1, 0, 0, tzinfo=UTC)
+    assert slot1 != slot2
+    assert _next_run_for_slot(first_pass, 60, timezone="Europe/Berlin") == slot2
 
 
 # ---------------------------------------------------------------------------
@@ -263,6 +283,51 @@ def test_capture_alert_screenshot_skips_store_when_over_limit(monkeypatch) -> No
 
     browser_checks.capture_alert_screenshot.fn(str(change_id))
     assert stored == []
+
+
+def test_advisory_preview_sets_max_height_while_visual_capture_defaults_unlimited(
+    monkeypatch,
+) -> None:
+    import inspect
+
+    from app.services import storage, visual
+    from app.workers import browser_checks
+
+    sig = inspect.signature(visual.capture_screenshot)
+    assert sig.parameters["max_height_px"].default is None
+
+    seen_heights: list[int | None] = []
+    run_id = uuid4()
+    mon_id = uuid4()
+    run = SimpleNamespace(id=run_id, monitor_id=mon_id, status=RunStatus.SUCCEEDED.value)
+    mon = SimpleNamespace(
+        id=mon_id, mode="page_content", screenshots_enabled=True, url="https://example.com"
+    )
+
+    class _DB:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_a):
+            return False
+
+        def get(self, model, _pk):
+            return run if model.__name__ == "MonitorRun" else mon
+
+    monkeypatch.setattr(browser_checks, "SessionLocal", lambda: _DB())
+    monkeypatch.setattr(storage, "object_exists", lambda _k: False)
+    monkeypatch.setattr(storage, "put_bytes", lambda **_k: None)
+    monkeypatch.setattr(
+        visual,
+        "capture_screenshot",
+        lambda *_a, **kw: (
+            seen_heights.append(kw.get("max_height_px"))
+            or visual.VisualCapture(png_bytes=b"png", ahash="0", sha256="0", width=100, height=100)
+        ),
+    )
+
+    browser_checks.capture_run_screenshot.fn(str(run_id))
+    assert seen_heights == [visual.MAX_SCREENSHOT_HEIGHT_PX]
 
 
 # ---------------------------------------------------------------------------

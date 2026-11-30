@@ -255,6 +255,7 @@ def _capture_screenshot_inline(
     clip_selector: str | None = None,
     allow_public_assets: bool = False,
     extract_html: bool = False,
+    max_height_px: int | None = None,
 ) -> VisualCapture:
     """In-process Playwright capture. Prefer capture_screenshot() which isolates via subprocess."""
     validated = validate_url_for_fetch(url, resolve_dns=True)
@@ -378,20 +379,17 @@ def _capture_screenshot_inline(
                     png = loc.screenshot(type="png")
                 else:
                     shot_kwargs: dict[str, object] = {"type": "png", "full_page": full_page}
-                    if full_page:
+                    if full_page and max_height_px is not None:
                         try:
                             scroll_h = page.evaluate(
                                 "document.documentElement ? document.documentElement.scrollHeight : 0"
                             )
-                            if (
-                                isinstance(scroll_h, (int, float))
-                                and scroll_h > MAX_SCREENSHOT_HEIGHT_PX
-                            ):
+                            if isinstance(scroll_h, (int, float)) and scroll_h > max_height_px:
                                 shot_kwargs["clip"] = {
                                     "x": 0,
                                     "y": 0,
                                     "width": 1280,
-                                    "height": MAX_SCREENSHOT_HEIGHT_PX,
+                                    "height": max_height_px,
                                 }
                         except Exception:  # noqa: BLE001 - height probe is best-effort
                             pass
@@ -448,6 +446,7 @@ def _capture_screenshot_subprocess(
     clip_selector: str | None = None,
     allow_public_assets: bool = False,
     extract_html: bool = False,
+    max_height_px: int | None = None,
 ) -> VisualCapture:
     """Run capture in a fresh Python process (avoids Dramatiq/Windows FD issues)."""
     # SSRF before spawning
@@ -477,6 +476,8 @@ def _capture_screenshot_subprocess(
             cmd.append("--allow-public-assets")
         if extract_html:
             cmd.append("--extract-html")
+        if max_height_px is not None:
+            cmd.extend(["--max-height", str(max_height_px)])
 
         env = os.environ.copy()
         env["WEB_OBSERVER_PLAYWRIGHT_CHILD"] = "1"
@@ -552,6 +553,7 @@ def capture_screenshot(
     clip_selector: str | None = None,
     allow_public_assets: bool = False,
     extract_html: bool = False,
+    max_height_px: int | None = None,
 ) -> VisualCapture:
     """Capture page screenshot via Playwright.
 
@@ -579,6 +581,7 @@ def capture_screenshot(
             clip_selector=clip_selector,
             allow_public_assets=allow_public_assets,
             extract_html=extract_html,
+            max_height_px=max_height_px,
         )
     return _capture_screenshot_subprocess(
         url,
@@ -587,6 +590,7 @@ def capture_screenshot(
         clip_selector=clip_selector,
         allow_public_assets=allow_public_assets,
         extract_html=extract_html,
+        max_height_px=max_height_px,
     )
 
 
