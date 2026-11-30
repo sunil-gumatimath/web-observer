@@ -5,7 +5,7 @@ pages) leave ``parsed_value`` as ``NULL``. Recording ``parsed_value_checked``
 at ingest and lazy backfill ensures ``value_history`` does not re-read and
 re-parse those rows on every subsequent chart load.
 
-Revision ID: 021_add_snapshot_parsed_value_checked
+Revision ID: 021_snapshot_parsed_checked
 Revises: 020_add_snapshot_parsed_value
 Create Date: 2026-11-30
 """
@@ -15,7 +15,7 @@ from collections.abc import Sequence
 import sqlalchemy as sa
 from alembic import op
 
-revision: str = "021_add_snapshot_parsed_value_checked"
+revision: str = "021_snapshot_parsed_checked"
 down_revision: str | None = "020_add_snapshot_parsed_value"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
