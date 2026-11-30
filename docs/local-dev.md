@@ -288,7 +288,7 @@ Staging/production are not configured (hosting config removed).
 ## 9. Release basics
 
 - Migrations via Alembic (`alembic upgrade head`) — the schema's only source of truth
-  (head revision: `021_snapshot_parsed_checked`)
+  (head revision: `021_snapshot_parsed_mode`)
 - Health/readiness probes (`/health`, `/ready`)
 - Prometheus metrics (`/metrics`, rate limited to 30/minute, cached for 30s):
   monitors total, runs and changes in the last 24h, outbox and webhook backlog

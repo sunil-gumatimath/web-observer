@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+import time
 from typing import Any
 
 import regex
@@ -57,7 +58,9 @@ def _search_spans(text: str) -> tuple[tuple[int, int], ...]:
     return ((0, _MAX_REGEX_TEXT_CHARS), (length - _MAX_REGEX_TEXT_CHARS, length))
 
 
-def _window_search(pattern: str, text: str, pos: int, endpos: int) -> Any:
+def _window_search(
+    pattern: str, text: str, pos: int, endpos: int, *, timeout: float = _BOUNDED_SEARCH_TIMEOUT
+) -> Any:
     """regex.search over one window; raises regex.error / TimeoutError."""
     # pi-lens-ignore: python-unsafe-regex - length-capped, time-bounded,
     # auth-scoped; regex.search forwards timeout into the engine.
@@ -67,11 +70,13 @@ def _window_search(pattern: str, text: str, pos: int, endpos: int) -> Any:
         flags=regex.IGNORECASE,
         pos=pos,
         endpos=endpos,
-        timeout=_BOUNDED_SEARCH_TIMEOUT,
+        timeout=timeout,
     )
 
 
-def _window_match(pattern: str, text: str, pos: int, endpos: int) -> Any:
+def _window_match(
+    pattern: str, text: str, pos: int, endpos: int, *, timeout: float = _BOUNDED_SEARCH_TIMEOUT
+) -> Any:
     """regex.match anchored at *pos*; raises regex.error / TimeoutError."""
     # pi-lens-ignore: python-unsafe-regex - length-capped, time-bounded,
     # auth-scoped; regex.match forwards timeout into the engine.
@@ -81,24 +86,20 @@ def _window_match(pattern: str, text: str, pos: int, endpos: int) -> Any:
         flags=regex.IGNORECASE,
         pos=pos,
         endpos=endpos,
-        timeout=_BOUNDED_SEARCH_TIMEOUT,
+        timeout=timeout,
     )
-
-
-_MAX_BOUNDARY_RETRIES = 16
 
 
 def _bounded_search(pattern: str, text: str) -> bool | None:
     """regex.search with caps; None if invalid, oversized or timed out.
 
-    Each window is bounded by ``_MAX_REGEX_TEXT_CHARS`` and by
-    ``_BOUNDED_SEARCH_TIMEOUT``, so the worst case for a pathological pattern
-    is two timed-out searches instead of one. ``endpos`` makes ``$`` report the
-    end of the *window*, so a hit ending exactly on the head window's cut is
-    re-checked against the real end of the text: a rule that needs the page end
-    still matches there, a coincidence at the cut does not, and the head search
-    continues past a rejected candidate so later matches inside the head window
-    are not skipped.
+    Each window is bounded by ``_MAX_REGEX_TEXT_CHARS`` and a shared
+    ``_BOUNDED_SEARCH_TIMEOUT`` budget per window. ``endpos`` makes ``$`` report
+    the end of the *window* (including right before a trailing newline at
+    ``endpos - 1``), so any head hit reaching the cut is re-checked against the
+    real end of the text; if rejected, the head search continues past it under
+    the same timeout budget so later valid matches are not missed, and an
+    exhausted budget yields ``None`` (indeterminate) instead of ``False``.
     """
     text = text or ""
     if len(pattern) > _MAX_PATTERN_LEN:
@@ -106,31 +107,32 @@ def _bounded_search(pattern: str, text: str) -> bool | None:
     length = len(text)
     for pos, endpos in _search_spans(text):
         search_pos = pos
-        retries = 0
+        deadline = time.monotonic() + _BOUNDED_SEARCH_TIMEOUT
         while search_pos <= endpos:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return None
             try:
-                found = _window_search(pattern, text, search_pos, endpos)
+                found = _window_search(pattern, text, search_pos, endpos, timeout=remaining)
             except (regex.error, TimeoutError):
                 return None
             if found is None:
                 break
-            if endpos < length and found.end() == endpos:
-                # The head window stops mid-page, so ``$``/``\Z``/``\b`` can match
-                # at the cut even though the page continues. Anchored at the head
-                # match's own start against the full text, check whether *that*
-                # span still matches without the artificial boundary — a search
-                # here would let a match from the middle of the page stand in for
-                # it, while requiring ``found.end() == length`` would discard a
-                # normal unanchored match that happened to end at the cut.
+            at_cut = found.end() == endpos or (
+                found.end() == endpos - 1 and text[endpos - 1] == "\n"
+            )
+            if endpos < length and at_cut:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None
                 try:
-                    rechecked = _window_match(pattern, text, found.start(), length)
+                    rechecked = _window_match(
+                        pattern, text, found.start(), length, timeout=remaining
+                    )
                 except (regex.error, TimeoutError):
                     return None
                 if rechecked is not None:
                     return True
-                retries += 1
-                if retries >= _MAX_BOUNDARY_RETRIES:
-                    break
                 search_pos = found.start() + 1
                 continue
             return True

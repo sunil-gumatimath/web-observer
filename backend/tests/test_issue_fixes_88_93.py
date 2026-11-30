@@ -483,3 +483,28 @@ def test_head_search_continues_after_rejected_boundary_recheck():
         text,
     )
     assert (ok, reason) == (True, None)
+
+
+def test_head_newline_end_anchor_and_many_boundary_retries():
+    from app.services import conditional
+
+    cap = conditional._MAX_REGEX_TEXT_CHARS
+    # `$` matches before a trailing `\n` at endpos - 1; full-text revalidation
+    # must reject this artificial match when the page continues after `\n`.
+    nl_text = "a" * (cap - 4) + "CUT\n" + "b" * (cap + 1)
+    ok_nl, _ = conditional.should_alert(
+        _monitor(alert_config={"regex_must_not_match": r"CUT$"}),
+        "before",
+        nl_text,
+    )
+    assert ok_nl is True
+
+    # More than 16 rejected boundary candidates before a genuine head-only match
+    # must still find the valid match inside the timeout budget.
+    many_text = "a" * 20 + "MARK" + "b" * (cap - 27) + "CUT" + "z" * (cap + 1)
+    ok_many, reason_many = conditional.should_alert(
+        _monitor(alert_config={"regex_must_match": r"a[^z]*CUT$|MARK"}),
+        "before",
+        many_text,
+    )
+    assert (ok_many, reason_many) == (True, None)

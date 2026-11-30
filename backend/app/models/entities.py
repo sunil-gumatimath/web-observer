@@ -388,9 +388,7 @@ class Snapshot(Base):
     content_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     normalized_text: Mapped[str | None] = mapped_column(Text, nullable=True)
     parsed_value: Mapped[float | None] = mapped_column(Float, nullable=True)
-    parsed_value_checked: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, default=False, server_default="false"
-    )
+    parsed_value_mode: Mapped[str | None] = mapped_column(String(32), nullable=True)
     raw_object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     text_object_key: Mapped[str | None] = mapped_column(Text, nullable=True)
     content_type: Mapped[str | None] = mapped_column(String(128), nullable=True)

@@ -1620,7 +1620,7 @@ def value_history(
                 Snapshot.id,
                 Snapshot.created_at,
                 Snapshot.parsed_value,
-                Snapshot.parsed_value_checked,
+                Snapshot.parsed_value_mode,
             )
             .where(
                 Snapshot.monitor_id == monitor_id,
@@ -1630,12 +1630,13 @@ def value_history(
             .limit(limit)
         ).all()
     )
-    # Lazy backfill for snapshots written before Snapshot.parsed_value existed;
-    # current checks populate it (and parsed_value_checked) at ingest time so
-    # normal chart loads never pull or regex-parse 50k text blobs, including
-    # unparseable rows whose parsed_value stays NULL.
+    # Lazy backfill for snapshots written before Snapshot.parsed_value existed,
+    # or parsed under a different value mode (e.g., json_field -> product_price).
+    # Current checks populate parsed_value and parsed_value_mode at ingest time
+    # so normal chart loads never pull or regex-parse 50k text blobs, including
+    # unparseable rows whose parsed_value stays NULL for that mode.
     missing_ids = [
-        snap_id for snap_id, _created_at, pv, checked in rows if pv is None and not checked
+        snap_id for snap_id, _created_at, _pv, pv_mode in rows if pv_mode != monitor.mode
     ]
     fallback_values: dict[UUID, float | None] = {}
     if missing_ids:
@@ -1646,13 +1647,12 @@ def value_history(
         for snap_id, text in text_rows:
             v = parse_monitor_value(text or "", monitor.mode)
             finite_val = v if (v is not None and math.isfinite(v)) else None
-            if finite_val is not None:
-                fallback_values[snap_id] = finite_val
+            fallback_values[snap_id] = finite_val
             backfill_rows.append(
                 {
                     "id": snap_id,
                     "parsed_value": finite_val,
-                    "parsed_value_checked": True,
+                    "parsed_value_mode": monitor.mode,
                 }
             )
         if backfill_rows:
@@ -1661,8 +1661,8 @@ def value_history(
             db.commit()
 
     points = []
-    for snap_id, created_at, pv, _checked in reversed(rows):
-        v = pv if pv is not None else fallback_values.get(snap_id)
+    for snap_id, created_at, pv, pv_mode in reversed(rows):
+        v = fallback_values.get(snap_id) if pv_mode != monitor.mode else pv
         if v is not None and math.isfinite(v) and created_at is not None:
             points.append(ValuePoint(t=created_at, value=v))
     return ValueHistoryOut(monitor_id=monitor.id, mode=monitor.mode, points=points)

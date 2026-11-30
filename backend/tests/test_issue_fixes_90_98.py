@@ -75,6 +75,7 @@ def test_value_history_reads_persisted_parsed_value_and_backfills_legacy(monkeyp
                 content_hash="h1",
                 normalized_text="unparsable if reparsed",
                 parsed_value=24.5,
+                parsed_value_mode="product_price",
                 created_at=t1,
             )
             db.add_all([legacy, modern])
@@ -128,7 +129,7 @@ def test_value_history_does_not_reparse_unparseable_snapshots(monkeypatch) -> No
                 content_hash="h-oos",
                 normalized_text="Currently out of stock",
                 parsed_value=None,
-                parsed_value_checked=False,
+                parsed_value_mode=None,
             )
             db.add(snap)
             db.commit()
@@ -150,7 +151,62 @@ def test_value_history_does_not_reparse_unparseable_snapshots(monkeypatch) -> No
             assert parse_calls == 1
             db.refresh(snap)
             assert snap.parsed_value is None
-            assert snap.parsed_value_checked is True
+            assert snap.parsed_value_mode == "product_price"
+    finally:
+        engine.dispose()
+
+
+def test_value_history_reparses_when_monitor_switches_value_mode() -> None:
+    from app.routers import monitors as monitors_router
+
+    engine, factory = _sqlite_session_factory()
+    try:
+        with factory() as db:
+            ws = Workspace(name="Mode Switch WS")
+            db.add(ws)
+            db.flush()
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="Switchable",
+                url="https://example.com/item",
+                mode="product_price",
+                schedule_interval_minutes=60,
+                timezone="UTC",
+                next_run_at=datetime.now(UTC),
+                enabled=True,
+                config_version=1,
+            )
+            db.add(mon)
+            db.flush()
+            # Previously cached as NULL under json_field, and a bare number under json_field
+            # that should be re-parsed when switching modes.
+            snap_null_json = Snapshot(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                content_hash="h1",
+                normalized_text="USD 12.50",
+                parsed_value=None,
+                parsed_value_mode="json_field",
+                created_at=datetime.now(UTC) - timedelta(minutes=2),
+            )
+            snap_num_json = Snapshot(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                content_hash="h2",
+                normalized_text="USD 19.00",
+                parsed_value=999.0,
+                parsed_value_mode="json_field",
+                created_at=datetime.now(UTC) - timedelta(minutes=1),
+            )
+            db.add_all([snap_null_json, snap_num_json])
+            db.commit()
+
+            out = monitors_router.value_history(ws.id, mon.id, db, ws, limit=100)
+            assert [p.value for p in out.points] == [12.5, 19.0]
+            db.refresh(snap_null_json)
+            db.refresh(snap_num_json)
+            assert snap_null_json.parsed_value_mode == "product_price"
+            assert snap_num_json.parsed_value == 19.0
     finally:
         engine.dispose()
 
@@ -280,6 +336,19 @@ def test_scheduler_non_dividing_subdaily_interval_clamps_to_local_midnight() -> 
     assert _next_run_for_slot(now, 420, timezone="Europe/Berlin") == datetime(
         2026, 11, 30, 23, 0, 0, tzinfo=UTC
     )  # 00:00 CET next day
+
+
+def test_scheduler_multiday_slot_uses_boundary_dst_offset() -> None:
+    from app.scheduler import _claim_slot
+
+    # 2026-03-29 is the Europe/Berlin spring-forward day (01:00 UTC transition).
+    # Claims before and after 01:00 UTC on the same 2-day bucket must resolve to
+    # the exact same UTC slot using the boundary date's offset.
+    before_transition = datetime(2026, 3, 29, 0, 30, 0, tzinfo=UTC)
+    after_transition = datetime(2026, 3, 29, 12, 0, 0, tzinfo=UTC)
+    assert _claim_slot(before_transition, 2880, timezone="Europe/Berlin") == _claim_slot(
+        after_transition, 2880, timezone="Europe/Berlin"
+    )
 
 
 # ---------------------------------------------------------------------------

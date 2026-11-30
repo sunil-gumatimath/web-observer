@@ -78,10 +78,11 @@ def _claim_slot(now: datetime, interval_minutes: int, timezone: str | None = Non
         return local_midnight_utc + timedelta(
             seconds=elapsed_utc - (elapsed_utc % interval_seconds)
         )
-    offset = int((local_now.utcoffset() or timedelta(0)).total_seconds())
-    local_epoch = int(now.timestamp()) + offset
-    slot_epoch = (local_epoch - (local_epoch % interval_seconds)) - offset
-    return datetime.fromtimestamp(slot_epoch, tz=UTC)
+    wall_epoch = int(now.timestamp()) + int((local_now.utcoffset() or timedelta(0)).total_seconds())
+    slot_wall = datetime(1970, 1, 1) + timedelta(
+        seconds=wall_epoch - (wall_epoch % interval_seconds)
+    )
+    return slot_wall.replace(tzinfo=tz).astimezone(UTC)
 
 
 def _next_run_for_slot(
