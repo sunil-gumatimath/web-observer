@@ -170,12 +170,15 @@ def encode_bounded_screenshot(
             ("WEBP", "image/webp", 65),
             ("JPEG", "image/jpeg", 65),
         ):
-            buf = io.BytesIO()
-            target = img if fmt == "WEBP" else rgb
-            target.save(buf, format=fmt, quality=quality, optimize=True)
-            encoded = buf.getvalue()
-            if len(encoded) <= max_bytes:
-                return encoded, mime
+            try:
+                buf = io.BytesIO()
+                target = img if fmt == "WEBP" else rgb
+                target.save(buf, format=fmt, quality=quality, optimize=True)
+                encoded = buf.getvalue()
+                if len(encoded) <= max_bytes:
+                    return encoded, mime
+            except Exception as exc:  # noqa: BLE001 - try remaining formats (e.g. WebP 16383px limit)
+                logger.debug("screenshot_format_encode_failed format=%s error=%s", fmt, exc)
     except Exception as exc:  # noqa: BLE001 - best-effort compression
         logger.warning("screenshot_compress_failed error=%s", exc)
     return None

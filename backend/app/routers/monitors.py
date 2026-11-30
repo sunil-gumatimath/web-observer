@@ -1616,7 +1616,12 @@ def value_history(
         return ValueHistoryOut(monitor_id=monitor.id, mode=monitor.mode, points=[])
     rows = list(
         db.execute(
-            select(Snapshot.id, Snapshot.created_at, Snapshot.parsed_value)
+            select(
+                Snapshot.id,
+                Snapshot.created_at,
+                Snapshot.parsed_value,
+                Snapshot.parsed_value_checked,
+            )
             .where(
                 Snapshot.monitor_id == monitor_id,
                 Snapshot.workspace_id == workspace_id,
@@ -1626,28 +1631,37 @@ def value_history(
         ).all()
     )
     # Lazy backfill for snapshots written before Snapshot.parsed_value existed;
-    # current checks populate it once at ingest time so normal chart loads do
-    # not pull or regex-parse up to 500 x 50k text blobs synchronously.
-    missing_ids = [snap_id for snap_id, _created_at, pv in rows if pv is None]
+    # current checks populate it (and parsed_value_checked) at ingest time so
+    # normal chart loads never pull or regex-parse 50k text blobs, including
+    # unparseable rows whose parsed_value stays NULL.
+    missing_ids = [
+        snap_id for snap_id, _created_at, pv, checked in rows if pv is None and not checked
+    ]
     fallback_values: dict[UUID, float | None] = {}
     if missing_ids:
         text_rows = db.execute(
             select(Snapshot.id, Snapshot.normalized_text).where(Snapshot.id.in_(missing_ids))
         ).all()
-        to_backfill: list[tuple[UUID, float]] = []
+        backfill_rows: list[dict[str, object]] = []
         for snap_id, text in text_rows:
             v = parse_monitor_value(text or "", monitor.mode)
-            if v is not None and math.isfinite(v):
-                fallback_values[snap_id] = v
-                to_backfill.append((snap_id, v))
-        if to_backfill:
-            for snap_id, v in to_backfill:
-                # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
-                db.execute(sa_update(Snapshot).where(Snapshot.id == snap_id).values(parsed_value=v))
+            finite_val = v if (v is not None and math.isfinite(v)) else None
+            if finite_val is not None:
+                fallback_values[snap_id] = finite_val
+            backfill_rows.append(
+                {
+                    "id": snap_id,
+                    "parsed_value": finite_val,
+                    "parsed_value_checked": True,
+                }
+            )
+        if backfill_rows:
+            # pi-lens-ignore: python-sql-injection - ORM Core bulk update, params bound
+            db.execute(sa_update(Snapshot), backfill_rows)
             db.commit()
 
     points = []
-    for snap_id, created_at, pv in reversed(rows):
+    for snap_id, created_at, pv, _checked in reversed(rows):
         v = pv if pv is not None else fallback_values.get(snap_id)
         if v is not None and math.isfinite(v) and created_at is not None:
             points.append(ValuePoint(t=created_at, value=v))

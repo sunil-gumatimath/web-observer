@@ -99,6 +99,62 @@ def test_value_history_reads_persisted_parsed_value_and_backfills_legacy(monkeyp
         engine.dispose()
 
 
+def test_value_history_does_not_reparse_unparseable_snapshots(monkeypatch) -> None:
+    from app.routers import monitors as monitors_router
+    from app.services import conditional
+
+    engine, factory = _sqlite_session_factory()
+    try:
+        with factory() as db:
+            ws = Workspace(name="Unparseable WS")
+            db.add(ws)
+            db.flush()
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="Out of stock",
+                url="https://example.com/item",
+                mode="product_price",
+                schedule_interval_minutes=60,
+                timezone="UTC",
+                next_run_at=datetime.now(UTC),
+                enabled=True,
+                config_version=1,
+            )
+            db.add(mon)
+            db.flush()
+            snap = Snapshot(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                content_hash="h-oos",
+                normalized_text="Currently out of stock",
+                parsed_value=None,
+                parsed_value_checked=False,
+            )
+            db.add(snap)
+            db.commit()
+
+            parse_calls = 0
+            orig_parse = conditional.parse_monitor_value
+
+            def _counting_parse(text: str, mode: str):
+                nonlocal parse_calls
+                parse_calls += 1
+                return orig_parse(text, mode)
+
+            monkeypatch.setattr(conditional, "parse_monitor_value", _counting_parse)
+
+            out1 = monitors_router.value_history(ws.id, mon.id, db, ws, limit=100)
+            out2 = monitors_router.value_history(ws.id, mon.id, db, ws, limit=100)
+            assert out1.points == []
+            assert out2.points == []
+            assert parse_calls == 1
+            db.refresh(snap)
+            assert snap.parsed_value is None
+            assert snap.parsed_value_checked is True
+    finally:
+        engine.dispose()
+
+
 def test_pipeline_populates_snapshot_parsed_value(monkeypatch) -> None:
     from app.services import pipeline
     from app.services.fetcher import FetchResult
@@ -212,6 +268,20 @@ def test_scheduler_hourly_grid_distinguishes_dst_fallback_hour() -> None:
     assert _next_run_for_slot(first_pass, 60, timezone="Europe/Berlin") == slot2
 
 
+def test_scheduler_non_dividing_subdaily_interval_clamps_to_local_midnight() -> None:
+    from app.scheduler import _claim_slot, _next_run_for_slot
+
+    # 2026-11-30 20:30 UTC = 21:30 CET (+01:00); 420-min (7h) slot is 21:00 CET.
+    # Without clamping to local midnight, 21:00 + 7h = 04:00 next day, which
+    # misses the 00:00 CET midnight reset in _claim_slot.
+    now = datetime(2026, 11, 30, 20, 30, 0, tzinfo=UTC)
+    slot = _claim_slot(now, 420, timezone="Europe/Berlin")
+    assert slot == datetime(2026, 11, 30, 20, 0, 0, tzinfo=UTC)  # 21:00 CET
+    assert _next_run_for_slot(now, 420, timezone="Europe/Berlin") == datetime(
+        2026, 11, 30, 23, 0, 0, tzinfo=UTC
+    )  # 00:00 CET next day
+
+
 # ---------------------------------------------------------------------------
 # #92 — Screenshots are compressed/capped before storing
 # ---------------------------------------------------------------------------
@@ -270,6 +340,7 @@ def test_capture_alert_screenshot_skips_store_when_over_limit(monkeypatch) -> No
             return change if model.__name__ == "ChangeEvent" else mon
 
     stored: list[str] = []
+    encode_calls: list[int] = []
     monkeypatch.setattr(browser_checks, "SessionLocal", lambda: _DB())
     monkeypatch.setattr(
         visual,
@@ -278,11 +349,36 @@ def test_capture_alert_screenshot_skips_store_when_over_limit(monkeypatch) -> No
             png_bytes=b"fake-huge-png", ahash="0", sha256="0", width=100, height=100
         ),
     )
-    monkeypatch.setattr(visual, "encode_bounded_screenshot", lambda *_a, **_k: None)
+    monkeypatch.setattr(
+        visual,
+        "encode_bounded_screenshot",
+        lambda data, **_k: encode_calls.append(len(data)) and None,
+    )
     monkeypatch.setattr(storage, "put_bytes", lambda **kw: stored.append(kw["key"]))
 
     browser_checks.capture_alert_screenshot.fn(str(change_id))
+    assert encode_calls == [len(b"fake-huge-png")]
     assert stored == []
+
+
+def test_encode_bounded_screenshot_falls_back_to_jpeg_when_webp_fails(monkeypatch) -> None:
+    from app.services.visual import encode_bounded_screenshot
+
+    noisy_png = _make_noisy_png(400, 400)
+    orig_save = Image.Image.save
+
+    def _fail_webp_save(self, fp, format=None, **kwargs):
+        if format == "WEBP":
+            raise ValueError("WebP max dimension exceeded")
+        return orig_save(self, fp, format=format, **kwargs)
+
+    monkeypatch.setattr(Image.Image, "save", _fail_webp_save)
+
+    res = encode_bounded_screenshot(noisy_png, max_bytes=len(noisy_png) - 1)
+    assert res is not None
+    data, mime = res
+    assert mime == "image/jpeg"
+    assert len(data) <= len(noisy_png) - 1
 
 
 def test_advisory_preview_sets_max_height_while_visual_capture_defaults_unlimited(
@@ -490,3 +586,63 @@ def test_reaper_loads_50_monitors_in_one_query_and_batches_outbox(monkeypatch) -
         assert sum(1 for kind, _ in send_events if kind == "send") == 50
     finally:
         engine.dispose()
+
+
+def test_reaper_sends_already_committed_outbox_if_later_run_raises(monkeypatch) -> None:
+    from app.services import run_reaper
+    from app.workers import notifications
+
+    old = datetime.now(UTC) - timedelta(minutes=run_reaper.STUCK_QUEUED_MINUTES + 2)
+    run1 = SimpleNamespace(
+        id=uuid4(),
+        monitor_id=uuid4(),
+        status=RunStatus.QUEUED.value,
+        started_at=None,
+        queued_at=old,
+        idempotency_key=None,
+    )
+    run2 = SimpleNamespace(
+        id=uuid4(),
+        monitor_id=uuid4(),
+        status=RunStatus.QUEUED.value,
+        started_at=None,
+        queued_at=old,
+        idempotency_key=None,
+    )
+    mon = SimpleNamespace(id=run1.monitor_id, mode="page_content", js_required=False)
+
+    class _FakeDB:
+        def scalars(self, _stmt):
+            return SimpleNamespace(all=lambda: [run1, run2])
+
+        def get(self, _model, _pk):
+            return mon
+
+        def execute(self, _stmt):
+            return SimpleNamespace(rowcount=1)
+
+        def commit(self):
+            return None
+
+    oid1 = uuid4()
+    calls = 0
+
+    def _outcome(_db, **kw):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise RuntimeError("boom on second run")
+        return [oid1]
+
+    sent: list[str] = []
+    monkeypatch.setattr(run_reaper, "record_run_outcome", _outcome)
+    monkeypatch.setattr(
+        notifications,
+        "deliver_outbox_message",
+        SimpleNamespace(send=lambda oid: sent.append(oid)),
+    )
+
+    with pytest.raises(RuntimeError, match="boom on second run"):
+        run_reaper.reap_stuck_runs(_FakeDB())  # type: ignore[arg-type]
+
+    assert sent == [str(oid1)]

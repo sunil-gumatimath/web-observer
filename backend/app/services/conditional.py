@@ -85,6 +85,9 @@ def _window_match(pattern: str, text: str, pos: int, endpos: int) -> Any:
     )
 
 
+_MAX_BOUNDARY_RETRIES = 16
+
+
 def _bounded_search(pattern: str, text: str) -> bool | None:
     """regex.search with caps; None if invalid, oversized or timed out.
 
@@ -93,32 +96,43 @@ def _bounded_search(pattern: str, text: str) -> bool | None:
     is two timed-out searches instead of one. ``endpos`` makes ``$`` report the
     end of the *window*, so a hit ending exactly on the head window's cut is
     re-checked against the real end of the text: a rule that needs the page end
-    still matches there, a coincidence at the cut does not.
+    still matches there, a coincidence at the cut does not, and the head search
+    continues past a rejected candidate so later matches inside the head window
+    are not skipped.
     """
     text = text or ""
     if len(pattern) > _MAX_PATTERN_LEN:
         return None
     length = len(text)
     for pos, endpos in _search_spans(text):
-        try:
-            found = _window_search(pattern, text, pos, endpos)
-        except (regex.error, TimeoutError):
-            return None
-        if found is None:
-            continue
-        if endpos < length and found.end() == endpos:
-            # The head window stops mid-page, so ``$``/``\Z``/``\b`` can match
-            # at the cut even though the page continues. Anchored at the head
-            # match's own start against the full text, check whether *that*
-            # span still matches without the artificial boundary — a search
-            # here would let a match from the middle of the page stand in for
-            # it, while requiring ``found.end() == length`` would discard a
-            # normal unanchored match that happened to end at the cut.
+        search_pos = pos
+        retries = 0
+        while search_pos <= endpos:
             try:
-                found = _window_match(pattern, text, found.start(), length)
+                found = _window_search(pattern, text, search_pos, endpos)
             except (regex.error, TimeoutError):
                 return None
-        if found is not None:
+            if found is None:
+                break
+            if endpos < length and found.end() == endpos:
+                # The head window stops mid-page, so ``$``/``\Z``/``\b`` can match
+                # at the cut even though the page continues. Anchored at the head
+                # match's own start against the full text, check whether *that*
+                # span still matches without the artificial boundary — a search
+                # here would let a match from the middle of the page stand in for
+                # it, while requiring ``found.end() == length`` would discard a
+                # normal unanchored match that happened to end at the cut.
+                try:
+                    rechecked = _window_match(pattern, text, found.start(), length)
+                except (regex.error, TimeoutError):
+                    return None
+                if rechecked is not None:
+                    return True
+                retries += 1
+                if retries >= _MAX_BOUNDARY_RETRIES:
+                    break
+                search_pos = found.start() + 1
+                continue
             return True
     return False
 

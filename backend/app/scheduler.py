@@ -109,6 +109,17 @@ def _next_run_for_slot(
         return candidate
     step = timedelta(minutes=minutes)
     candidate = slot + step
+    if tz is not UTC and minutes < 1440:
+        local_slot = slot.astimezone(tz)
+        next_midnight = (
+            (
+                local_slot.replace(tzinfo=None, hour=0, minute=0, second=0, microsecond=0)
+                + timedelta(days=1)
+            )
+            .replace(tzinfo=tz)
+            .astimezone(UTC)
+        )
+        candidate = min(candidate, next_midnight)
     while candidate <= now:
         candidate += step
     return candidate

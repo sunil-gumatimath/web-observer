@@ -468,3 +468,18 @@ def test_unanchored_match_ending_at_head_cut_still_matches():
             text,
         )
         assert (ok, reason) == (True, None), pattern
+
+
+def test_head_search_continues_after_rejected_boundary_recheck():
+    """A rejected $-hit at the head cut must not skip later matches inside the head."""
+    from app.services import conditional
+
+    cap = conditional._MAX_REGEX_TEXT_CHARS
+    text = "a" * (cap - 9) + "HEADREALaZ" + "b" * (2 * cap)
+
+    ok, reason = conditional.should_alert(
+        _monitor(alert_config={"regex_must_match": r"HEAD[^Z]*$|REAL"}),
+        "before",
+        text,
+    )
+    assert (ok, reason) == (True, None)

@@ -194,12 +194,11 @@ def reap_stuck_runs(db: Session) -> int:
     finally:
         if has_real_session and had_expire_on_commit:
             db.expire_on_commit = prev_expire_on_commit  # type: ignore[misc]
+        if outbox_to_send:
+            from app.workers.notifications import deliver_outbox_message
 
-    if outbox_to_send:
-        from app.workers.notifications import deliver_outbox_message
-
-        for oid in outbox_to_send:
-            _safe_send(deliver_outbox_message, oid)
+            for oid in outbox_to_send:
+                _safe_send(deliver_outbox_message, oid)
 
     return reaped
 
