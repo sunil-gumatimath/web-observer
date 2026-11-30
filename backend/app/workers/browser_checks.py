@@ -10,7 +10,7 @@ import dramatiq
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import ChangeEvent, Monitor, NotificationOutbox, Workspace
-from app.models.entities import PLAIN_HTTP_MODES, OutboxStatus, RunStatus
+from app.models.entities import OutboxStatus, RunStatus, needs_browser
 from app.services.browser_fetch import fetch_url_browser
 from app.services.domain_guard import _redis
 from app.workers.broker import redis_broker  # noqa: F401
@@ -25,15 +25,23 @@ def run_browser_check(run_id: str) -> None:
     """Execute a JS-required or visual monitor run with Playwright."""
 
     rerouted_mode: list[str | None] = [None]
+    bounced: list[bool] = [False]
 
     def _pre_run_hook(monitor, run, db):
         rerouted_mode[0] = monitor.mode
-        # Defense-in-depth: site_links/rss_feed/readme monitors must never run
-        # through Playwright — they fetch sitemap/feed/README over plain HTTP.
-        if monitor.mode in PLAIN_HTTP_MODES:
+        # Defense-in-depth: the queue is derived from the mode (needs_browser),
+        # so a monitor that does not need Playwright — a plain-HTTP mode, or one
+        # whose js_required was switched off after this message was queued —
+        # must not launch Chromium or charge the browser quota here.
+        if not needs_browser(monitor):
             from app.workers.checks import run_http_check
 
             run.status = RunStatus.QUEUED.value
+            # Restart the reaper's QUEUED clock: the browser backlog this
+            # message waited in is gone, and the HTTP queue has its own, far
+            # tighter cutoff — the old queued_at would read as a stuck run.
+            run.queued_at = datetime.now(UTC)
+            bounced[0] = True
             db.commit()
             run_http_check.send(run_id)
             return True
@@ -184,11 +192,15 @@ def run_browser_check(run_id: str) -> None:
     # Best-effort preview screenshot for the finished run (see
     # capture_run_screenshot). No-ops for visual mode (the check stored
     # its own capture — or recorded a missing clip region), failed runs, and
-    # monitors with screenshots off. A plain-HTTP job bounced to the HTTP
-    # worker above must not launch Chromium here just to screenshot a
-    # sitemap/feed/README.
-    if rerouted_mode[0] in PLAIN_HTTP_MODES or rerouted_mode[0] == "visual":
-        logger.debug("run_screenshot_skipped rerouted_mode=%s", rerouted_mode[0])
+    # monitors with screenshots off. A job bounced to the HTTP worker above
+    # must not launch Chromium here just to screenshot content this worker
+    # never fetched.
+    if bounced[0] or rerouted_mode[0] is None or rerouted_mode[0] == "visual":
+        logger.debug(
+            "run_screenshot_skipped rerouted_mode=%s bounced=%s",
+            rerouted_mode[0],
+            bounced[0],
+        )
         return
     try:
         capture_run_screenshot.send(run_id)
@@ -258,7 +270,12 @@ def capture_alert_screenshot(change_event_id: str) -> None:
             )
             return
         try:
-            from app.services.visual import capture_screenshot
+            from app.services.visual import (
+                MAX_SCREENSHOT_BYTES,
+                MAX_SCREENSHOT_HEIGHT_PX,
+                capture_screenshot,
+                encode_bounded_screenshot,
+            )
 
             # For visual monitors css_selector IS the clip region — honour it
             # so the attached screenshot matches the compared region. For other
@@ -270,11 +287,23 @@ def capture_alert_screenshot(change_event_id: str) -> None:
                 timeout_seconds=30,
                 full_page=True,
                 clip_selector=clip,
+                max_height_px=MAX_SCREENSHOT_HEIGHT_PX if monitor.mode != "visual" else None,
             )
+            encoded = encode_bounded_screenshot(cap.png_bytes)
+            if encoded is None:
+                logger.info(
+                    "screenshot_skipped_too_large monitor_id=%s change_id=%s raw_bytes=%s limit=%s",
+                    monitor.id,
+                    change_event_id,
+                    len(cap.png_bytes),
+                    MAX_SCREENSHOT_BYTES,
+                )
+                return
+            shot_data, shot_content_type = encoded
             put_bytes(
                 key=screenshot_path,
-                data=cap.png_bytes,
-                content_type="image/png",
+                data=shot_data,
+                content_type=shot_content_type,
             )
         except Exception as exc:  # noqa: BLE001 - screenshot is advisory
             logger.warning(
@@ -334,18 +363,35 @@ def capture_run_screenshot(run_id: str) -> None:
         if object_exists(screenshot_path):
             return
         try:
-            from app.services.visual import capture_screenshot
+            from app.services.visual import (
+                MAX_SCREENSHOT_BYTES,
+                MAX_SCREENSHOT_HEIGHT_PX,
+                capture_screenshot,
+                encode_bounded_screenshot,
+            )
 
             cap = capture_screenshot(
                 monitor.url,
                 timeout_seconds=30,
                 full_page=True,
                 clip_selector=None,
+                max_height_px=MAX_SCREENSHOT_HEIGHT_PX,
             )
+            encoded = encode_bounded_screenshot(cap.png_bytes)
+            if encoded is None:
+                logger.info(
+                    "run_screenshot_skipped_too_large monitor_id=%s run_id=%s raw_bytes=%s limit=%s",
+                    monitor.id,
+                    run.id,
+                    len(cap.png_bytes),
+                    MAX_SCREENSHOT_BYTES,
+                )
+                return
+            shot_data, shot_content_type = encoded
             put_bytes(
                 key=screenshot_path,
-                data=cap.png_bytes,
-                content_type="image/png",
+                data=shot_data,
+                content_type=shot_content_type,
             )
             logger.info(
                 "run_screenshot_captured monitor_id=%s run_id=%s",

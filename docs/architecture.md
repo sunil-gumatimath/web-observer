@@ -33,7 +33,7 @@ flowchart TB
     end
     subgraph LoopProc["Standalone loop processes (not dramatiq)"]
         DIGEST["python -m app.digest_job [--loop]\npoll digest_poll_seconds=300s"]
-        RETENT["python -m app.retention_job [--loop]\nsnapshot_retention_days=30 / object_retention=90 /\nrun_retention_days=90 / retention_poll_seconds=21600s"]
+        RETENT["python -m app.retention_job [--loop]\nsnapshot_retention_days=30 / object_retention=90 /\nrun_retention_days=90 / change_event_retention_days=365 /\nretention_poll_seconds=21600s"]
     end
     subgraph External
         CLERK["Clerk (auth + JWKS)"]

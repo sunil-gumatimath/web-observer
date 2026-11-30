@@ -1,4 +1,4 @@
-"""CLI / loop: purge expired snapshots and runs.
+"""CLI / loop: purge expired snapshots, runs and change events.
 
 Usage:
   python -m app.retention_job          # single pass
@@ -31,10 +31,11 @@ def run_once() -> None:
     with SessionLocal() as db:
         result = purge_expired_snapshots(db)
     logger.info(
-        "done snapshots_deleted=%s runs_deleted=%s objects_deleted=%s",
+        "done snapshots_deleted=%s runs_deleted=%s objects_deleted=%s events_deleted=%s",
         result.snapshots_deleted,
         result.runs_deleted,
         result.objects_deleted,
+        result.events_deleted,
     )
 
 

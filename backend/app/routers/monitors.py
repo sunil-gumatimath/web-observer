@@ -39,6 +39,7 @@ from app.models.entities import (
     VALUE_MODES,
     RunStatus,
 )
+from app.models.entities import needs_browser as monitor_needs_browser
 from app.rate_limit import limiter
 from app.schemas import (
     AlertInboxItem,
@@ -568,7 +569,7 @@ def create_monitor(
         try:
             enqueue_check(
                 str(immediate_run.id),
-                needs_browser=bool(monitor.js_required or monitor.mode == "visual"),
+                needs_browser=monitor_needs_browser(monitor),
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("create_auto_run_enqueue_failed monitor_id=%s error=%s", monitor.id, exc)
@@ -1378,7 +1379,7 @@ def manual_run(
             raise HTTPException(status_code=429, detail=str(exc)) from exc
 
         now = datetime.now(UTC)
-        needs_browser = bool(monitor.js_required or monitor.mode == "visual")
+        needs_browser = monitor_needs_browser(monitor)
 
         active = db.scalar(
             select(MonitorRun)
@@ -1605,6 +1606,8 @@ def value_history(
     Other modes return an empty series — no error, so the UI can call it
     blindly.
     """
+    import math
+
     from app.schemas import ValuePoint
     from app.services.conditional import parse_monitor_value
 
@@ -1613,7 +1616,12 @@ def value_history(
         return ValueHistoryOut(monitor_id=monitor.id, mode=monitor.mode, points=[])
     rows = list(
         db.execute(
-            select(Snapshot.created_at, Snapshot.normalized_text)
+            select(
+                Snapshot.id,
+                Snapshot.created_at,
+                Snapshot.parsed_value,
+                Snapshot.parsed_value_mode,
+            )
             .where(
                 Snapshot.monitor_id == monitor_id,
                 Snapshot.workspace_id == workspace_id,
@@ -1622,10 +1630,40 @@ def value_history(
             .limit(limit)
         ).all()
     )
+    # Lazy backfill for snapshots written before Snapshot.parsed_value existed,
+    # or parsed under a different value mode (e.g., json_field -> product_price).
+    # Current checks populate parsed_value and parsed_value_mode at ingest time
+    # so normal chart loads never pull or regex-parse 50k text blobs, including
+    # unparseable rows whose parsed_value stays NULL for that mode.
+    missing_ids = [
+        snap_id for snap_id, _created_at, _pv, pv_mode in rows if pv_mode != monitor.mode
+    ]
+    fallback_values: dict[UUID, float | None] = {}
+    if missing_ids:
+        text_rows = db.execute(
+            select(Snapshot.id, Snapshot.normalized_text).where(Snapshot.id.in_(missing_ids))
+        ).all()
+        backfill_rows: list[dict[str, object]] = []
+        for snap_id, text in text_rows:
+            v = parse_monitor_value(text or "", monitor.mode)
+            finite_val = v if (v is not None and math.isfinite(v)) else None
+            fallback_values[snap_id] = finite_val
+            backfill_rows.append(
+                {
+                    "id": snap_id,
+                    "parsed_value": finite_val,
+                    "parsed_value_mode": monitor.mode,
+                }
+            )
+        if backfill_rows:
+            # pi-lens-ignore: python-sql-injection - ORM Core bulk update, params bound
+            db.execute(sa_update(Snapshot), backfill_rows)
+            db.commit()
+
     points = []
-    for created_at, text in reversed(rows):
-        v = parse_monitor_value(text or "", monitor.mode)
-        if v is not None and created_at is not None:
+    for snap_id, created_at, pv, pv_mode in reversed(rows):
+        v = fallback_values.get(snap_id) if pv_mode != monitor.mode else pv
+        if v is not None and math.isfinite(v) and created_at is not None:
             points.append(ValuePoint(t=created_at, value=v))
     return ValueHistoryOut(monitor_id=monitor.id, mode=monitor.mode, points=points)
 
@@ -2029,9 +2067,14 @@ def mark_change_noise(
     change.is_noise = body.is_noise
     if not body.is_noise and (change.ai_summary or "").startswith("[AI triage]"):
         # A human marked this as a real signal: keep the model's own summary
-        # of what changed and drop the stale internal triage reason line.
-        lines = (change.ai_summary or "").split("\n", 1)
-        change.ai_summary = lines[1].strip() if len(lines) > 1 else ""
+        # of what changed and drop the stale internal triage reason line. When
+        # the triage note had only one line (no detail below it), keep that
+        # line minus the marker instead of blanking the summary.
+        head, _, rest = (change.ai_summary or "").partition("\n")
+        if rest.strip():
+            change.ai_summary = rest.strip()
+        else:
+            change.ai_summary = head.removeprefix("[AI triage]").strip()
     db.commit()
     db.refresh(change)
     return change
