@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import xml.etree.ElementTree as ET
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 
 from app.services.extract import ExtractionError
 
@@ -12,11 +12,18 @@ ATOM_NS = "http://www.w3.org/2005/Atom"
 # needs its comparable form: matching the verbatim URL meant ``<atom:link>``
 # inside an RSS ``<item>`` was never recognised as part of the feed.
 _ATOM_NS_LOWER = ATOM_NS.lower()
+_RSS_1_0_NS_LOWER = "http://purl.org/rss/1.0/"
 
 # Link relations that identify the item itself. Anything else ("self",
 # "enclosure", "replies", ...) points at the feed or an asset, so it may only be
 # used when the item carries no alternate link at all.
 _ENTRY_LINK_RELS = frozenset(("", "alternate"))
+
+
+def _is_http_url(value: str) -> bool:
+    """Return True when *value* is a usable http(s) URL (not an opaque GUID)."""
+    parsed = urlparse(value)
+    return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
 
 
 def _split_tag(tag: object) -> tuple[str, str]:
@@ -90,11 +97,12 @@ def extract_rss_items(text: str, *, include_identity: bool = False) -> list[str]
     text = (text or "").strip()
     if not text:
         raise ExtractionError("extraction_failed", "Empty RSS feed")
-    # Strip BOM
+    # Strip BOM (fetcher already decoded bytes to str; pass str directly so an
+    # XML prolog like encoding="ISO-8859-1" is not re-applied to UTF-8 bytes).
     if text.startswith("\ufeff"):
         text = text[1:]
     try:
-        root = ET.fromstring(text.encode("utf-8") if isinstance(text, str) else text)
+        root = ET.fromstring(text)
     except ET.ParseError as exc:
         raise ExtractionError("extraction_failed", f"Invalid RSS/Atom XML: {exc}") from exc
 
@@ -114,23 +122,30 @@ def extract_rss_items(text: str, *, include_identity: bool = False) -> list[str]
         # Atom: <entry><title> + <link href> + <id>
         entries = root.findall("atom:entry", {"atom": ATOM_NS})
         if not entries:
-            entries = [e for e in root.iter() if _local_name(e.tag) == "entry"]
+            entries = [
+                e
+                for e in root.iter()
+                if _local_name(e.tag) == "entry" and _belongs_to_feed(e, root_ns, root_ns)
+            ]
         for entry in entries:
             title, link, entry_id = _extract_entry_fields(entry, root_ns, prefer_text_link=False)
             label = title or entry_id or link
             if not label:
                 continue
-            _append(label, link or entry_id, entry_id or link)
+            href = link or (entry_id if _is_http_url(entry_id) else "")
+            _append(label, href, entry_id or link)
     else:
         # RSS: <channel><item><title>/<link>/<guid> (also RSS 1.0 / RDF items)
+        rss_ns = _RSS_1_0_NS_LOWER if root_name == "rdf" else root_ns
         for node in root.iter():
-            if _local_name(node.tag) != "item":
+            if _local_name(node.tag) != "item" or not _belongs_to_feed(node, rss_ns, root_ns):
                 continue
             title, link, guid = _extract_entry_fields(node, root_ns, prefer_text_link=True)
             label = title or guid or link
             if not label:
                 continue
-            _append(label, link or guid, guid or link)
+            href = link or (guid if _is_http_url(guid) else "")
+            _append(label, href, guid or link)
 
     if not items:
         # A feed that parses but carries zero entries is a readable result, not

@@ -162,6 +162,15 @@ def purge_expired_snapshots(
         run_q = run_q.where(MonitorRun.workspace_id == workspace_id)
     old_runs = list(db.scalars(run_q).all())
     for run in old_runs:
+        # Deleting MonitorRun sets Snapshot.run_id = NULL via ON DELETE SET NULL,
+        # which would otherwise orphan screenshots/{monitor_id}/{run_id}.png for
+        # surviving ChangeEvent-referenced snapshots (or failed/reaped visual runs).
+        run_id = getattr(run, "id", None)
+        monitor_id = getattr(run, "monitor_id", None)
+        if run_id is not None and monitor_id is not None:
+            screenshot_key = f"screenshots/{monitor_id}/{run_id}.png"
+            if object_exists(screenshot_key) and delete_object(screenshot_key) is not False:
+                objects_deleted += 1
         db.delete(run)
 
     db.commit()

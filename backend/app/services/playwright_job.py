@@ -12,6 +12,22 @@ import os
 import sys
 
 
+def _write_error_json(exc: Exception) -> None:
+    from app.services.fetcher import FetchError
+
+    if isinstance(exc, FetchError):
+        payload: dict[str, object] = {
+            "ok": False,
+            "error_code": exc.code,
+            "error": str(exc),
+        }
+        if exc.http_status is not None:
+            payload["http_status"] = exc.http_status
+    else:
+        payload = {"ok": False, "error_code": "internal_error", "error": str(exc)}
+    sys.stderr.write(json.dumps(payload) + "\n")
+
+
 def _cmd_screenshot(args: argparse.Namespace) -> int:
     # Mark child so visual.capture_screenshot runs inline (no nested subprocess).
     os.environ["WEB_OBSERVER_PLAYWRIGHT_CHILD"] = "1"
@@ -28,14 +44,7 @@ def _cmd_screenshot(args: argparse.Namespace) -> int:
             max_height_px=args.max_height,
         )
     except Exception as exc:  # noqa: BLE001
-        # FetchError and others: surface message for parent parsing
-        from app.services.fetcher import FetchError
-
-        if isinstance(exc, FetchError):
-            payload = {"ok": False, "error_code": exc.code, "error": str(exc)}
-        else:
-            payload = {"ok": False, "error_code": "internal_error", "error": str(exc)}
-        sys.stderr.write(json.dumps(payload) + "\n")
+        _write_error_json(exc)
         return 1
 
     with open(args.out, "wb") as f:
@@ -47,6 +56,7 @@ def _cmd_screenshot(args: argparse.Namespace) -> int:
         "sha256": capture.sha256,
         "width": capture.width,
         "height": capture.height,
+        "status_code": getattr(capture, "status_code", 200),
         "png_path": args.out,
     }
     if capture.html is not None:
@@ -61,7 +71,6 @@ def _cmd_screenshot(args: argparse.Namespace) -> int:
 def _cmd_fetch(args: argparse.Namespace) -> int:
     os.environ["WEB_OBSERVER_PLAYWRIGHT_CHILD"] = "1"
     from app.services.browser_fetch import fetch_url_browser
-    from app.services.fetcher import FetchError
 
     try:
         result = fetch_url_browser(
@@ -71,11 +80,7 @@ def _cmd_fetch(args: argparse.Namespace) -> int:
             wait_selector=args.wait_selector or None,
         )
     except Exception as exc:  # noqa: BLE001
-        if isinstance(exc, FetchError):
-            payload = {"ok": False, "error_code": exc.code, "error": str(exc)}
-        else:
-            payload = {"ok": False, "error_code": "internal_error", "error": str(exc)}
-        sys.stderr.write(json.dumps(payload) + "\n")
+        _write_error_json(exc)
         return 1
 
     with open(args.out, "wb") as f:

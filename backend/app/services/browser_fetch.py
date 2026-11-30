@@ -283,7 +283,9 @@ def _fetch_url_browser_subprocess(
                     break
             code = err_payload.get("error_code") or "internal_error"
             msg = err_payload.get("error") or stderr or stdout or f"exit {proc.returncode}"
-            raise FetchError(str(code), f"Browser fetch failed: {msg}")
+            raw_status = err_payload.get("http_status")
+            http_status = int(raw_status) if raw_status is not None else None
+            raise FetchError(str(code), f"Browser fetch failed: {msg}", http_status=http_status)
 
         if not Path(out_path).is_file() or not Path(meta_path).is_file():
             raise FetchError("internal_error", "Browser fetch subprocess produced no output")
@@ -444,9 +446,13 @@ def fetch_url_browser(
             wait_selector=wait_selector,
         )
     except FetchError as local_exc:
-        # Failover ladder (Phase 7): only when locally configured, only on
-        # real fetch failures. A bot challenge is endpoint-independent (both
-        # Chromium builds see the same 403), so don't burn the edge quota.
+        # Failover ladder (Phase 7): only in the parent process, only when
+        # locally configured, and only on real fetch failures. A bot challenge
+        # is endpoint-independent (both Chromium builds see the same 403), so
+        # don't burn the edge quota; skipping inside the child subprocess avoids
+        # calling the CF Worker twice when the parent retries on subprocess failure.
+        if is_child:
+            raise
         if local_exc.code == "bot_challenge":
             raise
         if not cf_configured:

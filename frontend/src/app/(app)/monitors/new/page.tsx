@@ -405,7 +405,7 @@ export default function NewMonitorPage() {
 											if (!name.trim()) setName(t.name);
 											setMode(t.mode);
 											setIntervalRaw(String(t.interval));
-											setJsRequired(needsJs(t.mode));
+											setJsRequired(t.mode === "visual");
 										}}
 									>
 										{t.label}
@@ -424,6 +424,7 @@ export default function NewMonitorPage() {
 									if (selectorLabel(m) !== selectorLabel(mode)) setCssSelector(null);
 									setMode(m);
 									if (m === "security_scan") setIntervalRaw("1440");
+									if (m === "visual") setJsRequired(true);
 									if (!needsJs(m)) setJsRequired(false);
 								}}
 							>
@@ -458,6 +459,16 @@ export default function NewMonitorPage() {
 									HTML / meta (tags, canonical, scripts)
 								</option>
 							</Select>
+								{mode === "page_content" ? (
+								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
+								Page content: watches the detected main content, falling back to the whole page, and reports line-level changes.
+								</p>
+								) : null}
+								{mode === "site_links" ? (
+								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
+								Site links: watches the site&apos;s sitemap and reports added or removed URLs.
+								</p>
+								) : null}
 								{mode === "list_items" ? (
 								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
 								List items: watches a list of elements (headlines, posts, entries) and reports what was added or removed as clickable links. Set the target CSS selector below.
@@ -955,6 +966,7 @@ function SitemapDiscovery({
 											const nextMode = e.target.value as MonitorMode;
 											if (selectorLabel(nextMode) !== selectorLabel(mode)) setCssSelector(null);
 											setMode(nextMode);
+											if (nextMode === "visual") setJsRequired(true);
 											if (!needsJs(nextMode)) setJsRequired(false);
 										}}
 									>
@@ -1008,11 +1020,17 @@ function SitemapDiscovery({
 								<label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5 text-sm text-[var(--ink)] transition hover:border-[var(--hairline-strong)]">
 									<input
 										type="checkbox"
-										checked={jsRequired}
+										checked={mode === "visual" ? true : jsRequired}
+										disabled={mode === "visual"}
 										onChange={(e) => setJsRequired(e.target.checked)}
 										className="h-4 w-4 rounded-[4px] border-[var(--hairline-strong)] bg-[var(--surface-1)] text-[var(--primary)] focus:ring-[var(--primary-focus)]"
 									/>
-									JavaScript rendering required (Playwright)
+									<span>JavaScript rendering required (Playwright)</span>
+									{mode === "visual" ? (
+										<span className="text-xs text-[var(--ink-subtle)]">
+											— always on for visual diff
+										</span>
+									) : null}
 								</label>
 							) : null}
 

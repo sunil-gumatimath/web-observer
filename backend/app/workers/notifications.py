@@ -27,6 +27,27 @@ settings = get_settings()
 OUTBOX_MAX_ATTEMPTS = 6
 
 
+def _resolve_screenshot_ref(payload: dict) -> tuple[str | None, str | None]:
+    """Return ``(display_ref, https_image_url)`` for a payload screenshot_path."""
+    screenshot_path = payload.get("screenshot_path")
+    if not isinstance(screenshot_path, str) or not screenshot_path.strip():
+        return None, None
+    screenshot_path = screenshot_path.strip()
+    try:
+        from app.services.storage import presigned_get_url
+
+        signed = presigned_get_url(screenshot_path, expires_in=86_400)
+        if isinstance(signed, str) and signed.startswith("https://"):
+            return signed, signed
+    except Exception:  # noqa: BLE001 - local storage or signing error falls back to path/app URL
+        pass
+    frontend_url = (getattr(settings, "frontend_url", None) or "").strip().rstrip("/")
+    change_id = payload.get("change_event_id")
+    if frontend_url and change_id:
+        return f"{frontend_url}/changes/{change_id} ({screenshot_path})", None
+    return screenshot_path, None
+
+
 @dramatiq.actor(queue_name="notifications", max_retries=5, time_limit=60_000)
 def deliver_outbox_message(outbox_id: str) -> None:
     from sqlalchemy.orm.attributes import flag_modified
@@ -139,6 +160,9 @@ def deliver_outbox_message(outbox_id: str) -> None:
                 body_lines.append("")
                 body_lines.append("*Diff (truncated):*")
                 body_lines.append(f"```{str(diff)[:2500]}```")
+        screenshot_ref, screenshot_url = _resolve_screenshot_ref(payload)
+        if screenshot_ref:
+            body_lines.append(f"*Screenshot:* {screenshot_ref}")
         if payload.get("body"):
             body_lines.append(str(payload.get("body"))[:8000])
         body = "\n".join(line for line in body_lines if line is not None)
@@ -169,9 +193,15 @@ def deliver_outbox_message(outbox_id: str) -> None:
 
         try:
             if channel_type == "slack":
-                provider_id = _send_slack(to_addr, title, body)
+                if screenshot_url:
+                    provider_id = _send_slack(to_addr, title, body, screenshot_url)
+                else:
+                    provider_id = _send_slack(to_addr, title, body)
             elif channel_type == "discord":
-                provider_id = _send_discord(to_addr, title, plain_body)
+                if screenshot_url:
+                    provider_id = _send_discord(to_addr, title, plain_body, screenshot_url)
+                else:
+                    provider_id = _send_discord(to_addr, title, plain_body)
             else:
                 # Per-account (bring-your-own) Resend credentials override the
                 # server-managed defaults when present.
@@ -334,9 +364,9 @@ def _pinned_post(url: str, payload: dict, *, timeout: float = 30.0) -> httpx.Res
         return client.post(url, json=payload)
 
 
-def _send_slack(webhook_url: str, title: str, body: str) -> str:
+def _send_slack(webhook_url: str, title: str, body: str, screenshot_url: str | None = None) -> str:
     """Post a Block Kit message to a Slack incoming webhook."""
-    blocks = [
+    blocks: list[dict] = [
         {
             "type": "header",
             "text": {"type": "plain_text", "text": title[:150], "emoji": True},
@@ -345,6 +375,16 @@ def _send_slack(webhook_url: str, title: str, body: str) -> str:
             "type": "section",
             "text": {"type": "mrkdwn", "text": body[:2900]},
         },
+    ]
+    if screenshot_url and screenshot_url.startswith("https://"):
+        blocks.append(
+            {
+                "type": "image",
+                "image_url": screenshot_url,
+                "alt_text": title[:150],
+            }
+        )
+    blocks.append(
         {
             "type": "context",
             "elements": [
@@ -353,8 +393,8 @@ def _send_slack(webhook_url: str, title: str, body: str) -> str:
                     "text": "Web Observer · open the app Alerts inbox for full detail",
                 }
             ],
-        },
-    ]
+        }
+    )
     payload = {
         "text": f"{title}\n{body[:500]}",  # notification fallback
         "blocks": blocks,
@@ -364,8 +404,13 @@ def _send_slack(webhook_url: str, title: str, body: str) -> str:
     return "slack"
 
 
-def _send_discord(webhook_url: str, title: str, body: str) -> str:
+def _send_discord(
+    webhook_url: str, title: str, body: str, screenshot_url: str | None = None
+) -> str:
     content = f"**{title}**\n```\n{body[:1800]}\n```"
-    resp = _pinned_post(webhook_url, {"content": content})
+    payload: dict = {"content": content}
+    if screenshot_url and screenshot_url.startswith("https://"):
+        payload["embeds"] = [{"image": {"url": screenshot_url}}]
+    resp = _pinned_post(webhook_url, payload)
     resp.raise_for_status()
     return "discord"

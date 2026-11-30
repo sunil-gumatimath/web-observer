@@ -451,6 +451,11 @@ export default function EditMonitorPage() {
 						<p className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--ink-subtle)]">
 							Security scan uses Cloudflare URL Scanner. It requires the server token; run daily or less often.
 						</p>
+					) : mode === "html_meta" ? (
+						<p className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--ink-subtle)]">
+							HTML / meta mode reads the raw HTML over HTTP and watches
+							code-level facts. JavaScript is not needed.
+						</p>
 					) : (
 						<p className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--ink-subtle)]">
 							RSS mode reads the feed over HTTP and watches for added or removed entries.

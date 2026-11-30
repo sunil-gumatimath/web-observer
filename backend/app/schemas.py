@@ -85,6 +85,18 @@ def normalize_tags(v: list[str] | None) -> list[str] | None:
     return seen[:10] or None
 
 
+def _validate_monitor_url_scheme(v: str) -> str:
+    """Allow http(s) URLs for all modes, plus GitHub shorthands for readme."""
+    s = v.strip()
+    if s.startswith("http://") or s.startswith("https://"):
+        return v
+    if re.match(r"^[\w.\-]+/[\w.\-]+$", s):
+        return v
+    if re.match(r"^(?:www\.)?github\.com/", s, re.IGNORECASE):
+        return v
+    raise ValueError("url must start with http:// or https:// (or owner/repo for readme)")
+
+
 def _assert_readme_url(url: str) -> str:
     """Validate a readme monitor URL and return its canonical GitHub form.
 
@@ -322,16 +334,7 @@ class MonitorCreate(BaseModel):
     @field_validator("url")
     @classmethod
     def validate_url_scheme(cls, v: str) -> str:
-        # Allow http(s) URLs for all modes, plus owner/repo shorthand for readme.
-        s = v.strip()
-        if s.startswith("http://") or s.startswith("https://"):
-            return v
-        # readme shorthand like "owner/repo"
-        import re
-
-        if re.match(r"^[\w.\-]+/[\w.\-]+$", s):
-            return v
-        raise ValueError("url must start with http:// or https:// (or owner/repo for readme)")
+        return _validate_monitor_url_scheme(v)
 
     @field_validator("schedule_interval_minutes")
     @classmethod
@@ -371,7 +374,8 @@ class MonitorCreate(BaseModel):
             _assert_readme_url(self.url)
         else:
             # Non-readme modes must be http(s)
-            if not (self.url.startswith("http://") or self.url.startswith("https://")):
+            s = self.url.strip()
+            if not (s.startswith("http://") or s.startswith("https://")):
                 raise ValueError("url must start with http:// or https://")
         return self
 
@@ -439,14 +443,7 @@ class MonitorUpdate(BaseModel):
     def validate_url_scheme(cls, v: str | None) -> str | None:
         if v is None:
             return v
-        s = v.strip()
-        if s.startswith("http://") or s.startswith("https://"):
-            return v
-        import re
-
-        if re.match(r"^[\w.\-]+/[\w.\-]+$", s):
-            return v
-        raise ValueError("url must start with http:// or https:// (or owner/repo for readme)")
+        return _validate_monitor_url_scheme(v)
 
     @field_validator("schedule_interval_minutes")
     @classmethod
@@ -509,14 +506,16 @@ class MonitorUpdate(BaseModel):
         if self.mode == "readme":
             _assert_readme_url(self.url)
             return self
-        # For non-readme updates the owner/repo shorthand is not allowed.
-        if not (self.url.startswith("http://") or self.url.startswith("https://")):
-            if re.match(r"^[\w.\-]+/[\w.\-]+$", self.url.strip()):
-                # Could be the user trying to set a readme shorthand without
-                # changing the mode — block it.
-                raise ValueError(
-                    "url must start with http:// or https:// (owner/repo only for readme mode)"
-                )
+        s = self.url.strip()
+        if s.startswith("http://") or s.startswith("https://"):
+            return self
+        # Explicit non-readme mode rejects readme-only shorthands.
+        if self.mode is not None:
+            raise ValueError("url must start with http:// or https://")
+        # mode is omitted (None): allow valid GitHub readme shorthand/schemeless
+        # URLs through so PATCH {"url": "owner/repo"} works on existing readme
+        # monitors; routers/monitors.py rejects non-http(s) when effective mode != "readme".
+        _assert_readme_url(self.url)
         return self
 
 

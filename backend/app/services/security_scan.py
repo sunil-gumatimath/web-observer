@@ -92,12 +92,10 @@ def scan_digest_text(result: dict[str, Any]) -> str:
             if cleaned_cert:
                 cert_facts.add(f"certificate={cleaned_cert}")
     lines.extend(sorted(cert_facts, key=_sort_key))
-    for server in sorted((_clean(s) for s in lists.get("servers") or []), key=_sort_key):
-        if server:
-            lines.append(f"server={server}")
-    for asn in sorted((_clean(a) for a in lists.get("asns") or []), key=_sort_key):
-        if asn:
-            lines.append(f"asn={asn}")
+    servers = {f"server={_clean(s)}" for s in lists.get("servers") or [] if _clean(s)}
+    lines.extend(sorted(servers, key=_sort_key))
+    asns = {f"asn={_clean(a)}" for a in lists.get("asns") or [] if _clean(a)}
+    lines.extend(sorted(asns, key=_sort_key))
 
     # Detected technologies: meta.processors.wappa.data[] rows, one per app
     # ({app, categories, confidence, confidenceTotal, icon, website}).

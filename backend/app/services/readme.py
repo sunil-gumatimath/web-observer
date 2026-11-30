@@ -211,8 +211,15 @@ def _fetch_github_api_readme(
     )
     if result.status_code == 404:
         return None
-    if result.status_code == 403 and "rate limit" in result.text.lower():
-        logger.warning("github_api_rate_limited owner=%s repo=%s", owner, repo)
+    if result.status_code == 429 or (
+        result.status_code == 403 and "rate limit" in result.text.lower()
+    ):
+        logger.warning(
+            "github_api_rate_limited owner=%s repo=%s status=%s",
+            owner,
+            repo,
+            result.status_code,
+        )
         raise GitHubRateLimited(f"GitHub API rate limit hit for {owner}/{repo}")
     if result.status_code >= 400 or not result.text:
         return None
@@ -267,6 +274,8 @@ def fetch_readme_text(
     except GitHubRateLimited:
         rate_limited = True
     except FetchError as exc:
+        if exc.code == "response_too_large":
+            raise
         # Transport failure (DNS/connect/timeout) — fall through to raw.
         logger.debug("github_api_transport_failed owner=%s repo=%s err=%s", owner, repo, exc)
     except Exception as exc:  # noqa: BLE001
@@ -313,6 +322,8 @@ def fetch_readme_text(
                 continue
             return normalized, raw_url
         except FetchError as exc:
+            if exc.code == "response_too_large":
+                raise
             # 404 is expected for wrong branch/filename — try next
             if "404" in str(exc) or getattr(exc, "code", None) in ("http_client_error",):
                 last_exc = exc

@@ -92,7 +92,7 @@ export default function ImportPage() {
 		<div className="mx-auto max-w-4xl">
 			<PageHeader
 				title="Bulk import"
-				description="Import monitors from CSV or JSON (name, url, mode, schedule_interval_minutes). Modes: page_content, site_links, product_price, list_items, json_field, rss_feed, readme, visual, security_scan."
+				description="Import monitors from CSV or JSON (name, url, mode, schedule_interval_minutes). Modes: page_content, site_links, product_price, list_items, json_field, rss_feed, readme, visual, security_scan, html_meta."
 			/>
 			{error ? <ErrorBox message={error} /> : null}
 			{result ? <SuccessBox message={result} /> : null}

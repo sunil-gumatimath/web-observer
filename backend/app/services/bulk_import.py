@@ -21,6 +21,8 @@ from app.schemas import (
     _validate_alert_config,
     _validate_regex_patterns,
     _validate_selector_list,
+    _validate_timezone,
+    normalize_tags,
 )
 from app.security.ssrf import SSRFError, validate_url_for_fetch
 from app.services.plans import assert_can_create_monitor, get_plan
@@ -51,20 +53,49 @@ def _safe_int(value: Any, default: int) -> int:
         return default
 
 
+def _parse_bool(value: Any) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "false").strip().lower() in ("1", "true", "yes")
+
+
+def _normalize_optional_text(value: Any, *, max_len: int = 2000) -> str | None:
+    if value is None:
+        return None
+    text = str(value).strip()
+    return text[:max_len] if text else None
+
+
 def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
     # accept snake or common aliases
     out = {k.strip().lower(): v for k, v in row.items() if k is not None}
+    mode = str(out.get("mode") or "page_content").strip()
+    default_interval = 1440 if mode == "product_price" else 60
+    raw_interval = out.get("schedule_interval_minutes")
+    if raw_interval is None or (isinstance(raw_interval, str) and not raw_interval.strip()):
+        raw_interval = out.get("interval")
+    if raw_interval is None or (isinstance(raw_interval, str) and not raw_interval.strip()):
+        interval = default_interval
+    else:
+        interval = _safe_int(raw_interval, default_interval)
+
+    raw_tz = out.get("timezone")
+    tz = str(raw_tz).strip() if raw_tz is not None and str(raw_tz).strip() else "UTC"
+
     return {
         "name": str(out.get("name") or out.get("title") or "").strip(),
         "url": str(out.get("url") or out.get("link") or "").strip(),
-        "mode": str(out.get("mode") or "page_content").strip(),
+        "mode": mode,
         "css_selector": (str(out["css_selector"]).strip() if out.get("css_selector") else None)
         or (str(out["selector"]).strip() if out.get("selector") else None)
         or (str(out["path"]).strip() if out.get("path") else None),
-        "schedule_interval_minutes": _safe_int(
-            out.get("schedule_interval_minutes") or out.get("interval"), 60
-        ),
-        "js_required": str(out.get("js_required") or "false").lower() in ("1", "true", "yes"),
+        "schedule_interval_minutes": interval,
+        "timezone": tz,
+        "js_required": _parse_bool(out.get("js_required")),
+        "screenshots_enabled": _parse_bool(out.get("screenshots_enabled")),
+        "watch_note": _normalize_optional_text(out.get("watch_note")),
+        "semantic_trigger": _normalize_optional_text(out.get("semantic_trigger")),
+        "tags": out.get("tags"),
         "ignore_selectors": out.get("ignore_selectors"),
         "ignore_regexes": out.get("ignore_regexes"),
         "alert_config": out.get("alert_config"),
@@ -116,10 +147,15 @@ def import_monitors(
             _record_error(result, idx, f"css_selector longer than {MAX_SELECTOR_LEN}")
             continue
         try:
+            row["timezone"] = _validate_timezone(row["timezone"])
             raw_sel = row.get("ignore_selectors")
+            if isinstance(raw_sel, str) and not raw_sel.strip():
+                raw_sel = None
             if raw_sel is not None and not isinstance(raw_sel, list):
                 raise ValueError("ignore_selectors must be a list of strings")
             raw_rx = row.get("ignore_regexes")
+            if isinstance(raw_rx, str) and not raw_rx.strip():
+                raw_rx = None
             if raw_rx is not None and not isinstance(raw_rx, list):
                 raise ValueError("ignore_regexes must be a list of strings")
             raw_alert = row.get("alert_config")
@@ -127,6 +163,14 @@ def import_monitors(
                 raw_alert = None
             if raw_alert is not None and not isinstance(raw_alert, dict):
                 raise ValueError("alert_config must be an object")
+            raw_tags = row.get("tags")
+            if isinstance(raw_tags, str):
+                raw_tags = (
+                    [t for t in raw_tags.split(",") if t.strip()] if raw_tags.strip() else None
+                )
+            if raw_tags is not None and not isinstance(raw_tags, list):
+                raise ValueError("tags must be a list of strings")
+            row["tags"] = normalize_tags(raw_tags)
             row["ignore_selectors"] = _validate_selector_list(raw_sel)
             row["ignore_regexes"] = _validate_regex_patterns(raw_rx)
             row["alert_config"] = _validate_alert_config(raw_alert)
@@ -177,7 +221,7 @@ def import_monitors(
             js_required = True
             screenshots_enabled = True
         else:
-            screenshots_enabled = False
+            screenshots_enabled = bool(row.get("screenshots_enabled", False))
 
         if mode == "readme":
             # Store the canonical GitHub URL so share links and alert emails
@@ -213,7 +257,7 @@ def import_monitors(
             mode=mode,
             css_selector=row["css_selector"],
             schedule_interval_minutes=row["schedule_interval_minutes"],
-            timezone="UTC",
+            timezone=row["timezone"],
             next_run_at=datetime.now(UTC),
             enabled=True,
             config_version=1,
@@ -221,6 +265,9 @@ def import_monitors(
             max_response_bytes=settings.default_max_response_bytes,
             js_required=js_required,
             screenshots_enabled=screenshots_enabled,
+            watch_note=row.get("watch_note"),
+            semantic_trigger=row.get("semantic_trigger"),
+            tags=row.get("tags"),
             ignore_selectors=row.get("ignore_selectors"),
             ignore_regexes=row.get("ignore_regexes"),
             alert_config=row.get("alert_config"),

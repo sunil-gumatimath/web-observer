@@ -265,9 +265,9 @@ export type SnapshotAccess = {
 };
 
 export type BulkImportResponse = {
-  created: Array<{ id: string; name: string; url: string }>;
-  skipped: Array<{ url: string; reason: string }>;
-  errors: Array<{ row: number; url: string | null; error: string }>;
+  created: string[];
+  skipped: Array<{ row: string; reason: string; url?: string }>;
+  errors: Array<{ row: string; error: string }>;
   created_count: number;
 };
 

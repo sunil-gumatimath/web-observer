@@ -116,8 +116,8 @@ export default function DocsPage() {
             <ol className="space-y-4">
               <Step n={1} title="You create a monitor">
                 Pick a URL, a mode (page content, site links, product price, list
-                items, JSON field, RSS feed, GitHub README, visual diff, or
-                security scan), and how often to check.
+                items, JSON field, RSS feed, GitHub README, visual diff,
+                security scan, or HTML / meta), and how often to check.
               </Step>
               <Step n={2} title="A worker fetches the page">
                 The backend pulls the page (HTTP or Playwright if JavaScript is required) and
@@ -255,13 +255,25 @@ export default function DocsPage() {
                       Verdict, category, certificate and technology-stack changes
                     </td>
                   </tr>
+                  <tr>
+                    <td className="px-3 py-3 font-medium text-[var(--fg)]">
+                      HTML / meta
+                    </td>
+                    <td className="px-3 py-3">
+                      Title, allow-listed meta tags, canonical/alternate links,
+                      JSON-LD types, and external script URLs over plain HTTP
+                    </td>
+                    <td className="px-3 py-3">
+                      Added or removed code-level HTML/meta facts
+                    </td>
+                  </tr>
                 </tbody>
               </table>
             </div>
             <p>
               <strong className="text-[var(--fg)]">JavaScript rendering</strong> —
               enable Playwright when the page only shows content after client-side render.
-              Site links, RSS feed, GitHub README, and security scan always fetch over
+              Site links, RSS feed, GitHub README, security scan, and HTML / meta always fetch over
               plain HTTP (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">js_required</code> is rejected for those modes); the other modes can use Playwright when
               <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">js_required</code> is enabled.
             </p>
@@ -284,10 +296,10 @@ export default function DocsPage() {
                 <strong className="text-[var(--fg)]">Product price</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">price_below</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">price_above</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">percent_change</code> (minimum % move).
               </li>
               <li>
-                <strong className="text-[var(--fg)]">JSON field</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">percent_change</code> (minimum % move of the numeric value). <strong className="text-[var(--fg)]">Page content</strong> uses the same key for the minimum share of edited characters in the longer snapshot.
+                <strong className="text-[var(--fg)]">JSON field</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">value_below</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">value_above</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">percent_change</code> (minimum % move of the numeric value). <strong className="text-[var(--fg)]">Page content</strong> uses <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">percent_change</code> for the minimum share of edited characters in the longer snapshot.
               </li>
               <li>
-                <strong className="text-[var(--fg)]">List items / site links / RSS feed</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">list_min_added</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">list_min_removed</code> (minimum added/removed items).
+                <strong className="text-[var(--fg)]">List items / site links / RSS feed / HTML / meta</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">list_min_added</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">list_min_removed</code> (minimum added/removed items).
               </li>
               <li>
                 <strong className="text-[var(--fg)]">Security scan</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">list_min_added</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">list_min_removed</code> (minimum changed facts).

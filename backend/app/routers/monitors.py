@@ -955,6 +955,13 @@ def update_monitor(
                     status_code=400, detail={"error_code": code, "message": str(exc)}
                 ) from exc
         else:
+            raw_url = str(data["url"]).strip()
+            if not (raw_url.startswith("http://") or raw_url.startswith("https://")):
+                db.rollback()
+                raise HTTPException(
+                    status_code=422,
+                    detail="url must start with http:// or https:// (owner/repo only for readme mode)",
+                )
             try:
                 validate_url_for_fetch(data["url"], resolve_dns=True)
             except SSRFError as exc:
@@ -1067,6 +1074,83 @@ def update_monitor(
     return monitor
 
 
+def _purge_monitor_rows(db: Session, workspace_id: UUID, monitor: Monitor) -> list[str]:
+    """Collect storage keys and bulk-delete a monitor's DB rows."""
+    mid = monitor.id
+    object_keys: list[str] = brand_asset_keys(getattr(monitor, "brand", None))
+    snapshots = db.scalars(
+        select(Snapshot).where(
+            Snapshot.monitor_id == mid,
+            Snapshot.workspace_id == workspace_id,
+        )
+    ).all()
+    for snap in snapshots:
+        for obj_key in (snap.raw_object_key, getattr(snap, "text_object_key", None)):
+            if obj_key:
+                object_keys.append(obj_key)
+        run_id = getattr(snap, "run_id", None)
+        if run_id:
+            object_keys.append(f"screenshots/{mid}/{run_id}.png")
+
+    # Bulk SQL only — disable session sync so SA does not try to NULL out
+    # non-nullable monitor_id FKs on in-session relationship state.
+    sync_off = {"synchronize_session": False}
+    for bulk_stmt in (
+        sa_delete(ChangeEvent).where(ChangeEvent.monitor_id == mid),
+        sa_update(MonitorRun).where(MonitorRun.monitor_id == mid).values(snapshot_id=None),
+        sa_delete(MonitorRun).where(MonitorRun.monitor_id == mid),
+        sa_delete(Snapshot).where(Snapshot.monitor_id == mid),
+        sa_delete(MonitorConfigVersion).where(MonitorConfigVersion.monitor_id == mid),
+        sa_delete(Monitor).where(Monitor.id == mid),
+    ):
+        # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+        db.execute(bulk_stmt, execution_options=sync_off)
+    return object_keys
+
+
+def _sweep_monitor_screenshot_prefix(monitor_id: UUID, seen_keys: set[str]) -> None:
+    """Best-effort sweep of screenshots/{monitor_id}/ for orphaned files whose run_id became NULL."""
+    from app.services import storage
+
+    prefix = f"screenshots/{monitor_id}/"
+    try:
+        if storage._use_local():
+            shot_dir = storage._local_root() / "screenshots" / str(monitor_id)
+            if not shot_dir.is_dir():
+                return
+            for entry in shot_dir.iterdir():
+                if entry.is_file():
+                    key = f"{prefix}{entry.name}"
+                    if key not in seen_keys:
+                        seen_keys.add(key)
+                        delete_object(key)
+            return
+
+        client = storage._client()
+        bucket = storage._bucket_for(prefix)
+        paginator = client.get_paginator("list_objects_v2")
+        for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+            for obj in page.get("Contents") or ():
+                key = obj.get("Key")
+                if key and key not in seen_keys:
+                    seen_keys.add(key)
+                    delete_object(key)
+    except Exception as exc:  # noqa: BLE001 - best-effort cleanup after DB commit
+        logger.debug("screenshot_prefix_sweep_failed monitor_id=%s error=%s", monitor_id, exc)
+
+
+def _delete_monitor_storage_objects(monitor_ids: list[UUID], object_keys: list[str]) -> None:
+    seen_keys: set[str] = set()
+    for obj_key in object_keys:
+        seen_keys.add(obj_key)
+        try:
+            delete_object(obj_key)
+        except StorageError as exc:
+            logger.debug("snapshot_object_delete_failed key=%s error=%s", obj_key, exc)
+    for mid in monitor_ids:
+        _sweep_monitor_screenshot_prefix(mid, seen_keys)
+
+
 @router.delete(
     "/workspaces/{workspace_id}/monitors/{monitor_id}",
     status_code=status.HTTP_204_NO_CONTENT,
@@ -1089,33 +1173,7 @@ def delete_monitor(
 
     # Collect storage keys now, but only delete them AFTER the DB commit
     # succeeds: a rolled-back delete must not leave dangling DB references.
-    object_keys: list[str] = brand_asset_keys(getattr(monitor, "brand", None))
-    snapshots = db.scalars(
-        select(Snapshot).where(
-            Snapshot.monitor_id == mid,
-            Snapshot.workspace_id == workspace_id,
-        )
-    ).all()
-    for snap in snapshots:
-        for obj_key in (snap.raw_object_key, getattr(snap, "text_object_key", None)):
-            if obj_key:
-                object_keys.append(obj_key)
-        run_id = getattr(snap, "run_id", None)
-        if run_id:
-            object_keys.append(f"screenshots/{mid}/{run_id}.png")
-
-    # Bulk SQL only — disable session sync so SA does not try to NULL out
-    # non-nullable monitor_id FKs on in-session relationship state.
-    sync_off = {"synchronize_session": False}
-    change_del = sa_delete(ChangeEvent).where(ChangeEvent.monitor_id == mid)
-    run_unlink = sa_update(MonitorRun).where(MonitorRun.monitor_id == mid).values(snapshot_id=None)
-    run_del = sa_delete(MonitorRun).where(MonitorRun.monitor_id == mid)
-    snap_del = sa_delete(Snapshot).where(Snapshot.monitor_id == mid)
-    cfg_del = sa_delete(MonitorConfigVersion).where(MonitorConfigVersion.monitor_id == mid)
-    mon_del = sa_delete(Monitor).where(Monitor.id == mid)
-    for bulk_stmt in (change_del, run_unlink, run_del, snap_del, cfg_del, mon_del):
-        # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
-        db.execute(bulk_stmt, execution_options=sync_off)
+    object_keys = _purge_monitor_rows(db, workspace_id, monitor)
     db.expunge_all()
     write_audit(
         db,
@@ -1127,11 +1185,7 @@ def delete_monitor(
         meta={"name": monitor_name},
     )
     db.commit()
-    for obj_key in object_keys:
-        try:
-            delete_object(obj_key)
-        except StorageError as exc:
-            logger.debug("snapshot_object_delete_failed key=%s error=%s", obj_key, exc)
+    _delete_monitor_storage_objects([mid], object_keys)
 
 
 @router.post(
@@ -1253,32 +1307,10 @@ def bulk_action(
         return {"updated": len(monitors), "missing": missing}
     # delete: collect storage keys now, remove them only after the DB commit.
     object_keys: list[str] = []
+    deleted_mids: list[UUID] = []
     for m in monitors:
-        mid = m.id
-        object_keys.extend(brand_asset_keys(getattr(m, "brand", None)))
-        # Reuse bulk delete logic from single delete
-        snapshots = db.scalars(
-            select(Snapshot).where(
-                Snapshot.monitor_id == mid, Snapshot.workspace_id == workspace_id
-            )
-        ).all()
-        for snap in snapshots:
-            for obj_key in (snap.raw_object_key, getattr(snap, "text_object_key", None)):
-                if obj_key:
-                    object_keys.append(obj_key)
-            run_id = getattr(snap, "run_id", None)
-            if run_id:
-                object_keys.append(f"screenshots/{mid}/{run_id}.png")
-        sync_off = {"synchronize_session": False}
-        for bulk_stmt in (
-            sa_delete(ChangeEvent).where(ChangeEvent.monitor_id == mid),
-            sa_update(MonitorRun).where(MonitorRun.monitor_id == mid).values(snapshot_id=None),
-            sa_delete(MonitorRun).where(MonitorRun.monitor_id == mid),
-            sa_delete(Snapshot).where(Snapshot.monitor_id == mid),
-            sa_delete(MonitorConfigVersion).where(MonitorConfigVersion.monitor_id == mid),
-            sa_delete(Monitor).where(Monitor.id == mid),
-        ):
-            db.execute(bulk_stmt, execution_options=sync_off)
+        deleted_mids.append(m.id)
+        object_keys.extend(_purge_monitor_rows(db, workspace_id, m))
     db.expunge_all()
     db.commit()
     write_audit(
@@ -1290,11 +1322,7 @@ def bulk_action(
         meta={"action": "delete", "monitor_ids": monitor_ids},
     )
     db.commit()
-    for obj_key in object_keys:
-        try:
-            delete_object(obj_key)
-        except StorageError as exc:
-            logger.debug("snapshot_object_delete_failed key=%s error=%s", obj_key, exc)
+    _delete_monitor_storage_objects(deleted_mids, object_keys)
     return {"deleted": len(monitors), "missing": missing}
 
 
@@ -2161,19 +2189,19 @@ def get_snapshot(
 
     full_text = snap.normalized_text or ""
     snap_key = getattr(snap, "text_object_key", None)
-    if snap_key:
-        stored = get_bytes(snap_key)
-        if stored is not None:
-            full_text = stored.decode("utf-8")
-        else:
-            from app.services.pipeline import SNAPSHOT_DB_PREVIEW_CHARS
-
-            if full_text and len(full_text) >= SNAPSHOT_DB_PREVIEW_CHARS:
-                full_text = full_text + "\n…[preview truncated – full content unavailable]"
-    else:
-        from app.services.pipeline import SNAPSHOT_DB_PREVIEW_CHARS
-
-        if full_text and len(full_text) >= SNAPSHOT_DB_PREVIEW_CHARS:
+    stored = get_bytes(snap_key) if snap_key else None
+    if stored is not None:
+        full_text = stored.decode("utf-8")
+    elif full_text:
+        # When text_object_key exists but storage missed, >= SNAPSHOT_DB_PREVIEW_CHARS
+        # indicates DB truncation; when text_object_key is absent, an exact
+        # SNAPSHOT_DB_PREVIEW_CHARS inline snapshot is complete unless strictly larger.
+        truncated = (
+            len(full_text) >= SNAPSHOT_DB_PREVIEW_CHARS
+            if snap_key
+            else len(full_text) > SNAPSHOT_DB_PREVIEW_CHARS
+        )
+        if truncated:
             full_text = full_text + "\n…[preview truncated – full content unavailable]"
 
     full_text = _cap_text(full_text)

@@ -173,6 +173,11 @@ def _robots_sitemap_urls(url: str, *, timeout_seconds: int, max_bytes: int) -> l
     return found
 
 
+# Bound discovery on scheduled/manual monitor checks so a large sitemapindex
+# finishes well within run_http_check's 120s time_limit.
+_MONITOR_TOTAL_TIMEOUT_SECONDS = 75.0
+
+
 def discover_sitemap_urls(
     base_url: str,
     *,
@@ -218,15 +223,26 @@ def discover_sitemap_urls(
     #    standard well-known ones.
     parsed_base = urlparse(base_url)
     has_configured_path = bool(parsed_base.path and parsed_base.path != "/")
+    # An explicit non-root .xml URL (e.g. /blog/sitemap.xml) names a specific
+    # sitemap file; if it errors or returns non-sitemap content, never silently
+    # fall back to the root site's /sitemap.xml or robots.txt.
+    explicit_xml_path = (
+        has_configured_path
+        and parsed_base.path.lower().endswith(".xml")
+        and parsed_base.path not in ("/sitemap.xml", "/sitemap_index.xml")
+    )
     candidate_locations = _local_urls(base_url)
     page_urls: list[str] = []
     child_sitemaps: list[tuple[str, int]] = []
     # Leaf <urlset> documents we actually fetched, and how many of them parsed
-    # with zero <loc> entries. An all-empty set is conclusive evidence the site
-    # emptied its sitemap; "every fetch failed" is not, and must stay a
-    # no_sitemap failure rather than a false "everything removed" alert.
+    # with zero <loc> entries. An all-empty set (with no failed child fetches)
+    # is conclusive evidence the site emptied its sitemap; "every fetch failed"
+    # or partial child failures must stay a no_sitemap failure rather than a
+    # false "everything removed" alert.
     leaf_documents = 0
     empty_leaf_documents = 0
+    empty_index_documents = 0
+    failed_child_sitemaps = 0
 
     def _record_leaf(root_tag: str | None, locs: list[str]) -> None:
         nonlocal leaf_documents, empty_leaf_documents
@@ -241,9 +257,13 @@ def discover_sitemap_urls(
             empty_leaf_documents += 1
 
     def _file_document(doc: tuple[str | None, list[str]]) -> None:
+        nonlocal empty_index_documents
         root_tag, locs = doc
         if root_tag == "sitemapindex":
-            child_sitemaps.extend((child, _depth + 1) for child in locs)
+            if locs:
+                child_sitemaps.extend((child, _depth + 1) for child in locs)
+            else:
+                empty_index_documents += 1
             return
         _record_leaf(root_tag, locs)
 
@@ -261,16 +281,28 @@ def discover_sitemap_urls(
             log_tag="sitemap_location",
         )
         if doc is None:
+            if explicit_xml_path and idx == 0:
+                break
             continue
         _file_document(doc)
         # An explicit sitemap path (e.g. /blog/sitemap.xml) that returned a
         # real sitemap (<urlset> or <sitemapindex>, even if emptied) is
         # authoritative — never merge or fall back to root sitemaps.
-        if has_configured_path and idx == 0 and doc[0] in ("urlset", "sitemapindex"):
+        if (
+            has_configured_path
+            and idx == 0
+            and (doc[0] in ("urlset", "sitemapindex") or explicit_xml_path)
+        ):
             break
 
     # 2) Fall back to robots.txt Sitemap: directives if nothing found yet.
-    if not page_urls and not child_sitemaps and not empty_leaf_documents:
+    if (
+        not explicit_xml_path
+        and not page_urls
+        and not child_sitemaps
+        and not empty_leaf_documents
+        and not empty_index_documents
+    ):
         robots_timeout = _remaining_timeout()
         robots_locs = (
             _robots_sitemap_urls(base_url, timeout_seconds=robots_timeout, max_bytes=max_bytes)
@@ -298,11 +330,13 @@ def discover_sitemap_urls(
     if child_sitemaps:
         for child, child_depth in child_sitemaps:
             if child_depth > limits.max_depth:
+                failed_child_sitemaps += 1
                 continue
             if len(page_urls) >= limits.max_urls:
                 break
             req_timeout = _remaining_timeout()
             if req_timeout is None:
+                failed_child_sitemaps += 1
                 break
             if child in seen:
                 continue
@@ -314,11 +348,16 @@ def discover_sitemap_urls(
                 log_tag="child_sitemap",
             )
             if doc is None:
+                failed_child_sitemaps += 1
                 continue
             root_tag, locs = doc
             if root_tag == "sitemapindex":
-                if child_depth < limits.max_depth:
+                if not locs:
+                    empty_index_documents += 1
+                elif child_depth < limits.max_depth:
                     child_sitemaps.extend((nested, child_depth + 1) for nested in locs)
+                else:
+                    failed_child_sitemaps += 1
                 continue
             _record_leaf(root_tag, locs)
 
@@ -339,10 +378,13 @@ def discover_sitemap_urls(
             break
 
     if not parsed:
-        # Every leaf sitemap that could be read was empty: the inventory was
-        # emptied rather than never existing. Kept distinct from no_sitemap so
-        # a site_links monitor can report "all URLs removed" after a baseline.
-        if leaf_documents and empty_leaf_documents == leaf_documents:
+        # Every sitemap that could be read was empty (and no child sitemap
+        # failed): the inventory was emptied rather than never existing. Kept
+        # distinct from no_sitemap so a site_links monitor can report "all URLs
+        # removed" after a baseline.
+        all_leaves_empty = bool(leaf_documents and empty_leaf_documents == leaf_documents)
+        only_empty_indexes = bool(empty_index_documents and leaf_documents == 0)
+        if (all_leaves_empty or only_empty_indexes) and failed_child_sitemaps == 0:
             raise SitemapError(
                 "sitemap_empty",
                 "The site's sitemap parsed but lists no page URLs.",
@@ -370,6 +412,7 @@ def sitemap_monitor_urls(
     timeout_seconds: int | None = None,
     max_response_bytes: int | None = None,
     max_urls: int = 5000,
+    total_timeout_seconds: float | None = _MONITOR_TOTAL_TIMEOUT_SECONDS,
 ) -> list[str]:
     """Return the de-duplicated list of page URLs for a ``site_links`` monitor.
 
@@ -384,6 +427,7 @@ def sitemap_monitor_urls(
             timeout_seconds=timeout_seconds,
             max_response_bytes=max_response_bytes,
             max_urls=max_urls,
+            total_timeout_seconds=total_timeout_seconds,
         )
     except SitemapError as exc:
         # An emptied sitemap is a readable answer ("everything was removed"),

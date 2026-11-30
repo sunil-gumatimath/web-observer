@@ -153,6 +153,50 @@ def _charge_failed_check(db: Session, monitor: Monitor) -> None:
         db.rollback()
 
 
+def _safe_in_memory_run_state(run: MonitorRun) -> tuple[str | None, str | None]:
+    """Read in-memory status/error_code without triggering a DB refresh on a dirty session."""
+    from sqlalchemy import inspect as sa_inspect
+
+    state = sa_inspect(run, raiseerr=False)
+    if state is not None:
+        return state.dict.get("status"), state.dict.get("error_code")
+    return getattr(run, "status", None), getattr(run, "error_code", None)
+
+
+def _safe_run_id(run: MonitorRun):
+    from sqlalchemy import inspect as sa_inspect
+
+    state = sa_inspect(run, raiseerr=False)
+    if state is not None and state.identity:
+        return state.identity[0]
+    if state is not None and "id" in state.dict:
+        return state.dict["id"]
+    return getattr(run, "id", None)
+
+
+def _probe_run_state(db: Session, run: MonitorRun) -> tuple[str | None, str | None]:
+    """Fresh-read (status, error_code) for *run* outside the caller's transaction."""
+    get_bind = getattr(db, "get_bind", None)
+    if get_bind is None:
+        return _safe_in_memory_run_state(run)
+    run_pk = _safe_run_id(run)
+    try:
+        from sqlalchemy.orm import Session as _Session
+
+        bind = get_bind()
+        engine = getattr(bind, "engine", bind)
+        with _Session(bind=engine) as probe:
+            row = probe.execute(
+                select(MonitorRun.status, MonitorRun.error_code).where(MonitorRun.id == run_pk)
+            ).one_or_none()
+    except Exception as exc:  # noqa: BLE001 - probe failure must not suppress accounting
+        logger.warning("reaper_claim_probe_failed run_id=%s error=%s", run_pk, exc)
+        return _safe_in_memory_run_state(run)
+    if row is None:
+        return None, None
+    return row[0], row[1]
+
+
 def _reaper_claimed(db: Session, run: MonitorRun) -> bool:
     """Fresh-read whether the reaper already claimed this run as FAILED.
 
@@ -162,26 +206,14 @@ def _reaper_claimed(db: Session, run: MonitorRun) -> bool:
     ``pipeline._live_run_status``. Session-like test doubles without a
     ``get_bind`` fall back to the in-memory run attributes.
     """
-    status = getattr(run, "status", None)
-    error_code = getattr(run, "error_code", None)
-    get_bind = getattr(db, "get_bind", None)
-    if get_bind is None:
-        return status == RunStatus.FAILED.value and error_code == "timeout_reaped"
-    try:
-        from sqlalchemy.orm import Session as _Session
+    status, error_code = _probe_run_state(db, run)
+    return status == RunStatus.FAILED.value and error_code == "timeout_reaped"
 
-        bind = get_bind()
-        engine = getattr(bind, "engine", bind)
-        with _Session(bind=engine) as probe:
-            row = probe.execute(
-                select(MonitorRun.status, MonitorRun.error_code).where(MonitorRun.id == run.id)
-            ).one_or_none()
-    except Exception as exc:  # noqa: BLE001 - probe failure must not suppress accounting
-        logger.warning("reaper_claim_probe_failed run_id=%s error=%s", run.id, exc)
-        return status == RunStatus.FAILED.value and error_code == "timeout_reaped"
-    if row is None:
-        return False
-    return row[0] == RunStatus.FAILED.value and row[1] == "timeout_reaped"
+
+def _run_already_succeeded(db: Session, run: MonitorRun) -> bool:
+    """Fresh-read whether this run already committed SUCCEEDED."""
+    status, _ = _probe_run_state(db, run)
+    return status == RunStatus.SUCCEEDED.value
 
 
 def _record_failure_outcome(
@@ -198,10 +230,19 @@ def _record_failure_outcome(
     RUNNING -> FAILED(timeout_reaped) while this worker is still in its error
     handler, and an unconditional ``record_run_outcome`` then increments
     consecutive_failures a second time (and may fire duplicate notifications).
+    Also skips failure accounting if the pipeline already committed SUCCEEDED
+    and a post-commit step (e.g. record_run_outcome/enqueue_outbox) raised (#99).
     """
     if _reaper_claimed(db, run):
         logger.info(
             "run_outcome_skipped_reaped run_id=%s code=%s (reaper already FAILED/timeout_reaped)",
+            run.id,
+            code,
+        )
+        return []
+    if _run_already_succeeded(db, run):
+        logger.info(
+            "run_outcome_skipped_succeeded run_id=%s code=%s (run already committed SUCCEEDED)",
             run.id,
             code,
         )
@@ -363,9 +404,13 @@ def execute_monitored_run(
             enqueue_outbox(outbox_extra)
         except Exception as exc:  # noqa: BLE001
             logger.exception("%s_failed run_id=%s", worker_label, run_id)
-            if domain:
-                record_domain_failure(domain)
+            # Roll back first via fenced fail_run before probing run state or
+            # recording domain failure: if apply_fetch_result failed on flush,
+            # `db` is in PendingRollbackError state and `run` may be expired.
             fail_run(db, run, "internal_error", str(exc)[:2000])
+            if domain:
+                if not _run_already_succeeded(db, run):
+                    record_domain_failure(domain)
             if not pipeline_entered:
                 _charge_failed_check(db, monitor)
             outbox_extra = _record_failure_outcome(
