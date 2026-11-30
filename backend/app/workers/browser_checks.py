@@ -128,6 +128,7 @@ def run_browser_check(run_id: str) -> None:
                     monitor.url,
                     timeout_seconds=max(monitor.timeout_seconds, 45),
                     clip_selector=monitor.css_selector,
+                    allow_public_assets=True,
                 )
             except FetchError as exc:
                 # The clip region the monitor watches no longer exists. Once a
@@ -149,29 +150,39 @@ def run_browser_check(run_id: str) -> None:
                     latency_ms=0,
                 )
             else:
-                try:
-                    from app.services.storage import put_bytes
+                if getattr(capture, "status_code", 200) < 400:
+                    try:
+                        from app.services.storage import put_bytes
 
-                    put_bytes(
-                        key=f"screenshots/{monitor.id}/{run_id}.png",
-                        data=capture.png_bytes,
-                        content_type="image/png",
-                    )
-                except Exception as s_exc:
-                    logger.debug("visual_screenshot_path_save_failed error=%s", s_exc)
+                        put_bytes(
+                            key=f"screenshots/{monitor.id}/{run_id}.png",
+                            data=capture.png_bytes,
+                            content_type="image/png",
+                        )
+                    except Exception as s_exc:
+                        logger.debug("visual_screenshot_path_save_failed error=%s", s_exc)
 
                 result = visual_to_fetch_result(capture, url=monitor.url)
         else:
-            from app.workers.checks import fetch_page_with_provider_fallback
-
-            result = fetch_page_with_provider_fallback(
-                monitor.url,
-                monitor_mode=monitor.mode,
-                timeout_seconds=max(monitor.timeout_seconds, 45),
-                max_response_bytes=monitor.max_response_bytes,
-                respect_robots=False,
-                primary=fetch_url_browser,
+            from app.workers.checks import (
+                fetch_page_with_provider_fallback,
+                fetch_product_price_with_provider,
             )
+
+            def _browser_fetch() -> object:
+                return fetch_page_with_provider_fallback(
+                    monitor.url,
+                    monitor_mode=monitor.mode,
+                    timeout_seconds=max(monitor.timeout_seconds, 45),
+                    max_response_bytes=monitor.max_response_bytes,
+                    respect_robots=False,
+                    primary=fetch_url_browser,
+                )
+
+            if monitor.mode == "product_price":
+                result = fetch_product_price_with_provider(monitor, fallback_fetch=_browser_fetch)
+            else:
+                result = _browser_fetch()
         # Quota was reserved once for this run in _pre_run_hook (receipt key);
         # just refresh expiry — advisory housekeeping only.
         try:
@@ -256,12 +267,13 @@ def capture_alert_screenshot(change_event_id: str) -> None:
         if monitor is None:
             logger.warning("screenshot_monitor_missing change_id=%s", change_event_id)
             return
+        if change.run_id is None:
+            return
         screenshot_path = f"screenshots/{monitor.id}/{change.run_id}.png"
-        if monitor.mode == "visual" and object_exists(screenshot_path):
-            # The check stored the capture that was hashed and compared. A
-            # recapture seconds later would overwrite it with the page's
-            # *current* state — the comparison could then show two identical
-            # images for a change that was genuinely detected.
+        if object_exists(screenshot_path):
+            # Reuse an existing capture: for visual mode it is the compared
+            # image; for other modes capture_run_screenshot may have already
+            # stored the screenshot for this run.
             updated = _attach_screenshot_to_pending(db, change, screenshot_path)
             logger.info(
                 "screenshot_reused change_id=%s outbox_updated=%s",
@@ -287,6 +299,7 @@ def capture_alert_screenshot(change_event_id: str) -> None:
                 timeout_seconds=30,
                 full_page=True,
                 clip_selector=clip,
+                allow_public_assets=True,
                 max_height_px=MAX_SCREENSHOT_HEIGHT_PX if monitor.mode != "visual" else None,
             )
             encoded = encode_bounded_screenshot(cap.png_bytes)
@@ -375,6 +388,7 @@ def capture_run_screenshot(run_id: str) -> None:
                 timeout_seconds=30,
                 full_page=True,
                 clip_selector=None,
+                allow_public_assets=True,
                 max_height_px=MAX_SCREENSHOT_HEIGHT_PX,
             )
             encoded = encode_bounded_screenshot(cap.png_bytes)

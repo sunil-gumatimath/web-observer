@@ -133,6 +133,7 @@ class VisualCapture:
     phash: str = ""
     html: str | None = None
     final_url: str | None = None
+    status_code: int = 200
 
 
 # Bounds for full-page screenshot captures and advisory preview attachments.
@@ -272,6 +273,7 @@ def _capture_screenshot_inline(
     png: bytes
     captured_html: str | None = None
     final_nav_url: str | None = None
+    nav_status = 200
     try:
         with sync_playwright() as p:
             browser = _launch_chromium(p, validated)
@@ -344,7 +346,7 @@ def _capture_screenshot_inline(
                         return route.abort()
 
                 page.route("**/*", _route_handler)
-                page.goto(validated.url, wait_until="domcontentloaded", timeout=timeout_ms)
+                response = page.goto(validated.url, wait_until="domcontentloaded", timeout=timeout_ms)
                 try:
                     page.wait_for_load_state("networkidle", timeout=min(20_000, timeout_ms))
                 except PlaywrightTimeout:
@@ -355,13 +357,20 @@ def _capture_screenshot_inline(
                 # Sites with long-lived connections never reach networkidle.
                 page.wait_for_timeout(1500)
 
+                nav_status = response.status if response is not None else 200
+                resp_headers = dict(response.headers) if response is not None else {}
                 page_html = page.content()
-                challenge = detect_bot_challenge(status_code=None, text=page_html)
+                challenge = detect_bot_challenge(
+                    status_code=nav_status,
+                    headers=resp_headers,
+                    text=page_html,
+                )
                 if challenge:
                     raise FetchError(
                         "bot_challenge",
                         f"Blocked while capturing {validated.url}: {challenge}. "
                         "The site requires a real browser session.",
+                        http_status=nav_status,
                     )
                 if extract_html:
                     captured_html = page_html[:256_000]
@@ -438,7 +447,12 @@ def _capture_screenshot_inline(
             ) from exc
         raise FetchError("internal_error", f"Screenshot failed: {exc}") from exc
 
-    return _capture_from_png(png, html=captured_html, final_url=final_nav_url)
+    return _capture_from_png(
+        png,
+        html=captured_html,
+        final_url=final_nav_url,
+        status_code=nav_status,
+    )
 
 
 def _capture_screenshot_subprocess(
@@ -521,7 +535,9 @@ def _capture_screenshot_subprocess(
                     break
             code = err_payload.get("error_code") or "internal_error"
             msg = err_payload.get("error") or stderr or stdout or f"exit {proc.returncode}"
-            raise FetchError(str(code), f"Screenshot failed: {msg}")
+            raw_status = err_payload.get("http_status")
+            http_status = int(raw_status) if raw_status is not None else None
+            raise FetchError(str(code), f"Screenshot failed: {msg}", http_status=http_status)
 
         if not Path(out_png).is_file() or not Path(meta_path).is_file():
             raise FetchError("internal_error", "Screenshot subprocess produced no output")
@@ -531,6 +547,7 @@ def _capture_screenshot_subprocess(
             meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
             width = int(meta.get("width") or 0)
             height = int(meta.get("height") or 0)
+            status_code = int(meta.get("status_code") or 200)
         except (OSError, ValueError) as exc:
             # json.JSONDecodeError subclasses ValueError; OSError covers reads.
             raise FetchError(
@@ -545,6 +562,7 @@ def _capture_screenshot_subprocess(
             phash=str(meta.get("phash") or ""),
             html=meta.get("html") if isinstance(meta.get("html"), str) else None,
             final_url=meta.get("final_url") if isinstance(meta.get("final_url"), str) else None,
+            status_code=status_code,
         )
 
 
@@ -602,6 +620,7 @@ def _capture_from_png(
     *,
     html: str | None = None,
     final_url: str | None = None,
+    status_code: int = 200,
 ) -> VisualCapture:
     """Build a VisualCapture with hashes from already-captured PNG bytes."""
     ahash = average_hash(png)
@@ -628,6 +647,7 @@ def _capture_from_png(
         phash=phash,
         html=html,
         final_url=final_url,
+        status_code=status_code,
     )
 
 
@@ -682,8 +702,8 @@ def visual_to_fetch_result(capture: VisualCapture, *, url: str) -> FetchResult:
         f"size:{capture.width}x{capture.height}"
     )
     return FetchResult(
-        final_url=url,
-        status_code=200,
+        final_url=capture.final_url or url,
+        status_code=int(getattr(capture, "status_code", 200) or 200),
         content=capture.png_bytes,
         text=normalized,
         content_type="image/png",

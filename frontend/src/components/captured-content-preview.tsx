@@ -116,6 +116,7 @@ export function CapturedContentPreview({
   // 1) VISUAL MODE
   // ---------------------------------------------------------------------------
   if (mode === "visual") {
+    const phash = rawText.match(/phash:([a-f0-9]+)/i)?.[1];
     const ahash = rawText.match(/ahash:([a-f0-9]+)/i)?.[1];
     const sha256 = rawText.match(/sha256:([a-f0-9]+)/i)?.[1];
     const size = rawText.match(/size:(\d+x\d+)/i)?.[1];
@@ -163,7 +164,16 @@ export function CapturedContentPreview({
                 Open original ↗
               </a>
             ) : null}
-            {ahash ? (
+            {phash ? (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => copyToClipboard(phash, "phash")}
+                className="text-xs"
+              >
+                {copied === "phash" ? "✓ Copied pHash" : "Copy pHash"}
+              </Button>
+            ) : ahash ? (
               <Button
                 size="sm"
                 variant="ghost"
@@ -204,6 +214,7 @@ export function CapturedContentPreview({
         {/* Technical Telemetry Footer */}
         <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-2.5 text-xs font-mono text-[var(--ink-subtle)]">
           <div className="flex flex-wrap items-center gap-3">
+            {phash ? <span>pHash: <span className="text-[var(--fg)]">{phash.slice(0, 16)}…</span></span> : null}
             {ahash ? <span>aHash: <span className="text-[var(--fg)]">{ahash}</span></span> : null}
             {sha256 ? <span>sha256: <span className="text-[var(--fg)]">{sha256.slice(0, 16)}…</span></span> : null}
           </div>
@@ -219,7 +230,10 @@ export function CapturedContentPreview({
   // 2) PRODUCT PRICE MODE
   // ---------------------------------------------------------------------------
   if (mode === "product_price") {
-    const isRemoved = rawText === "[price removed]" || rawText.includes("price_removed");
+    const isRemoved =
+      rawText === "(price removed)" ||
+      rawText === "[price removed]" ||
+      rawText.includes("price_removed");
 
     return (
       <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">

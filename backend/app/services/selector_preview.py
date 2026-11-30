@@ -72,6 +72,15 @@ def _inject_base(html: str, base_url: str) -> str:
     return tag + html
 
 
+_CTRL_AND_WS_RE = re.compile(r"[\x00-\x20]+")
+_DANGEROUS_SCHEMES = ("javascript:", "data:", "vbscript:")
+
+
+def _is_dangerous_url(value: str) -> bool:
+    """Detect dangerous URI schemes even when obfuscated with control chars/whitespace."""
+    return _CTRL_AND_WS_RE.sub("", value).lower().startswith(_DANGEROUS_SCHEMES)
+
+
 def sanitize_preview_html(html: str, base_url: str) -> str:
     """Strip active content from ``html`` so it is safe to render inertly.
 
@@ -97,7 +106,7 @@ def sanitize_preview_html(html: str, base_url: str) -> str:
         # Neutralize navigation/loading targets with dangerous schemes.
         for name in ("href", "src", "action", "formaction", "xlink:href"):
             value = attrs.get(name)
-            if value and value.strip().lower().startswith(("javascript:", "data:", "vbscript:")):
+            if value and _is_dangerous_url(value):
                 attrs[name] = "#"
 
     html = tree.html or ""

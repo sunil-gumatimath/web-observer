@@ -110,6 +110,34 @@ def fetch_page_with_provider_fallback(
     return result
 
 
+def fetch_product_price_with_provider(monitor: Monitor, *, fallback_fetch) -> FetchResult:
+    """Fetch unscoped product_price via Context.dev directly, skipping page download."""
+    has_price_scope = bool((monitor.css_selector or "").strip()) or bool(monitor.ignore_selectors)
+    if context_dev.is_configured() and not has_price_scope:
+        started = time.perf_counter()
+        try:
+            price = context_dev.scrape_product_price(
+                monitor.url,
+                timeout_seconds=monitor.timeout_seconds,
+            )
+            encoded = price.encode("utf-8")
+            return FetchResult(
+                final_url=monitor.url,
+                status_code=200,
+                content=encoded,
+                text=price,
+                content_type="text/plain; charset=utf-8; provider=context_dev",
+                latency_ms=round((time.perf_counter() - started) * 1000),
+            )
+        except Exception as exc:  # noqa: BLE001 - provider is best-effort
+            logger.warning(
+                "product_price_provider_failed monitor_id=%s error=%s; fetching page locally",
+                monitor.id,
+                exc,
+            )
+    return fallback_fetch()
+
+
 @dramatiq.actor(queue_name="http_checks", max_retries=3, time_limit=120_000)
 def run_http_check(run_id: str) -> None:
     """Execute a single HTTP monitor run end-to-end."""
@@ -215,6 +243,17 @@ def run_http_check(run_id: str) -> None:
                 monitor_mode=monitor.mode,
                 timeout_seconds=monitor.timeout_seconds,
                 max_response_bytes=monitor.max_response_bytes,
+            )
+        if monitor.mode == "product_price":
+            return fetch_product_price_with_provider(
+                monitor,
+                fallback_fetch=lambda: fetch_url(
+                    monitor.url,
+                    timeout_seconds=monitor.timeout_seconds,
+                    max_response_bytes=monitor.max_response_bytes,
+                    respect_robots=True,
+                    mode=monitor.mode,
+                ),
             )
         return fetch_url(
             monitor.url,

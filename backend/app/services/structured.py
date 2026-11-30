@@ -10,16 +10,60 @@ from typing import Any
 
 from app.services.extract import ExtractionError, normalize_text
 
+_INT_TOKEN_RE = re.compile(r"-?\d+")
+
+
+def _reject_non_finite(constant: str) -> Any:
+    """Reject non-standard JSON constants (NaN, Infinity, -Infinity)."""
+    raise ValueError(f"Non-finite JSON constant not allowed: {constant}")
+
+
+def _unwrap_playwright_json_pre(text: str) -> str | None:
+    """Extract raw JSON from Chromium's minimal ``<body><pre>...</pre></body>`` wrapper."""
+    stripped = (text or "").lstrip().lower()
+    if not stripped.startswith(("<html", "<!doctype")):
+        return None
+    from selectolax.parser import HTMLParser
+
+    tree = HTMLParser(text)
+    body = tree.body
+    if body is None:
+        return None
+    pre_node = None
+    child = body.child
+    while child is not None:
+        if child.tag == "-text":
+            if (child.text() or "").strip():
+                return None
+        elif child.tag == "pre" and pre_node is None:
+            pre_node = child
+        else:
+            return None
+        child = child.next
+    if pre_node is None:
+        return None
+    if tree.head is not None and tree.head.css_first("script, iframe, object, embed") is not None:
+        return None
+    inner = pre_node.text()
+    return inner if inner and inner.strip() else None
+
 
 def parse_json_body(text: str) -> Any:
+    """Parse JSON body, rejecting NaN/Infinity and unwrapping Playwright ``<pre>`` shells."""
     try:
-        return json.loads(text)
-    except json.JSONDecodeError as exc:
+        return json.loads(text, parse_constant=_reject_non_finite)
+    except (json.JSONDecodeError, ValueError) as exc:
+        unwrapped = _unwrap_playwright_json_pre(text)
+        if unwrapped is not None:
+            try:
+                return json.loads(unwrapped, parse_constant=_reject_non_finite)
+            except (json.JSONDecodeError, ValueError):
+                pass
         raise ExtractionError("extraction_failed", f"Response is not valid JSON: {exc}") from exc
 
 
 def resolve_json_path(data: Any, path: str) -> Any:
-    """Minimal JSONPath-like resolver: $.a.b[0].c or a.b.0.c"""
+    """Minimal JSONPath-like resolver: $.a.b[0].c, $.items[-1], or a.b.0.c"""
     if not path or path.strip() in ("$", ""):
         return data
     p = path.strip()
@@ -30,11 +74,11 @@ def resolve_json_path(data: Any, path: str) -> Any:
     if not p:
         return data
 
-    # Split on . but keep [n] indices
+    # Split on . but keep [n] / [-n] indices
     tokens: list[str] = []
     for part in p.split("."):
-        # e.g. items[0] or items[0][1]
-        m = re.findall(r"([^\[\]]+)|\[(\d+)\]", part)
+        # e.g. items[0], items[-1], or items[0][1]
+        m = re.findall(r"([^\[\]]+)|\[(-?\d+)\]", part)
         for name, idx in m:
             if name:
                 tokens.append(name)
@@ -45,26 +89,28 @@ def resolve_json_path(data: Any, path: str) -> Any:
     for tok in tokens:
         if cur is None:
             raise ExtractionError("selector_not_found", f"Path not found near '{tok}' in {path}")
-        if tok.isdigit():
-            try:
-                i = int(tok)
-            except ValueError as exc:
-                # isdigit() accepts unicode digit glyphs int() rejects.
+        if isinstance(cur, dict):
+            if tok not in cur:
+                raise ExtractionError("selector_not_found", f"Key '{tok}' missing in path {path}")
+            cur = cur[tok]
+        elif isinstance(cur, list):
+            if not _INT_TOKEN_RE.fullmatch(tok):
                 raise ExtractionError(
                     "selector_not_found", f"Invalid index '{tok}' in path {path}"
-                ) from exc
-            if not isinstance(cur, list) or i >= len(cur):
+                )
+            i = int(tok)
+            if i < -len(cur) or i >= len(cur):
                 raise ExtractionError("selector_not_found", f"Index {i} missing in path {path}")
             cur = cur[i]
         else:
-            if not isinstance(cur, dict) or tok not in cur:
-                raise ExtractionError("selector_not_found", f"Key '{tok}' missing in path {path}")
-            cur = cur[tok]
+            raise ExtractionError("selector_not_found", f"Path not found near '{tok}' in {path}")
     return cur
 
 
 def stable_json_dumps(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return json.dumps(
+        value, sort_keys=True, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+    )
 
 
 def extract_json_field(text: str, path: str) -> str:
@@ -126,7 +172,7 @@ def extract_html_list(
         )
     items: list[str] = []
     for node in nodes:
-        t = normalize_text(node.text(separator=" ", strip=True))
+        t = re.sub(r"\s+", " ", normalize_text(node.text(separator=" ", strip=True))).strip()
         if not t:
             continue
         # Capture the link target so the diff renders as [text](url) (webdog-style).
@@ -134,7 +180,7 @@ def extract_html_list(
         # 1) The matched node itself may be the link.
         if node.attributes:
             for attr in ("href", "src"):
-                v = (node.attributes.get(attr) or "").strip()
+                v = re.sub(r"[\r\n]+", "", (node.attributes.get(attr) or "").strip())
                 if v:
                     href = v
                     break
@@ -144,7 +190,7 @@ def extract_html_list(
             link = node.css_first("a[href], a[src]")
             if link is not None and link.attributes:
                 for attr in ("href", "src"):
-                    v = (link.attributes.get(attr) or "").strip()
+                    v = re.sub(r"[\r\n]+", "", (link.attributes.get(attr) or "").strip())
                     if v:
                         href = v
                         break
@@ -155,7 +201,7 @@ def extract_html_list(
                 if parent is None:
                     break
                 if parent.tag == "a" and parent.attributes:
-                    href = (parent.attributes.get("href") or "").strip()
+                    href = re.sub(r"[\r\n]+", "", (parent.attributes.get("href") or "").strip())
                     if href:
                         break
                 parent = parent.parent

@@ -177,6 +177,8 @@ def classify_heuristic(diff_text: str, mode: str | None = None) -> str:
         return "content"
     if mode == "visual":
         return "design"
+    if mode == "security_scan":
+        return "security"
     if mode == "json_field":
         for cat, rx in _HEURISTIC_RULES:
             if rx.search(text):
@@ -520,6 +522,11 @@ def _system_prompt(*, mode: str, has_watch: bool, has_semantic: bool = False) ->
         "visual": (
             " Mode=visual: diff indicates perceptual layout/screenshot changes. "
             "Describe the visual/structural divergence."
+        ),
+        "security_scan": (
+            " Mode=security_scan: diff is a set of security scan facts "
+            "(malicious verdict, categories/tags, certificates, servers, ASNs, tech stack). "
+            "Highlight any verdict flip, certificate/server/ASN shift, or technology drift."
         ),
     }
     base += mode_hints.get(mode, "")

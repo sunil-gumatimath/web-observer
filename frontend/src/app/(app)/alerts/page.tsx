@@ -19,10 +19,12 @@ import {
 } from "@/components/ui";
 import { BrandLogo } from "@/components/brand-logo";
 import { GithubDiff } from "@/components/github-diff";
+import { VisualDiff } from "@/components/visual-diff";
 import { useToast } from "@/components/toasts";
-import { api } from "@/lib/api";
+import { api, screenshotUrl } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
-import type { AlertInboxItem, AlertsSummary, ChangeEventDetail, Monitor } from "@/lib/types";
+import { LIST_DIFF_MODES } from "@/lib/modes";
+import type { AlertInboxItem, AlertsSummary, ChangeEventDetail, Monitor, MonitorMode } from "@/lib/types";
 import { usePageTitle } from "@/lib/use-page-title";
 import { getClerkUserId } from "@/lib/auth-token";
 import { config } from "@/lib/config";
@@ -731,12 +733,46 @@ export default function AlertsPage() {
 								{/* Inline Diff Accordion View */}
 								{isExpanded && diffDetail ? (
 									<div className="border-t border-[var(--hairline)] bg-[var(--surface-2)] p-4">
-										<GithubDiff
-											before={diffDetail.previous_text}
-											after={diffDetail.new_text}
-											unifiedDiff={diffDetail.diff}
-											baseUrl={a.monitor_url}
-										/>
+										{diffDetail.mode === "visual" ? (
+											<div className="space-y-3">
+												<VisualDiff
+													before={
+														diffDetail.previous_run_id
+															? screenshotUrl(
+																	`screenshots/${a.monitor_id}/${diffDetail.previous_run_id}.png`,
+																)
+															: null
+													}
+													after={
+														diffDetail.run_id
+															? screenshotUrl(
+																	`screenshots/${a.monitor_id}/${diffDetail.run_id}.png`,
+																)
+															: null
+													}
+												/>
+												{diffDetail.diff ? (
+													<details className="rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] p-3 text-xs">
+														<summary className="cursor-pointer font-medium text-[var(--ink-subtle)] hover:text-[var(--fg)]">
+															Perceptual hash details
+														</summary>
+														<pre className="mt-2 font-mono text-[11px] text-[var(--ink)] whitespace-pre-wrap">
+															{diffDetail.diff}
+														</pre>
+													</details>
+												) : null}
+											</div>
+										) : (
+											<GithubDiff
+												before={diffDetail.previous_text}
+												after={diffDetail.new_text}
+												unifiedDiff={diffDetail.diff}
+												baseUrl={a.monitor_url}
+												stripBullets={LIST_DIFF_MODES.includes(
+													diffDetail.mode as MonitorMode,
+												)}
+											/>
+										)}
 									</div>
 								) : null}
 							</Card>

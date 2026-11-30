@@ -106,6 +106,8 @@ def extract_normalized(
     ignore_regexes = [str(s) for s in (monitor.ignore_regexes or [])]
 
     if mode == MODE_PRODUCT_PRICE:
+        if result.content_type and "provider=context_dev" in result.content_type:
+            return (result.text or "").strip(), None
         # A user-supplied price selector / ignore list exists to scope *where*
         # on the page the price is read (e.g. avoid a cross-sell widget). The
         # Context.dev structured-price endpoint reads the page's own product
@@ -235,7 +237,7 @@ def extract_normalized(
     # back to whole-body markdown for pages where detection fails.
     main = extract_main_markdown(
         result.text,
-        base_url=result.final_url,
+        base_url=result.final_url or monitor.url,
         ignore_selectors=ignore_selectors,
         ignore_regexes=ignore_regexes,
     )
@@ -359,9 +361,9 @@ def _mode_summary(mode: str, prev_text: str, new_text: str) -> str:
     if mode == MonitorMode.JSON_FIELD.value:
         old = (prev_text or "").strip()
         new = (new_text or "").strip()
-        if old and new:
-            return f"Value changed: {old} -> {new}"
-        return f"Value changed: {new}"
+        if old or new:
+            return f"Value changed: {old or '(empty)'} -> {new or '(empty)'}"
+        return "Value changed: (empty)"
     return short_summary(prev_text, new_text)
 
 
@@ -451,7 +453,8 @@ def _extract_and_store_snapshot(
         and items == []
         and has_previous_success(db, monitor)
     )
-    if not normalized and not empty_list_after_baseline:
+    json_empty_string = monitor.mode == MonitorMode.JSON_FIELD.value
+    if not normalized and not empty_list_after_baseline and not json_empty_string:
         # SPA hint: page has substantial HTML with script but extraction produced nothing
         # and monitor is not using JS rendering – suggest enabling js_required.
         html_text = result.text or ""

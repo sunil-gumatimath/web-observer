@@ -214,7 +214,7 @@ export default function ChangeDetailPage() {
 				) : null}
 				{change.confidence !== undefined && change.confidence !== null ? (
 					<span className="inline-flex items-center rounded-full bg-[var(--surface-2)] border border-[var(--hairline)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink)]">
-						{Math.round(change.confidence * 100)}% confidence
+						{Math.round(change.confidence <= 1 ? change.confidence * 100 : change.confidence)}% confidence
 					</span>
 				) : null}
 			</div>

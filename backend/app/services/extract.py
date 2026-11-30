@@ -463,7 +463,7 @@ def _price_candidates(text: str) -> list[tuple[int, str, str]]:
             amount = _normalize_amount(bare.group(1))
             if amount:
                 context = text[max(0, bare.start() - 64) : bare.start()].lower()
-            candidates.append((bare.start(), amount, context))
+                candidates.append((bare.start(), amount, context))
 
     return sorted(candidates, key=lambda candidate: candidate[0])
 
@@ -507,18 +507,24 @@ def extract_price(
                         sel_exc,
                     )
 
-        search_html = tree.html or html
-        if css_selector and str(css_selector).strip():
-            nodes = tree.css(str(css_selector).strip())
-            if nodes:
-                search_html = " ".join(n.html or "" for n in nodes)
-
-        text = search_html
-        body = tree.body
-        if not css_selector and body is not None:
-            # Prefer visible text; fall back to remaining HTML for meta tags.
-            visible = body.text(separator=" ", strip=True)
-            text = f"{visible} {search_html}"
+        selector = (css_selector or "").strip()
+        if selector:
+            nodes = tree.css(selector)
+            if not nodes:
+                raise ExtractionError("price_not_found", f"Price selector matched nothing: {selector}")
+            visible = " ".join(
+                t for n in nodes if (t := n.text(separator=" ", strip=True))
+            )
+            raw_nodes = " ".join(n.html or "" for n in nodes)
+            text = f"{visible} {raw_nodes}".strip() if visible else raw_nodes
+        else:
+            search_html = tree.html or html
+            text = search_html
+            body = tree.body
+            if body is not None:
+                # Prefer visible text; fall back to remaining HTML for meta tags.
+                visible = body.text(separator=" ", strip=True)
+                text = f"{visible} {search_html}"
     except ExtractionError:
         raise
     except Exception as exc:  # noqa: BLE001 - malformed HTML etc.
