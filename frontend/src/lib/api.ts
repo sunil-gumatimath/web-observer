@@ -591,10 +591,10 @@ export const api = {
   listApiKeys: (workspaceId: string) =>
     request<ApiKeyRow[]>(`/api/v1/workspaces/${workspaceId}/api-keys`),
 
-  createApiKey: (workspaceId: string, name: string) =>
+  createApiKey: (workspaceId: string, name: string, role: "viewer" | "member" | "admin" = "viewer") =>
     request<ApiKeyCreated>(`/api/v1/workspaces/${workspaceId}/api-keys`, {
       method: "POST",
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name, role }),
     }),
 
   deleteApiKey: (workspaceId: string, keyId: string) =>

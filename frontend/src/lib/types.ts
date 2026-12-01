@@ -275,6 +275,7 @@ export type ApiKeyCreated = {
   id: string;
   name: string;
   key_prefix: string;
+  role: "viewer" | "member" | "admin";
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
@@ -437,6 +438,7 @@ export type ApiKeyRow = {
   id: string;
   name: string;
   key_prefix: string;
+  role: "viewer" | "member" | "admin";
   created_at: string;
   last_used_at: string | null;
   revoked_at: string | null;
