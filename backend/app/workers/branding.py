@@ -64,7 +64,7 @@ def _enrich_brand_meta(monitor_id: str) -> None:
             return
 
         try:
-            meta = fetch_brand_info(monitor.url)
+            meta = fetch_brand_info(monitor.url, backfill_homepage=True)
         except Exception as exc:  # noqa: BLE001 - optional enrichment
             logger.warning("brand_enrich_fetch_failed monitor_id=%s error=%s", monitor_id, exc)
             return

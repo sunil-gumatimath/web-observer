@@ -617,3 +617,107 @@ def test_store_brand_assets_does_not_reuse_unvalidated_preserved_logo_as_hero(mo
     assert brand["logo_path"] == "brand-assets/x/logo.png"
     assert brand["hero_path"] is None
     assert brand["hero_url"] is None
+
+
+def test_fetch_brand_info_subpage_backfills_missing_fields_from_homepage(monkeypatch):
+    from app.services.fetcher import FetchResult
+
+    subpage_html = "<html><head><title>Changelog</title></head><body>Updates</body></html>"
+    home_html = (
+        "<html><head>"
+        '<meta property="og:title" content="Acme">'
+        '<meta name="description" content="Acme cloud platform.">'
+        '<meta property="og:image" content="https://acme.test/og.png">'
+        '<link rel="icon" href="/logo.svg">'
+        "</head></html>"
+    )
+
+    def fake_fetch(url, **_kwargs):
+        if url == "https://acme.test/changelog":
+            return FetchResult(
+                final_url=url,
+                status_code=200,
+                content=subpage_html.encode(),
+                text=subpage_html,
+                content_type="text/html; charset=utf-8",
+                latency_ms=5,
+            )
+        return FetchResult(
+            final_url="https://acme.test/",
+            status_code=200,
+            content=home_html.encode(),
+            text=home_html,
+            content_type="text/html; charset=utf-8",
+            latency_ms=5,
+        )
+
+    monkeypatch.setattr(branding, "fetch_url", fake_fetch)
+    # Default (inline brand-info lookup) skips the extra homepage round-trip.
+    inline_meta = branding.fetch_brand_info("https://acme.test/changelog")
+    assert inline_meta.title == "Changelog"
+    assert inline_meta.description is None
+
+    # Worker / explicit refresh enables homepage backfill.
+    meta = branding.fetch_brand_info("https://acme.test/changelog", backfill_homepage=True)
+    assert meta.title == "Changelog"
+    assert meta.description == "Acme cloud platform."
+    assert "https://acme.test/og.png" in meta.hero_candidates
+    assert "https://acme.test/logo.svg" in meta.logo_candidates
+
+
+def test_fetch_brand_info_subpage_prefers_homepage_declared_logo_over_hero_fallback(monkeypatch):
+    from app.services.fetcher import FetchResult
+
+    subpage_html = (
+        "<html><head>"
+        "<title>Post</title>"
+        '<meta name="description" content="Post summary">'
+        '<meta property="og:image" content="https://acme.test/post-social.png">'
+        "</head></html>"
+    )
+    home_html = (
+        "<html><head>"
+        '<link rel="icon" href="/brand-icon.svg">'
+        '<meta property="og:image" content="https://acme.test/home-hero.png">'
+        "</head></html>"
+    )
+
+    def fake_fetch(url, **_kwargs):
+        html = subpage_html if url == "https://acme.test/blog/post" else home_html
+        return FetchResult(
+            final_url=url,
+            status_code=200,
+            content=html.encode(),
+            text=html,
+            content_type="text/html; charset=utf-8",
+            latency_ms=5,
+        )
+
+    monkeypatch.setattr(branding, "fetch_url", fake_fetch)
+    meta = branding.fetch_brand_info("https://acme.test/blog/post", backfill_homepage=True)
+    assert meta.logo_candidates[0] == "https://acme.test/brand-icon.svg"
+
+
+def test_fetch_brand_info_skips_homepage_backfill_on_shared_hosts(monkeypatch):
+    from app.services.fetcher import FetchResult
+
+    calls: list[str] = []
+
+    def fake_fetch(url, **_kwargs):
+        calls.append(url)
+        return FetchResult(
+            final_url=url,
+            status_code=200,
+            content=b"<html><head><title>Q3 Roadmap Doc</title></head></html>",
+            text="<html><head><title>Q3 Roadmap Doc</title></head></html>",
+            content_type="text/html; charset=utf-8",
+            latency_ms=5,
+        )
+
+    monkeypatch.setattr(branding, "fetch_url", fake_fetch)
+    meta = branding.fetch_brand_info(
+        "https://docs.google.com/document/d/123", backfill_homepage=True
+    )
+    assert meta.title == "Q3 Roadmap Doc"
+    assert meta.description is None
+    assert calls == ["https://docs.google.com/document/d/123"]
