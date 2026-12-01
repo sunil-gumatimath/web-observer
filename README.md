@@ -113,7 +113,7 @@ flowchart TB
     WBROWSER --> TARGET
     WBROWSER -->|"local Playwright fetch failed"| BF
     BF --> TARGET
-    WBROWSER -->|"security_scan mode"| SCAN
+    WHTTP -->|"security_scan mode"| SCAN
     WNOTIFY --> CHANNELS
     JOBS <--> PG
     JOBS --> CHANNELS

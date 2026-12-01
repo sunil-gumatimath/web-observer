@@ -28,7 +28,7 @@ flowchart TB
         BROWW["run_browser_check (browser_checks)\nPlaywright"]
         NOTIFW["deliver_outbox_message (notifications)"]
         WEBHW["deliver_webhook_message (notifications)"]
-        AIEW["enrich_change_event (ai_enrich)"]
+        AIEW["enrich_change_event (ai_enrichment)"]
         BRANDW["enrich_monitor_brand (http_checks)"]
         BRANDPW["capture_brand_preview (browser_checks)"]
         ALERTSW["capture_alert_screenshot (browser_checks)"]
@@ -80,8 +80,8 @@ flowchart TB
     BROWW -->|"fetch_url_browser / screenshot"| TARGET
     BROWW -->|"failover: local fetch failed"| CFW
     CFW --> TARGET
-    BROWW -->|"security_scan mode"| SCAN
-    SCAN --> BROWW
+    HTTPW -->|"security_scan mode"| SCAN
+    SCAN --> HTTPW
     HTTPW --> NEO
     BROWW --> NEO
     AIEW --> NEO
@@ -93,7 +93,7 @@ flowchart TB
     DIGEST --> RESEND
     RETENT --> NEO
     RETENT --> OBJ
-    API -->|"GET /public/assets/{object_key}\n(brand-assets/ + screenshots/ only)"| OBJ
+    API -->|"GET /api/v1/public/assets/{object_key}\n(brand-assets/ + screenshots/ only)"| OBJ
 ```
 
 ## 2. Backend Module Structure (Package Diagram)
@@ -337,10 +337,10 @@ sequenceDiagram
     else content_hash equal, or visual mode pHash within visual_phash_threshold
         P-->>W: PipelineResult(unchanged=true)
     else content differs
-        P->>P: should_alert() (conditional.py:352) over alert_config
+        P->>P: should_alert() (conditional.py:355) over alert_config
         alt threshold not met (conditional suppression)
             P->>DB: insert ChangeEvent (is_noise=true, ai_summary=[Conditional] reason)
-            P-->>W: PipelineResult(noise early-return, pipeline.py:937-996, no outbox/webhook)
+            P-->>W: PipelineResult(noise early-return, pipeline.py:913-928 / 996-997, no outbox/webhook)
         else threshold met
             P->>P: enrich_change with watch_note triage + semantic_trigger
             P->>DB: insert ChangeEvent (+ AI summary, title/impact/confidence)
@@ -409,13 +409,13 @@ flowchart TD
     G -->|exists| I{content_hash equal?\nvisual: pHash within visual_phash_threshold}
     I -->|yes| J[(UNCHANGED\nno alert)]
     I -->|no| K[compute diff / list diff / value diff]
-    K --> T{should_alert?\nconditional.py:352 over alert_config}
-    T -->|threshold not met| S[(NOISE, ChangeEvent is_noise=true\nConditional reason, no notify\nnoise early-return pipeline.py:937-996)]
+    K --> T{should_alert?\nconditional.py:355 over alert_config}
+    T -->|threshold not met| S[(NOISE, ChangeEvent is_noise=true\nConditional reason, no notify\nnoise early-return pipeline.py:913-928 / 996-997)]
     T -->|met| L[enrich_change, AI summary + title/impact/confidence\nwatch_note triage + semantic_trigger]
     L --> Q{AI-triaged noise?}
     Q -->|yes| S
     Q -->|no signal| V[store screenshots/<monitor_id>/<run_id>.png key\npipeline.py:1041-1046]
-    V --> C2{cooldown / flapping guard?\nconditional.py:516-575}
+    V --> C2{cooldown / flapping guard?\nconditional.py:519-578}
     C2 -->|suppressed| S3[(change recorded, notify skipped)]
     C2 -->|allowed| M[queue NotificationOutbox\nper enabled channel]
     M --> N[enqueue WebhookDelivery\nper enabled endpoint]
@@ -476,9 +476,9 @@ flowchart TB
 * **Newer endpoints not in the diagrams above**: `GET .../runs` (workspace run logs, shared filters via `services/run_logs.py`), `GET .../export/runs` (CSV/JSON, 20k-run cap, audited), `GET .../monitors/{id}/events` (SSE live run status), `GET .../changes/activity` (dashboard card), `POST .../monitors/pause-all` / `resume-all`, `POST .../monitors/selector-preview` + `.../brand-info` (picker + brand auto-fill), `POST .../alerts/read-all`, `GET .../snapshots/{id}`, `POST .../changes/{id}/ask-ai` (change Q&A), `GET .../monitors/{id}/badge.svg` (public status badge), `GET .../monitors/{id}/value-history` (price/JSON series), `GET .../workspaces/{id}/usage`, `POST .../monitors/discover-sitemap` + `.../from-sitemap` (sitemap discovery and bulk create), `POST .../monitors/{id}/pause` + `.../resume`, `GET .../snapshots/{id}/raw`, `GET /model-catalog` (public LLM model catalog), `GET /billing/plans` + `POST .../billing/checkout` + `POST .../webhook-deliveries/{id}/retry` (enterprise billing), `GET /metrics` (Prometheus).
 * **Live status streaming** (`services/live_events.py`): an ORM `after_flush` hook installed in `models/__init__.py` publishes best-effort Redis hints on every `MonitorRun.status` write site (pipeline, workers, scheduler, reaper), one hook instead of ~15 instrumented call sites. The SSE endpoint always re-reads authoritative state from Postgres before emitting, so a lost or spurious hint changes latency only, never correctness. Without Redis the publisher circuit-breaks and the stream falls back to a 1.5s poll tick.
 * **Run-status staging** (`services/pipeline.py`): the terminal `SUCCEEDED` status is staged only on paths that commit immediately, so the pre-commit reaper fence never reads a run's own staged value as external news (a reaper bug once rolled back genuine changes on the *changed* path); the fence probe goes through a fresh session.
-* **AI enrichment providers**: `services/subq.py` implements the optional SubQ Decisions gatekeeper (`SUBQ_ENABLED`, `SUBQ_API_KEY`, `SUBQ_API_BASE`, `SUBQ_MODEL`, `SUBQ_NOISE_THRESHOLD`, `config.py:179-184`) for low-latency noise/category/impact decisions before the LLM call (`services/ai_summary.py:1166-1330`). `services/context_dev.py` is an optional fetch-failover and structured-enrichment client (`CONTEXT_DEV_API_KEY`, `config.py:186-188`); `workers/checks.py:32-129` uses it for `page_content` failover and price extraction. Other optional config names are `CLOUDFLARE_ACCOUNT_ID`, `SENTRY_DSN`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`; set them via the environment, never in this document.
+* **AI enrichment providers**: `services/subq.py` implements the optional SubQ Decisions gatekeeper (`SUBQ_ENABLED`, `SUBQ_API_KEY`, `SUBQ_API_BASE`, `SUBQ_MODEL`, `SUBQ_NOISE_THRESHOLD`, `config.py:179-184`) for low-latency noise/category/impact decisions before the LLM call (`services/ai_summary.py:1160-1496`). `services/context_dev.py` is an optional fetch-failover and structured-enrichment client (`CONTEXT_DEV_API_KEY`, `config.py:186-188`); `workers/checks.py:32-138` uses it for `page_content` failover and price extraction. Other optional config names are `CLOUDFLARE_ACCOUNT_ID`, `SENTRY_DSN`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`; set them via the environment, never in this document.
 * **Quotas/plans** (`services/usage.py`, `services/plans.py`): daily check/notification/storage counters per workspace, gated by plan.
 * **Crypto purpose separation** (`services/crypto.py`): Fernet keys, share-link/invite tokens, and API-key hashes are each derived from `SECRET_KEY` via HKDF with distinct purpose labels; `v2` formats keep verifying legacy `v1`/plaintext schemes for backward compatibility (no data migration required).
-* **ReDoS/size caps**: `must_match`/`must_not_match` regexes and CSS selectors are validated and capped at the schema layer (pattern count, length) and enforced again at runtime in `extract.py`/`conditional.py:17-140` (`_bounded_search`). Each window gets a 50 ms timeout; long pages are matched in head and tail windows with a `$` re-check against the real end of the text. Oversized, invalid or timed-out patterns suppress with a reason (fail-closed). `ChangeEvent.change_category` (`entities.py:437`) records the enrichment category.
+* **ReDoS/size caps**: `must_match`/`must_not_match` regexes and CSS selectors are validated and capped at the schema layer (pattern count, length) and enforced again at runtime in `extract.py`/`conditional.py:17-140` (`_bounded_search`). Each window gets a 50 ms timeout; long pages are matched in head and tail windows with a `$` re-check against the real end of the text. Oversized, invalid or timed-out patterns suppress with a reason (fail-closed). `ChangeEvent.change_category` (`entities.py:449`) records the enrichment category.
 * **Lease + reaper**: scheduler claims monitors with a 60s lease; `run_reaper` recovers stuck runs so HA scheduler/workers don't double-run.
 * **Branding pipeline**: `assets/` is the source of truth; `frontend/public/web-observer.svg` and `web-observer-icon.svg` are the static copies; `frontend/src/app/icon.svg` etc are Next.js metadata routes (generates `/icon.svg`, `/manifest.webmanifest`). `LogoIcon` is inline SVG (not `<img>`) so it inherits CSS-variable theming and scales via its `size` prop (`shell.tsx:67` `iconSize={32}`). OG image `opengraph-image.svg` (1200×630) is served from `src/app` and referenced in `layout.tsx`.

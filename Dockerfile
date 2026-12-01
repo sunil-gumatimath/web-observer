@@ -8,9 +8,11 @@
 #   * Dramatiq worker (ai)      (background)
 #   * Dramatiq worker (browser) (background)
 #   * Scheduler                 (background)
+#   * Digest job (--loop)       (background)
+#   * Retention job (--loop)    (background)
 #   * Redis                     (127.0.0.1:6379, inside the container)
 #
-# All six processes are supervised by supervisord, so one `docker run` brings
+# All nine processes are supervised by supervisord, so one `docker run` brings
 # the stack up. Postgres is NOT included: DATABASE_URL in backend/.env points at
 # a managed Neon database.
 
