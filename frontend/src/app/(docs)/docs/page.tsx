@@ -150,7 +150,7 @@ export default function DocsPage() {
                 </Link>
                 , enter a name and public HTTPS URL.
               </li>
-              <li>Choose a mode (start with <strong>Whole page text</strong> if unsure).</li>
+              <li>Choose a mode (start with <strong>Page content (main page text)</strong> if unsure).</li>
               <li>Set check interval (minimum 15 minutes) and optional alert email.</li>
               <li>
                 Open the monitor and click <strong>Run now</strong> to take a baseline immediately
@@ -226,7 +226,7 @@ export default function DocsPage() {
                     <td className="px-3 py-3 font-medium text-[var(--fg)]">
                       GitHub README
                     </td>
-                    <td className="px-3 py-3">A repo&apos;s README.md on its default branch — enter <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">owner/repo</code> or the full GitHub URL</td>
+                    <td className="px-3 py-3">A repo&apos;s README.md on its default branch (or targeting a branch via <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">/tree/&lt;branch&gt;</code>; falls back to <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">main</code>/<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">master</code> if that branch has no README) — enter <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">owner/repo</code> or the full GitHub URL</td>
                     <td className="px-3 py-3">Documentation changes, with a markdown diff</td>
                   </tr>
                   <tr>
@@ -305,7 +305,7 @@ export default function DocsPage() {
                 <strong className="text-[var(--fg)]">Security scan</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">list_min_added</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">list_min_removed</code> (minimum changed facts).
               </li>
               <li>
-                <strong className="text-[var(--fg)]">All modes</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">min_diff_chars</code> (minimum changed characters), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">regex_must_match</code> / <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">regex_must_not_match</code> (new content must / must not match), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">cooldown_minutes</code> (quiet period after an alert), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">flap_window_minutes</code> + <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">flap_max_alerts</code> (bundle alerts when a monitor flaps).
+                <strong className="text-[var(--fg)]">All modes</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">min_diff_chars</code> (minimum changed characters; for <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">visual</code> mode this sets the perceptual-hash distance threshold, where larger means fewer alerts), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">regex_must_match</code> / <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">regex_must_not_match</code> (new content must / must not match; not used for <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">visual</code>), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">cooldown_minutes</code> (quiet period after an alert), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">flap_window_minutes</code> + <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">flap_max_alerts</code> (bundle alerts when a monitor flaps).
               </li>
             </ul>
           </DocSection>
@@ -332,8 +332,8 @@ export default function DocsPage() {
               </li>
               <li>
                 <strong className="text-[var(--fg)]">Interval</strong> — minutes
-                between scheduled checks (minimum 15, or 5 on business and
-                enterprise plans).
+                between scheduled checks (minimum 15 by default; business and
+                enterprise plan tiers define a 5-minute floor when server config permits).
               </li>
               <li>
                 <strong className="text-[var(--fg)]">Alert email</strong> — optional
@@ -379,7 +379,7 @@ export default function DocsPage() {
                 <strong className="text-[var(--fg)]">Visual diffs</strong> — GitHub-style added/removed line views (split + unified) for every content change via <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">GithubDiff</code> + <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">unified_diff</code>.
               </li>
               <li>
-                <strong className="text-[var(--fg)]">Opt-in screenshots</strong> — when <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">screenshots_enabled</code> is on, every check captures a fresh Playwright screenshot (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">screenshots/{"{monitor_id}/{change.run_id}.png"}</code>) compared with a perceptual hash (pHash) — off by default to avoid forcing Playwright on text monitors.
+                <strong className="text-[var(--fg)]">Opt-in screenshots</strong> — when <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">screenshots_enabled</code> is on for non-visual monitors, browser runs and signal changes capture an advisory Playwright screenshot (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">screenshots/{"{monitor_id}/{change.run_id}.png"}</code>) asynchronously off the critical path — off by default to avoid forcing Playwright on text monitors. By contrast, <strong>Visual diff</strong> mode captures and hashes (pHash) the screenshot synchronously during the check before the run can complete.
               </li>
               <li>
                 <strong className="text-[var(--fg)]">AI change summaries & impact</strong> — plain-language titles, summaries, impact rating (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">critical</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">high</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">medium</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">low</code>), and model confidence scores stored per change.
@@ -477,7 +477,7 @@ export default function DocsPage() {
               <Link href="/import" className="text-[var(--primary)] hover:opacity-80">
                 Import
               </Link>{" "}
-              to create many monitors from CSV. Expected columns:
+              to create many monitors from CSV or JSON. Expected CSV columns:
             </p>
             <pre className="overflow-x-auto rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] p-3 font-mono text-xs text-[var(--ink-muted)]">
               {`name,url,mode,schedule_interval_minutes
@@ -507,8 +507,10 @@ Links,https://example.com/blog,list_items,60`}
               (a GitHub repository, e.g.{" "}
               <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">owner/repo</code>
               ),{" "}
-              <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">visual</code>, and{" "}
-              <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">security_scan</code>.
+              <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">visual</code>
+              ,{" "}
+              <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">security_scan</code>, and{" "}
+              <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">html_meta</code>.
             </p>
           </DocSection>
 

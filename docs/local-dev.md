@@ -298,7 +298,7 @@ Staging/production are not configured (hosting config removed).
 ## 9. Release basics
 
 - Migrations via Alembic (`alembic upgrade head`), the schema's only source of truth
-  (head revision: `021_snapshot_parsed_mode`)
+  (head revision: `023_reconcile_model_drift`)
 - Health/readiness probes (`/health`, `/ready`)
 - Prometheus metrics (`/metrics`, rate limited to 30/minute, cached for 30s):
   monitors total, runs and changes in the last 24h, outbox and webhook backlog
@@ -400,7 +400,7 @@ User delete monitor → delete associated history + enqueue object deletes.
 > `CHANGE_EVENT_RETENTION_DAYS=0` removes the ceiling entirely.
 > See `backend/app/services/retention.py`,
 > `backend/tests/test_retention_events.py` and
-> `backend/tests/test_issue_fixes_88_93.py`.
+> `backend/tests/test_queue_routing_retention_and_rule_windows.py`.
 
 ## 14. Observability correlation IDs
 
@@ -451,7 +451,7 @@ cd backend
 .\.venv\Scripts\python -m pytest tests -q -m "not integration"
 .\.venv\Scripts\alembic upgrade head
 .\.venv\Scripts\python -m pytest tests -q -m "integration"
-.\.venv\Scripts\python -m pytest tests/test_issue_fixes_65_69.py -q -m "integration"
+.\.venv\Scripts\python -m pytest tests/test_migrations_round_trip.py -q -m "integration"
 
 # Frontend
 cd ..\frontend
