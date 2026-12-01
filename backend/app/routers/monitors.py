@@ -808,7 +808,7 @@ def enrich_monitor_brand(
 ) -> Monitor:
     """Discover and re-host brand assets (logo/hero/title/description) for a monitor."""
     monitor = _get_monitor(db, workspace_id, monitor_id)
-    meta = fetch_brand_info(monitor.url)
+    meta = fetch_brand_info(monitor.url, backfill_homepage=True)
     brand = store_brand_assets(monitor, meta)
     # Re-read in case capture_brand_preview committed a newer preview while we were fetching.
     db.refresh(monitor)
