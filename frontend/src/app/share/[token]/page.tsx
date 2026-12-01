@@ -4,9 +4,10 @@ import { useEffect, useState } from "react";
 import { useParams } from "next/navigation";
 import Link from "next/link";
 import { BrandLogo } from "@/components/brand-logo";
+import { BrandCoverImage, ExpandableDescription } from "@/components/brand-preview";
 import { Badge, Card, ModeBadge, SectionTitle } from "@/components/ui";
 import { api } from "@/lib/api";
-import { brandHeroUrl, livePreviewUrl } from "@/lib/brand";
+import { brandHeroUrl, brandHostname, livePreviewUrl } from "@/lib/brand";
 import { parseSummaryParts } from "@/lib/summary";
 import type { PublicShare } from "@/lib/types";
 
@@ -56,11 +57,12 @@ export default function PublicSharePage() {
 
   const brand = data.monitor.brand;
   const previewCandidates = [
-    brandHeroUrl(brand),
     livePreviewUrl(brand),
+    brandHeroUrl(brand),
     brand?.hero_url || null,
   ].filter((u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx);
   const previewSrc = previewCandidates.find((u) => !failedUrls[u]) ?? null;
+  const hostname = brandHostname(data.monitor.url);
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-10">
@@ -68,45 +70,55 @@ export default function PublicSharePage() {
         Web Observer
       </Link>
 
-      <div className="mt-6 flex items-start gap-4 rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] p-5">
-        <BrandLogo
-          brand={brand}
-          name={data.monitor.name}
-          domain={data.monitor.url}
-          size={48}
-        />
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-lg font-semibold text-[var(--ink)]">
-            {data.monitor.name}
-          </h1>
-          <a
-            href={data.monitor.url}
-            target="_blank"
-            rel="noreferrer"
-            className="mt-0.5 block truncate text-sm text-[var(--primary)] hover:opacity-80"
-          >
-            {data.monitor.url}
-          </a>
-          {data.monitor.watch_note ? (
-            <p className="mt-1 text-xs text-[var(--ink-subtle)]">
-              Watching: {data.monitor.watch_note}
-            </p>
-          ) : null}
+      <div className="mt-6 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)]">
+        <div className="relative h-36 overflow-hidden bg-[var(--surface-2)] sm:h-44">
+          <BrandCoverImage
+            src={previewSrc}
+            alt={`${data.monitor.name} preview`}
+            title={brand?.title || data.monitor.name}
+            hostname={hostname}
+            onError={
+              previewSrc
+                ? () => setFailedUrls((prev) => ({ ...prev, [previewSrc]: true }))
+                : undefined
+            }
+          />
         </div>
-        <ModeBadge mode={data.monitor.mode} />
+        <div className="relative z-10 px-5 pb-5 sm:px-6 sm:pb-6">
+          <div className="-mt-10 flex items-end justify-between gap-4">
+            <div className="flex size-20 items-center justify-center overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] p-1.5 shadow-sm">
+              <BrandLogo
+                brand={brand}
+                name={data.monitor.name}
+                domain={data.monitor.url}
+                size={64}
+              />
+            </div>
+            <ModeBadge mode={data.monitor.mode} />
+          </div>
+          <div className="mt-3.5 min-w-0">
+            <h1 className="truncate text-xl font-semibold tracking-tight text-[var(--fg)]">
+              {brand?.title || data.monitor.name}
+            </h1>
+            <a
+              href={data.monitor.url}
+              target="_blank"
+              rel="noreferrer"
+              className="mt-1 inline-block truncate font-mono text-xs text-[var(--ink-subtle)] hover:text-[var(--primary)]"
+            >
+              {data.monitor.url}
+            </a>
+            {brand?.description ? (
+              <ExpandableDescription text={brand.description} className="mt-2.5 max-w-2xl" />
+            ) : null}
+            {data.monitor.watch_note ? (
+              <p className="mt-2 text-xs text-[var(--ink-subtle)]">
+                Watching: {data.monitor.watch_note}
+              </p>
+            ) : null}
+          </div>
+        </div>
       </div>
-
-      {previewSrc ? (
-        <img
-          src={previewSrc}
-          alt={`${data.monitor.name} preview`}
-          referrerPolicy="no-referrer"
-          onError={() =>
-            setFailedUrls((prev) => ({ ...prev, [previewSrc]: true }))
-          }
-          className="mt-5 max-h-64 w-full rounded-xl border border-[var(--hairline)] object-cover object-top"
-        />
-      ) : null}
       {/* Gap: PublicShare exposes no screenshot URLs or run ids, so the
           VisualDiff slider cannot mount here. Screenshot blobs are reachable
           via the public asset endpoint only with a known object key

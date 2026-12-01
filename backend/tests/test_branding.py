@@ -617,3 +617,43 @@ def test_store_brand_assets_does_not_reuse_unvalidated_preserved_logo_as_hero(mo
     assert brand["logo_path"] == "brand-assets/x/logo.png"
     assert brand["hero_path"] is None
     assert brand["hero_url"] is None
+
+
+def test_fetch_brand_info_subpage_backfills_missing_fields_from_homepage(monkeypatch):
+    from app.services.fetcher import FetchResult
+
+    subpage_html = "<html><head><title>Changelog</title></head><body>Updates</body></html>"
+    home_html = (
+        "<html><head>"
+        '<meta property="og:title" content="Acme">'
+        '<meta name="description" content="Acme cloud platform.">'
+        '<meta property="og:image" content="https://acme.test/og.png">'
+        '<link rel="icon" href="/logo.svg">'
+        "</head></html>"
+    )
+
+    def fake_fetch(url, **_kwargs):
+        if url == "https://acme.test/changelog":
+            return FetchResult(
+                final_url=url,
+                status_code=200,
+                content=subpage_html.encode(),
+                text=subpage_html,
+                content_type="text/html; charset=utf-8",
+                latency_ms=5,
+            )
+        return FetchResult(
+            final_url="https://acme.test/",
+            status_code=200,
+            content=home_html.encode(),
+            text=home_html,
+            content_type="text/html; charset=utf-8",
+            latency_ms=5,
+        )
+
+    monkeypatch.setattr(branding, "fetch_url", fake_fetch)
+    meta = branding.fetch_brand_info("https://acme.test/changelog")
+    assert meta.title == "Changelog"
+    assert meta.description == "Acme cloud platform."
+    assert "https://acme.test/og.png" in meta.hero_candidates
+    assert "https://acme.test/logo.svg" in meta.logo_candidates

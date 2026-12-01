@@ -447,6 +447,15 @@ def fetch_brand_info(url: str, *, timeout_seconds: int = 5) -> BrandMeta:
         except Exception as exc:  # noqa: BLE001 - malformed HTML must not break the brand
             logger.warning("brand_parse_failed url=%s error=%s", url, exc)
             meta = BrandMeta(from_fallback=True)
+        # Sub-pages (e.g. /changelog, /tos) often omit brand description or og:image;
+        # backfill missing brand fields from the origin homepage when available.
+        homepage = _origin_homepage_url(final_url)
+        if homepage and not (meta.title and meta.description and meta.hero_candidates):
+            site_meta, _site_final_url = _fetch_html_homepage_meta(
+                homepage, timeout_seconds=min(timeout_seconds, 3)
+            )
+            if not site_meta.from_fallback:
+                meta = _merge_brand_meta(meta, site_meta)
         meta.logo_candidates = _merge_logo_fallbacks(meta.logo_candidates, final_url)
         return meta
 

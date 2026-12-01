@@ -101,12 +101,22 @@ export function needsBrandRefresh(
   return false;
 }
 
-/** Which kind of image `brandPreviewUrl` resolves to (hero > live). */
+/** Return a clean hostname (without `www.`) for display in brand cards. */
+export function brandHostname(url: string | null | undefined): string {
+  if (!url) return "";
+  try {
+    return new URL(url.includes("://") ? url : `https://${url}`).hostname.replace(/^www\./, "");
+  } catch {
+    return "";
+  }
+}
+
+/** Which kind of image `brandPreviewUrl` resolves to (live > hero). */
 export function brandPreviewKind(
   brand: MonitorBrand | null | undefined,
 ): BrandPreviewKind | null {
-  if (brandHeroUrl(brand)) return "hero";
   if (livePreviewUrl(brand)) return "live";
+  if (brandHeroUrl(brand)) return "hero";
   return null;
 }
 
@@ -122,16 +132,16 @@ export function isLivePreviewStale(
 }
 
 /**
- * Best available image for a monitor's hero banner.
+ * Best available image for a monitor's hero banner (WebDog-style precedence).
  *
- * Prefers the page's own og:image (a real brand/social image), then a live
- * screenshot of the page. A logo is never used as the banner; sites with no
- * hero or screenshot get a brand card (title + hostname) instead.
+ * Prefers a live web screenshot of the page (`preview_path`), then falls back
+ * to the site's own og:image (`hero_path` / `hero_url`). A logo is never used
+ * as the banner; sites with neither get a gradient brand card instead.
  */
 export function brandPreviewUrl(brand: MonitorBrand | null | undefined): string | null {
-  const hero = brandHeroUrl(brand);
-  if (hero) return hero;
   const live = livePreviewUrl(brand);
   if (live) return live;
+  const hero = brandHeroUrl(brand);
+  if (hero) return hero;
   return null;
 }

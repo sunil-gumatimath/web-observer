@@ -351,7 +351,7 @@ export default function NewMonitorPage() {
 											</div>
 											{mode !== "json_field" ? (
 												<span className="shrink-0 rounded-full border border-white/20 bg-black/30 px-2 py-0.5 text-[10px] text-white/85">
-													Screenshot on create
+													Web preview on create
 												</span>
 											) : null}
 										</div>

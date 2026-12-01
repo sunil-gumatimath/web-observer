@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   brandHeroUrl,
+  brandHostname,
   brandPreviewKind,
   brandPreviewUrl,
   hasBrandData,
@@ -40,7 +41,7 @@ describe("brandPreviewUrl", () => {
     expect(brandPreviewUrl(brand)).toBeNull();
   });
 
-  it("prefers the site's og:image hero over a live screenshot, and versions the screenshot URL by capture time", () => {
+  it("prefers a live web screenshot over og:image hero, versions it by capture time, and falls back to hero", () => {
     const brand: MonitorBrand = {
       preview_path: "brand-assets/a/preview.png",
       preview_at: "2026-01-01T00:00:00+00:00",
@@ -48,13 +49,21 @@ describe("brandPreviewUrl", () => {
       logo_path: "brand-assets/a/logo.svg",
     };
     const url = brandPreviewUrl(brand);
-    expect(url).toContain("brand-assets/a/hero.png");
-    expect(brandPreviewKind(brand)).toBe("hero");
-    // Without a hero, the live screenshot wins and is cache-busted by capture time.
-    const noHero = { ...brand, hero_path: null };
-    expect(brandPreviewUrl(noHero)).toContain("brand-assets/a/preview.png?v=");
-    expect(brandPreviewUrl(noHero)).toContain(encodeURIComponent("2026-01-01T00:00:00+00:00"));
-    expect(brandPreviewKind(noHero)).toBe("live");
+    expect(url).toContain("brand-assets/a/preview.png?v=");
+    expect(url).toContain(encodeURIComponent("2026-01-01T00:00:00+00:00"));
+    expect(brandPreviewKind(brand)).toBe("live");
+    expect(brandHeroUrl(brand)).toContain("brand-assets/a/hero.png");
+
+    // Without a live screenshot, the og:image hero wins.
+    const noLive = { ...brand, preview_path: null, preview_at: null };
+    expect(brandPreviewUrl(noLive)).toContain("brand-assets/a/hero.png");
+    expect(brandPreviewKind(noLive)).toBe("hero");
+  });
+
+  it("extracts a clean hostname for brand display", () => {
+    expect(brandHostname("https://www.vercel.com/changelog")).toBe("vercel.com");
+    expect(brandHostname("stripe.com/pricing")).toBe("stripe.com");
+    expect(brandHostname("")).toBe("");
   });
 
   it("classifies hero and non-preview brands", () => {

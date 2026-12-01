@@ -18,9 +18,18 @@ import {
 } from "@/components/ui";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { BrandLogo } from "@/components/brand-logo";
+import { BrandCoverImage, ExpandableDescription } from "@/components/brand-preview";
 import { SkeletonHero } from "@/components/skeleton";
 import { VisualDiff } from "@/components/visual-diff";
-import { brandHeroUrl, hasBrandData, isLivePreviewStale, livePreviewUrl, needsBrandRefresh } from "@/lib/brand";
+import {
+	brandHeroUrl,
+	brandHostname,
+	hasBrandData,
+	isLivePreviewStale,
+	livePreviewUrl,
+	needsBrandRefresh,
+} from "@/lib/brand";
+import { relativeTime } from "@/lib/format";
 import { api, ApiError, screenshotUrl } from "@/lib/api";
 import { VALUE_HISTORY_MODES } from "@/lib/modes";
 import {
@@ -106,8 +115,8 @@ function MonitorDetailInner() {
 	const [heroFailed, setHeroFailed] = useState(false);
 	const [heroErrorUrl, setHeroErrorUrl] = useState<string | null>(null);
 	const [screenshotFailed, setScreenshotFailed] = useState(false);
-	// Brand image is the default; a page screenshot is opt-in per page view.
-	const [showPagePreview, setShowPagePreview] = useState(false);
+	// Live web preview is the default (WebDog-style); og:image brand art is a toggle.
+	const [showBrandImage, setShowBrandImage] = useState(false);
 
 	const pollStartedAt = useRef<number | null>(null);
 	// Fingerprint of the last observed run list: any new run or status change
@@ -262,15 +271,12 @@ function MonitorDetailInner() {
 				}
 				if (latest && !needsBrandRefresh(latest.brand, latest.mode)) {
 					setMonitor(latest);
-					// Only show spinner if there is no hero image yet.
 					if (latest.mode !== "json_field" && isLivePreviewStale(latest.brand)) {
-						const missingHero = !brandHeroUrl(latest.brand);
-						if (missingHero || !latest.brand?.preview_path) {
-							autoPreviewFor.current = id;
-							await waitForLivePreview(ws, latest.brand?.preview_at ?? null, {
-								silent: !missingHero,
-							});
-						}
+						const hasVisual = Boolean(brandHeroUrl(latest.brand) || livePreviewUrl(latest.brand));
+						autoPreviewFor.current = id;
+						await waitForLivePreview(ws, latest.brand?.preview_at ?? null, {
+							silent: hasVisual,
+						});
 					}
 					return;
 				}
@@ -279,13 +285,11 @@ function MonitorDetailInner() {
 				if (!mountedRef.current || monitorIdRef.current !== id) return;
 				setMonitor(updated);
 				if (updated.mode !== "json_field" && isLivePreviewStale(updated.brand)) {
-					const missingHero = !brandHeroUrl(updated.brand);
-					if (missingHero || !updated.brand?.preview_path) {
-						autoPreviewFor.current = id;
-						await waitForLivePreview(ws, updated.brand?.preview_at ?? null, {
-							silent: !missingHero,
-						});
-					}
+					const hasVisual = Boolean(brandHeroUrl(updated.brand) || livePreviewUrl(updated.brand));
+					autoPreviewFor.current = id;
+					await waitForLivePreview(ws, updated.brand?.preview_at ?? null, {
+						silent: hasVisual,
+					});
 				}
 			} catch {
 				// Brand is cosmetic; the brand card / favicon fallback stays.
@@ -293,19 +297,19 @@ function MonitorDetailInner() {
 		})();
 	}, [loading, workspaceId, monitor, waitForLivePreview]);
 
-	// 2) Ensure every non-API monitor has a live page screenshot (either as the
-	// fallback banner when there is no usable og:image, or for the Page toggle).
+	// 2) Ensure every non-API monitor has a fresh live web preview screenshot
+	// (primary WebDog-style cover banner, with og:image as fallback/toggle).
 	useEffect(() => {
 		if (loading || !workspaceId || !monitor) return;
 		if (monitor.mode === "json_field") return;
 		if (autoPreviewFor.current === monitor.id) return;
 		if (!hasBrandData(monitor.brand)) return;
+		if (!isLivePreviewStale(monitor.brand)) return;
 		const upstream = monitor.brand?.hero_url || null;
-		const noHero =
-			!brandHeroUrl(monitor.brand) ||
-			(heroFailed && (!upstream || upstream === heroErrorUrl));
-		const needsCapture = noHero ? isLivePreviewStale(monitor.brand) : !monitor.brand?.preview_path;
-		if (!needsCapture) return;
+		const hasHero =
+			Boolean(brandHeroUrl(monitor.brand)) &&
+			!(heroFailed && (!upstream || upstream === heroErrorUrl));
+		const hasShot = Boolean(livePreviewUrl(monitor.brand)) && !screenshotFailed;
 		autoPreviewFor.current = monitor.id;
 		const ws = workspaceId;
 		const id = monitor.id;
@@ -314,13 +318,13 @@ function MonitorDetailInner() {
 			try {
 				const res = await api.refreshLivePreview(ws, id);
 				if (res.queued && mountedRef.current && monitorIdRef.current === id) {
-					await waitForLivePreview(ws, baseline, { silent: !noHero });
+					await waitForLivePreview(ws, baseline, { silent: hasHero || hasShot });
 				}
 			} catch {
 				// Optional enrichment; the brand card stays.
 			}
 		})();
-	}, [loading, workspaceId, monitor, heroFailed, heroErrorUrl, waitForLivePreview]);
+	}, [loading, workspaceId, monitor, heroFailed, heroErrorUrl, screenshotFailed, waitForLivePreview]);
 
 	// Live updates: SSE primary with polling fallback.
 	// `polling` stays true while waiting (even past the stall budget) so the
@@ -644,12 +648,9 @@ function MonitorDetailInner() {
 	// Full result panel: after create (?fresh=1), or while any check is in flight.
 	const showResultCard =
 		showFreshBanner || polling || Boolean(latestRun && isActiveRun(latestRun));
-	// Brand image is the default hero. A screenshot of the monitored page is
-	// available as an explicit opt-in via the Brand / Page toggle.
+	// Live web preview is the default (WebDog-style). The site's og:image is
+	// used as immediate fallback while the screenshot captures, or via Brand toggle.
 	const brandHero = brandHeroUrl(monitor.brand);
-	// Upstream og:image (first hero candidate). When the re-hosted hero fails
-	// to render, this still usually works in the browser, so try it before the
-	// card branch renders.
 	const upstreamHero = monitor.brand?.hero_url || null;
 	const heroSrc = !heroFailed
 		? brandHero
@@ -657,129 +658,99 @@ function MonitorDetailInner() {
 			? upstreamHero
 			: null;
 	const pageShot = livePreviewUrl(monitor.brand);
-	// Screenshot shows in Page mode, or automatically when the site has no
-	// usable hero image (HN has no og:image, so its screenshot is the best
-	// brand preview available).
 	const showScreenshot =
-		!!pageShot && !screenshotFailed && (showPagePreview || !heroSrc);
-	const hostname = (() => {
-		try {
-			return new URL(monitor.url).hostname.replace(/^www\./, "");
-		} catch {
-			return "";
-		}
-	})();
+		!!pageShot && !screenshotFailed && (!showBrandImage || !heroSrc);
+	const activeCoverSrc = showScreenshot ? pageShot : heroSrc;
+	const hostname = brandHostname(monitor.url);
+	const unreadCount = changes.filter((c) => !c.is_read && !c.is_noise).length;
+	const lastCheckedIso = latestTerminal?.finished_at ?? latestTerminal?.started_at ?? null;
 
 	return (
 		<div>
-			{/* Hero Header Banner */}
-			<div className="mb-8 overflow-hidden rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)]">
-				{/* Top Cover Hero Banner */}
-				<div className="group relative h-36 bg-[var(--surface-2)] sm:h-44 border-b border-[var(--hairline)] overflow-hidden">
-					{/* Brand image is the default; a page screenshot shows
-						when the user toggled to Page mode or when the site has no
-						usable hero image (there is no brand image to show). */}
-					{showScreenshot && pageShot ? (
-							<img
-								src={pageShot}
-								alt={`${monitor.name} page screenshot`}
-								className="absolute inset-0 size-full object-cover object-top"
-								onError={() => setScreenshotFailed(true)}
-							/>
-						) : heroSrc ? (
-							<img
-								src={heroSrc}
-								alt={`${monitor.name} brand preview`}
-								className="absolute inset-0 size-full object-cover object-top"
-								onError={() => {
-									setHeroFailed(true);
-									setHeroErrorUrl(heroSrc);
-								}}
-								referrerPolicy="no-referrer"
-							/>
-						) : (
-							<div className="absolute inset-0 flex items-center bg-[linear-gradient(135deg,#0f172a,#1d4ed8)] px-6 text-white">
-								<div
-									className="pointer-events-none absolute inset-0 opacity-20"
-									style={{
-										backgroundImage: "radial-gradient(circle at 1px 1px, white 1px, transparent 0)",
-										backgroundSize: "22px 22px",
-									}}
-								/>
-								<div className="pointer-events-none absolute inset-y-0 right-0 w-1/3 bg-gradient-to-l from-white/10 to-transparent" />
-								<div className="relative z-10 min-w-0">
-									<p className="truncate text-xl font-semibold tracking-tight drop-shadow sm:text-3xl">
-										{monitor.brand?.title || monitor.name}
-									</p>
-									<p className="mt-1 truncate font-mono text-xs text-white/70 sm:text-sm">
-										{hostname}
-									</p>
-								</div>
+			{/* Hero Header Banner (WebDog-style web + brand preview) */}
+			<div className="mb-8 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)]">
+				{/* Top Cover Preview Banner */}
+				<div className="group relative h-40 overflow-hidden bg-[var(--surface-2)] sm:h-48">
+					<BrandCoverImage
+						src={activeCoverSrc}
+						alt={
+							showScreenshot
+								? `${monitor.name} web preview`
+								: `${monitor.name} brand preview`
+						}
+						title={monitor.brand?.title || monitor.name}
+						hostname={hostname}
+						onError={() => {
+							if (showScreenshot) {
+								setScreenshotFailed(true);
+							} else if (heroSrc) {
+								setHeroFailed(true);
+								setHeroErrorUrl(heroSrc);
+							}
+						}}
+					/>
+					{/* Source label + controls */}
+					<div className="absolute top-3 left-3 z-10 rounded-full border border-white/15 bg-black/55 px-2.5 py-1 text-[10px] font-medium text-white/90 backdrop-blur-md">
+						{showScreenshot
+							? "web preview"
+							: heroSrc
+							? "og:image"
+							: "brand card"}
+					</div>
+					<div className="absolute top-3 right-3 z-10 flex items-center gap-2">
+						{pageShot && heroSrc && (
+							<div className="inline-flex items-center gap-0.5 rounded-full border border-white/20 bg-black/60 p-1 text-[11px] font-medium text-white backdrop-blur-md">
+								<button
+									type="button"
+									onClick={() => setShowBrandImage(false)}
+									className={`rounded-full px-2 py-0.5 transition ${!showBrandImage ? "bg-white/20 text-white" : "text-white/60 hover:text-white"}`}
+									title="Show the live web screenshot"
+								>
+									Web
+								</button>
+								<button
+									type="button"
+									onClick={() => setShowBrandImage(true)}
+									className={`rounded-full px-2 py-0.5 transition ${showBrandImage ? "bg-white/20 text-white" : "text-white/60 hover:text-white"}`}
+									title="Show the site's og:image brand preview"
+								>
+									Brand
+								</button>
 							</div>
 						)}
-						<div className="pointer-events-none absolute inset-0 bg-gradient-to-t from-black/40 via-transparent to-transparent" />
-						{/* Source label + controls */}
-						<div className="absolute bottom-3 left-3 rounded-full border border-white/20 bg-black/60 px-2.5 py-1 text-[10px] font-medium text-white/90 backdrop-blur-md">
-							{showScreenshot
-								? "page screenshot"
-								: heroSrc
-								? "og:image"
-								: "brand card"}
-						</div>
-						<div className="absolute top-3 right-3 flex items-center gap-2">
-							{pageShot && (
-								<div className="inline-flex items-center gap-0.5 rounded-full border border-white/20 bg-black/60 p-1 text-[11px] font-medium text-white backdrop-blur-md">
-									<button
-										type="button"
-										onClick={() => setShowPagePreview(false)}
-										className={`rounded-full px-2 py-0.5 transition ${showPagePreview ? "text-white/60 hover:text-white" : "bg-white/20 text-white"}`}
-										title="Show the brand image"
-									>
-										Brand
-									</button>
-									<button
-										type="button"
-										onClick={() => setShowPagePreview(true)}
-										className={`rounded-full px-2 py-0.5 transition ${showPagePreview ? "bg-white/20 text-white" : "text-white/60 hover:text-white"}`}
-										title="Show a screenshot of the monitored page"
-									>
-										Page
-									</button>
-								</div>
-							)}
-							<button
-								type="button"
-								onClick={handleRefreshBrand}
-								disabled={brandRefreshing || previewCapturing}
-								className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/60 backdrop-blur-md px-2.5 py-1 text-[11px] font-medium text-white hover:bg-black/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white transition shadow-sm"
-								title="Re-scrape brand metadata and capture a new preview"
+						<button
+							type="button"
+							onClick={handleRefreshBrand}
+							disabled={brandRefreshing || previewCapturing}
+							className="inline-flex items-center gap-1.5 rounded-full border border-white/20 bg-black/60 backdrop-blur-md px-2.5 py-1 text-[11px] font-medium text-white hover:bg-black/80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-white transition shadow-sm"
+							title="Re-scrape brand metadata and capture a new web preview"
+						>
+							<svg
+								className={`size-3 ${brandRefreshing || previewCapturing ? "animate-spin" : ""}`}
+								fill="none"
+								viewBox="0 0 24 24"
+								stroke="currentColor"
 							>
-								<svg
-									className={`size-3 ${brandRefreshing || previewCapturing ? "animate-spin" : ""}`}
-									fill="none"
-									viewBox="0 0 24 24"
-									stroke="currentColor"
-								>
-									<path
-										strokeLinecap="round"
-										strokeLinejoin="round"
-										strokeWidth={2}
-										d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
-									/>
-								</svg>
-								{brandRefreshing
-									? "Refreshing…"
-									: previewCapturing
-									? "Capturing live preview…"
-									: "Update preview"}
-							</button>
-							</div>
-							</div>
+								<path
+									strokeLinecap="round"
+									strokeLinejoin="round"
+									strokeWidth={2}
+									d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+								/>
+							</svg>
+							{brandRefreshing
+								? "Refreshing…"
+								: previewCapturing
+								? "Capturing web preview…"
+								: "Update preview"}
+						</button>
+					</div>
+				</div>
 
-							{/* Floating Header Content */}
-							<div className="relative px-5 pb-5 sm:px-6 sm:pb-6">
+				{/* Floating Header Content */}
+				<div className="relative z-10 px-5 pb-5 sm:px-6 sm:pb-6">
 					<div className="-mt-10 flex flex-wrap items-end justify-between gap-4">
-						<div className="flex size-[78px] sm:size-20 items-center justify-center overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] p-1.5">
+						<div className="flex size-20 items-center justify-center overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] p-1.5 shadow-sm">
 							<BrandLogo brand={monitor.brand} name={monitor.name} domain={monitor.url} size={64} />
 						</div>
 						<div className="flex flex-wrap items-center gap-2">
@@ -895,13 +866,23 @@ function MonitorDetailInner() {
 							{monitor.url}
 						</a>
 						{monitor.brand?.description ? (
-							<p className="mt-2 max-w-3xl text-xs sm:text-sm text-[var(--ink-muted)] leading-relaxed">
-								{monitor.brand.description}
-							</p>
+							<ExpandableDescription
+								text={monitor.brand.description}
+								className="mt-2.5 max-w-2xl"
+							/>
 						) : null}
+						<div className="mt-3.5 flex flex-wrap items-center gap-2.5 text-xs">
+							<Badge tone={unreadCount > 0 ? "info" : "success"}>
+								{unreadCount > 0 ? `${unreadCount} unread` : "All clear"}
+								{lastCheckedIso ? ` · checked ${relativeTime(lastCheckedIso)}` : ""}
+							</Badge>
+							<span className="text-[var(--ink-subtle)]">
+								every {monitor.schedule_interval_minutes}m
+							</span>
+						</div>
 					</div>
-					</div>
-					</div>
+				</div>
+			</div>
 
 					{error ? <ErrorBox message={error} /> : null}
 

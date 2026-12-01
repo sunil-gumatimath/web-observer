@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useState, useSyncExternalStore } from "react";
 import {
   Badge,
   Button,
@@ -17,9 +17,11 @@ import {
 import { SkeletonStats, SkeletonCard } from "@/components/skeleton";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { BrandLogo } from "@/components/brand-logo";
+import { BrandCoverImage } from "@/components/brand-preview";
 import { ActivityCard } from "@/components/activity-card";
 import { OnboardingChecklist } from "@/components/onboarding-checklist";
 import { api } from "@/lib/api";
+import { brandHostname, brandPreviewUrl } from "@/lib/brand";
 import { relativeTime } from "@/lib/format";
 import type {
   AlertsSummary,
@@ -53,6 +55,31 @@ function changeDotClass(cat: string | null): string {
   return CHANGE_COLORS[cat] ?? "bg-neutral-500";
 }
 
+const DASHBOARD_VIEW_KEY = "web-observer:dashboard-view";
+const DASHBOARD_VIEW_EVENT = "web-observer:dashboard-view";
+type ViewMode = "grid" | "list";
+
+function subscribeDashboardView(onStoreChange: () => void) {
+  window.addEventListener("storage", onStoreChange);
+  window.addEventListener(DASHBOARD_VIEW_EVENT, onStoreChange);
+  return () => {
+    window.removeEventListener("storage", onStoreChange);
+    window.removeEventListener(DASHBOARD_VIEW_EVENT, onStoreChange);
+  };
+}
+
+function getDashboardViewSnapshot(): ViewMode {
+  try {
+    return window.localStorage.getItem(DASHBOARD_VIEW_KEY) === "list" ? "list" : "grid";
+  } catch {
+    return "grid";
+  }
+}
+
+function getDashboardViewServerSnapshot(): ViewMode {
+  return "grid";
+}
+
 export default function DashboardPage() {
   usePageTitle("Overview");
   const initialWs = readCache<string>("activeWorkspaceId")?.data ?? "";
@@ -83,6 +110,20 @@ export default function DashboardPage() {
     initialMonitors ? new Date(initialMonitors.updatedAt) : null,
   );
   const [baselineCaptured, setBaselineCaptured] = useState(false);
+  const viewMode = useSyncExternalStore(
+    subscribeDashboardView,
+    getDashboardViewSnapshot,
+    getDashboardViewServerSnapshot,
+  );
+
+  function switchViewMode(next: ViewMode) {
+    try {
+      window.localStorage.setItem(DASHBOARD_VIEW_KEY, next);
+      window.dispatchEvent(new Event(DASHBOARD_VIEW_EVENT));
+    } catch {
+      /* storage unavailable */
+    }
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -315,9 +356,43 @@ export default function DashboardPage() {
       <SectionTitle
         action={
           monitors.length > 0 ? (
-            <Link href="/monitors" className="text-xs font-medium text-[var(--primary)] hover:opacity-80">
-              View all →
-            </Link>
+            <div className="flex items-center gap-3">
+              <div
+                role="group"
+                aria-label="View mode"
+                className="inline-flex rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] p-0.5"
+              >
+                <button
+                  type="button"
+                  onClick={() => switchViewMode("grid")}
+                  aria-pressed={viewMode === "grid"}
+                  aria-label="Grid view"
+                  className={`flex h-6 items-center justify-center rounded-full px-2.5 text-[11px] font-medium transition ${
+                    viewMode === "grid"
+                      ? "bg-[var(--primary)] text-[var(--on-primary)]"
+                      : "text-[var(--ink-subtle)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  Grid
+                </button>
+                <button
+                  type="button"
+                  onClick={() => switchViewMode("list")}
+                  aria-pressed={viewMode === "list"}
+                  aria-label="List view"
+                  className={`flex h-6 items-center justify-center rounded-full px-2.5 text-[11px] font-medium transition ${
+                    viewMode === "list"
+                      ? "bg-[var(--primary)] text-[var(--on-primary)]"
+                      : "text-[var(--ink-subtle)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  List
+                </button>
+              </div>
+              <Link href="/monitors" className="text-xs font-medium text-[var(--primary)] hover:opacity-80">
+                View all →
+              </Link>
+            </div>
           ) : null
         }
       >
@@ -337,6 +412,79 @@ export default function DashboardPage() {
             </Link>
           }
         />
+      ) : viewMode === "grid" ? (
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          {recentMonitors.map((m) => {
+            const coverSrc = brandPreviewUrl(m.brand);
+            const host = brandHostname(m.url);
+            const summaryText = m.latest_change
+              ? composeHeadline(
+                  parseSummaryParts(m.latest_change.ai_summary),
+                  m.latest_change.title,
+                ) ||
+                m.latest_change.diff_summary ||
+                "Content changed"
+              : m.brand?.description || "Watching — no changes yet";
+            return (
+              <Link
+                key={m.id}
+                href={`/monitors/${m.id}`}
+                className="group flex h-full flex-col overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)] transition hover:-translate-y-0.5 hover:border-[var(--hairline-strong)]"
+              >
+                <div className="relative h-28 overflow-hidden bg-[var(--surface-2)]">
+                  <BrandCoverImage
+                    src={coverSrc}
+                    alt={`${m.name} web preview`}
+                    title={m.brand?.title || m.name}
+                    hostname={host}
+                    compact
+                    imageClassName="transition duration-500 group-hover:scale-[1.02]"
+                  />
+                  {m.latest_change && !m.latest_change.is_read ? (
+                    <span className="absolute right-2.5 top-2.5 z-10 inline-flex items-center rounded-full bg-[var(--primary)] px-2 py-0.5 text-[10px] font-semibold text-[var(--on-primary)] shadow-sm">
+                      new
+                    </span>
+                  ) : null}
+                </div>
+                <div className="relative z-10 flex flex-1 flex-col px-4 pb-4">
+                  <div className="-mt-7 flex size-12 items-center justify-center overflow-hidden rounded-xl border border-[var(--hairline)] bg-[var(--surface-1)] p-1 shadow-sm">
+                    <BrandLogo brand={m.brand} name={m.name} domain={m.url} size={36} />
+                  </div>
+                  <div className="mt-2.5 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <p className="truncate text-sm font-semibold text-[var(--fg)]">
+                        {m.brand?.title || m.name}
+                      </p>
+                      {m.latest_change?.change_category ? (
+                        <span
+                          className={`h-2 w-2 shrink-0 rounded-full ${changeDotClass(m.latest_change.change_category)}`}
+                          aria-hidden
+                        />
+                      ) : null}
+                    </div>
+                    <p className="mt-0.5 truncate font-mono text-[11px] text-[var(--ink-subtle)]">
+                      {host || m.url}
+                    </p>
+                  </div>
+                  <p className="mt-2.5 line-clamp-2 min-h-[2.25rem] text-xs leading-relaxed text-[var(--ink-muted)]">
+                    {summaryText}
+                  </p>
+                  <div className="mt-3 flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2.5">
+                    <div className="flex items-center gap-1.5">
+                      <ModeBadge mode={m.mode} />
+                      <Badge tone={m.enabled ? "success" : "warn"}>
+                        {m.enabled ? "active" : "paused"}
+                      </Badge>
+                    </div>
+                    <span className="text-[11px] text-[var(--ink-tertiary)]">
+                      {m.latest_change ? relativeTime(m.latest_change.created_at) : "watching"}
+                    </span>
+                  </div>
+                </div>
+              </Link>
+            );
+          })}
+        </div>
       ) : (
         <div className="space-y-2">
           {recentMonitors.map((m) => (
