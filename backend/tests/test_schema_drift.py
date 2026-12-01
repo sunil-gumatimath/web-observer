@@ -105,32 +105,34 @@ def test_notification_channel_address_matches_migration_type() -> None:
 
 
 def test_schema_drift_policy_blocks_non_legacy_changes() -> None:
-    # Exact legacy notification_channels.address mismatch is tolerated;
+    # Exact legacy monitors.brand mismatch is tolerated;
     # any other type pair or length on the same column must be flagged.
-    legacy_addr = (
+    legacy_brand = (
         "modify_type",
         None,
-        "notification_channels",
-        "address",
+        "monitors",
+        "brand",
         {},
-        sa.TEXT(),
-        sa.String(length=320),
+        postgresql.JSON(),
+        postgresql.JSONB(),
     )
-    wrong_len = (
+    wrong_type = (
         "modify_type",
         None,
-        "notification_channels",
-        "address",
+        "monitors",
+        "brand",
         {},
-        sa.TEXT(),
+        postgresql.JSON(),
         sa.String(length=64),
     )
     removed_idx = ("remove_index", sa.Index("ix_snapshots_monitor_id", sa.Column("monitor_id")))
     new_nullable = ("modify_nullable", None, "monitors", "name", {}, True, False)
 
-    unexpected, matched = _classify_diffs([[legacy_addr], [wrong_len], removed_idx, [new_nullable]])
-    assert matched == {("type", ("notification_channels", "address"))}
-    assert unexpected == [wrong_len, removed_idx, new_nullable]
+    unexpected, matched = _classify_diffs(
+        [[legacy_brand], [wrong_type], removed_idx, [new_nullable]]
+    )
+    assert matched == {("type", ("monitors", "brand"))}
+    assert unexpected == [wrong_type, removed_idx, new_nullable]
 
 
 @pytest.mark.integration
