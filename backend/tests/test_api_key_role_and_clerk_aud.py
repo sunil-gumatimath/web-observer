@@ -47,7 +47,8 @@ def _rsa_and_token(claims: dict, *, audience: str | None = None):
     public_key = private_key.public_key()
     issuer = "https://example.clerk.accounts.dev"
     now = int(time.time())
-    base = {"sub": "user_1", "iat": now, "exp": now + 3600, "iss": issuer}
+    base = {"sub": "user_1", "iat": now, "exp": now + 3600, "iss": issuer, "aud": claims.pop("aud", None)}
+    base = {k: v for k, v in base.items() if v is not None}
     base.update(claims)
     token = jwt.encode(base, private_key, algorithm="RS256")
     mock_client = MagicMock()
@@ -103,3 +104,24 @@ def test_configured_audience_matches(monkeypatch) -> None:
     token, client, settings = _rsa_and_token({"aud": "app-a"}, audience="app-a")
     monkeypatch.setattr("app.auth._get_jwks_client", lambda s: client)
     assert verify_clerk_token(token, settings)["aud"] == "app-a"
+
+
+def test_empty_env_audience_does_not_break_login(monkeypatch) -> None:
+    # CLERK_AUDIENCE= in a .env loads as "" (not None). It must be treated as
+    # unset so an aud-less Clerk session token still logs in. This is the
+    # regression guard for the pydantic-settings empty-string bug.
+    token, client, settings = _rsa_and_token({})
+    settings.clerk_audience = ""  # as if loaded from CLERK_AUDIENCE=
+    monkeypatch.setattr("app.auth._get_jwks_client", lambda s: client)
+    assert verify_clerk_token(token, settings)["sub"] == "user_1"
+
+
+def test_real_audience_list_rejected_when_unset(monkeypatch) -> None:
+    # aud=["", "app-a"] carries a real audience we cannot validate -> rejected.
+    # (Guards the list-form `aud` slipping past a first-element-only check.)
+    token, client, settings = _rsa_and_token({"aud": ["", "app-a"]})
+    monkeypatch.setattr("app.auth._get_jwks_client", lambda s: client)
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException):
+        verify_clerk_token(token, settings)

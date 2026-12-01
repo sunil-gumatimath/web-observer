@@ -78,18 +78,10 @@ def verify_clerk_token(token: str, settings: Settings) -> dict[str, Any]:
         # issuer. So: if CLERK_AUDIENCE is set, the token must present a
         # matching `aud`; if it is unset, a token that nonetheless carries an
         # `aud` is rejected (we cannot confirm it was minted for this app).
-        expected_audience = settings.clerk_audience
-        if expected_audience is None:
-            unverified_aud = jwt.decode(
-                token, options={"verify_signature": False}
-            ).get("aud")
-            if isinstance(unverified_aud, list):
-                unverified_aud = unverified_aud[0] if unverified_aud else None
-            if unverified_aud:
-                raise HTTPException(
-                    status_code=401,
-                    detail="Token audience not allowed; set CLERK_AUDIENCE",
-                )
+        #
+        # Normalize an empty/blank CLERK_AUDIENCE to None: ``CLERK_AUDIENCE=`` in
+        # a .env loads as "" (not None), and audience="" would reject every login.
+        expected_audience = (settings.clerk_audience or "").strip() or None
         payload = jwt.decode(
             token,
             signing_key.key,
@@ -100,6 +92,17 @@ def verify_clerk_token(token: str, settings: Settings) -> dict[str, Any]:
             # 60s leeway to tolerate local clock skew/drift against Clerk servers
             leeway=60,
         )
+        # Inspect `aud` only after the signature is verified, and treat it as
+        # present if any listed audience is non-empty (PyJWT returns a list).
+        if expected_audience is None:
+            aud = payload.get("aud")
+            if isinstance(aud, str):
+                aud = [aud]
+            if any(str(a).strip() for a in (aud or [])):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Token audience not allowed; set CLERK_AUDIENCE",
+                )
         return payload
     except jwt.PyJWTError as exc:
         logger.info("clerk_jwt_invalid error=%s", exc)
