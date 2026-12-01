@@ -127,9 +127,17 @@ def upsert_clerk_user(db: Session, *, clerk_user_id: str, email: str) -> User:
                     db.flush()
                 return by_email
             raise
-    elif user.email != email and email:
-        user.email = email
-        db.flush()
+    elif user.email != email and email and not email.endswith("@users.clerk.local"):
+        try:
+            with db.begin_nested():
+                user.email = email
+                db.flush()
+        except IntegrityError:
+            logger.warning(
+                "clerk_email_update_conflict user_id=%s clerk_user_id=%s",
+                user.id,
+                clerk_user_id,
+            )
     return user
 
 
@@ -148,7 +156,7 @@ def ensure_default_workspace(db: Session, user: User) -> Workspace:
         assert workspace is not None
         return workspace
 
-    workspace = Workspace(name=f"{user.email.split('@')[0]}'s workspace")
+    workspace = Workspace(name=f"{user.email.split('@')[0][:200]}'s workspace")
     db.add(workspace)
     db.flush()
     db.add(WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="owner"))
@@ -270,23 +278,32 @@ def get_current_principal(
             request.state.auth_principal = principal
             return principal
 
-        if not clerk_configured(settings):
-            raise HTTPException(
-                status_code=401,
-                detail="Bearer auth requires Clerk configuration or an mtw_ API key",
+        cached_principal = getattr(request.state, "auth_principal", None)
+        if (
+            cached_principal is not None
+            and not cached_principal.is_internal
+            and cached_principal.clerk_user_id
+        ):
+            clerk_user_id = cached_principal.clerk_user_id
+            email = cached_principal.email or f"{clerk_user_id}@users.clerk.local"
+        else:
+            if not clerk_configured(settings):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Bearer auth requires Clerk configuration or an mtw_ API key",
+                )
+            payload = verify_clerk_token(token, settings)
+            clerk_user_id = str(payload.get("sub") or "")
+            if not clerk_user_id:
+                raise HTTPException(status_code=401, detail="Token missing subject")
+            email = (
+                payload.get("email")
+                or payload.get("primary_email")
+                or f"{clerk_user_id}@users.clerk.local"
             )
-        payload = verify_clerk_token(token, settings)
-        clerk_user_id = str(payload.get("sub") or "")
-        if not clerk_user_id:
-            raise HTTPException(status_code=401, detail="Token missing subject")
-        email = (
-            payload.get("email")
-            or payload.get("primary_email")
-            or f"{clerk_user_id}@users.clerk.local"
-        )
-        if isinstance(email, list):
-            email = email[0] if email else f"{clerk_user_id}@users.clerk.local"
-        email = str(email)
+            if isinstance(email, list):
+                email = email[0] if email else f"{clerk_user_id}@users.clerk.local"
+            email = str(email)
         # Read-only: resolve an existing user without writing. First-login
         # provisioning (upsert + default workspace) is deferred to a
         # background task with its own session, or to an explicit
@@ -300,7 +317,12 @@ def get_current_principal(
             )
             request.state.auth_principal = principal
             return principal
-        if email and user.email != email and background_tasks is not None:
+        if (
+            email
+            and not email.endswith("@users.clerk.local")
+            and user.email != email
+            and background_tasks is not None
+        ):
             background_tasks.add_task(_sync_clerk_user_background, clerk_user_id, email)
         principal = AuthPrincipal(
             user=user, is_internal=False, clerk_user_id=clerk_user_id, email=user.email
@@ -312,7 +334,8 @@ def get_current_principal(
     # comparing an absent header ("") against an empty configured token would
     # authenticate every unauthenticated request (see get_settings guard).
     if settings.internal_api_token and hmac.compare_digest(
-        x_internal_token or "", settings.internal_api_token
+        (x_internal_token or "").encode("utf-8"),
+        settings.internal_api_token.encode("utf-8"),
     ):
         principal = AuthPrincipal(
             user=None, is_internal=True, email="internal@local", role_hint="owner"
@@ -449,16 +472,24 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
         clerk_user_id = str(payload.get("sub") or "")
         if not clerk_user_id:
             return None
+        email = (
+            payload.get("email")
+            or payload.get("primary_email")
+            or f"{clerk_user_id}@users.clerk.local"
+        )
+        if isinstance(email, list):
+            email = email[0] if email else f"{clerk_user_id}@users.clerk.local"
         return AuthPrincipal(
             user=None,
             is_internal=False,
             clerk_user_id=clerk_user_id,
-            email=None,
+            email=str(email),
         )
 
     x_internal_token = request.headers.get("x-internal-token") or ""
     if settings.internal_api_token and hmac.compare_digest(
-        x_internal_token, settings.internal_api_token
+        x_internal_token.encode("utf-8"),
+        settings.internal_api_token.encode("utf-8"),
     ):
         return AuthPrincipal(user=None, is_internal=True, email="internal@local", role_hint="owner")
     return None

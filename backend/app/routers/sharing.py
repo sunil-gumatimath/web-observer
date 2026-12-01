@@ -401,6 +401,15 @@ def redeem_invite(
     db: Db,
     principal: Principal,
 ) -> WorkspaceInviteRedeemOut:
+    if principal.user is None and principal.clerk_user_id and not principal.is_internal:
+        from app.auth import upsert_clerk_user
+
+        principal.user = upsert_clerk_user(
+            db,
+            clerk_user_id=principal.clerk_user_id,
+            email=principal.email or f"{principal.clerk_user_id}@users.clerk.local",
+        )
+
     if principal.user is None:
         raise HTTPException(status_code=401, detail="Sign in to accept this invite")
 

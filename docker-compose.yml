@@ -27,8 +27,10 @@ services:
     image: web-observer:local
     container_name: web-observer
     env_file:
-      - ./backend/.env
-      - ./frontend/.env.local
+      - path: ./frontend/.env.local
+        required: false
+      - path: ./backend/.env
+        required: false
     environment:
       # Redis runs inside this same container.
       REDIS_URL: redis://127.0.0.1:6379/0

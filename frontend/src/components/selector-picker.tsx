@@ -30,6 +30,7 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 	const [truncated, setTruncated] = useState(false);
 	const [picked, setPicked] = useState<Picked | null>(null);
 	const previewRef = useRef<HTMLDivElement>(null);
+	const shadowRootRef = useRef<ShadowRoot | null>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
 	const hoveredRef = useRef<HTMLElement | null>(null);
 
@@ -86,6 +87,22 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 		};
 	}, [open, onClose]);
 
+	useEffect(() => {
+		const host = previewRef.current;
+		if (!host || !html) return;
+		const shadow = shadowRootRef.current ?? host.attachShadow({ mode: "open" });
+		shadowRootRef.current = shadow;
+		// Defense-in-depth: strip active/document-level tags so third-party preview
+		// HTML cannot execute scripts, hijack <base>, or leak styles outside shadow DOM.
+		const safeHtml = html
+			.replace(/<(script|iframe|object|embed|base|meta)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
+			.replace(/<(script|iframe|object|embed|base|meta)\b[^>]*\/?>/gi, "");
+		shadow.innerHTML = `<style>:host{display:block;all:initial;color:inherit;font:inherit;}</style>${safeHtml}`;
+		return () => {
+			hoveredRef.current = null;
+		};
+	}, [html]);
+
 	if (!open) return null;
 
 	function clearHover() {
@@ -97,9 +114,17 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 		}
 	}
 
+	function resolveTarget(e: MouseEvent<HTMLDivElement>): HTMLElement | null {
+		const raw = (e.nativeEvent.composedPath?.()[0] ?? e.target) as HTMLElement | null;
+		const target = raw?.closest?.("a,button,p,h1,h2,h3,h4,li,article,div,span,td,img") as HTMLElement | null;
+		const root = shadowRootRef.current ?? previewRef.current;
+		if (!target || !root?.contains(target)) return null;
+		return target;
+	}
+
 	function onHover(e: MouseEvent<HTMLDivElement>) {
-		const target = (e.target as HTMLElement | null)?.closest?.("a,button,p,h1,h2,h3,h4,li,article,div,span,td,img") as HTMLElement | null;
-		if (!target || !previewRef.current?.contains(target)) return;
+		const target = resolveTarget(e);
+		if (!target) return;
 		if (hoveredRef.current === target) return;
 		clearHover();
 		hoveredRef.current = target;
@@ -108,7 +133,7 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 	}
 
 	function countMatches(selector: string): number {
-		const root = previewRef.current;
+		const root = shadowRootRef.current ?? previewRef.current;
 		if (!root) return 0;
 		try {
 			return root.querySelectorAll(selector).length;
@@ -122,10 +147,8 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 		e.preventDefault();
 		e.stopPropagation();
 		if (e.type !== "click") return;
-		const target = (e.target as HTMLElement | null)?.closest?.(
-			"a,button,p,h1,h2,h3,h4,li,article,div,span,td,img",
-		) as HTMLElement | null;
-		if (!target || !previewRef.current?.contains(target)) return;
+		const target = resolveTarget(e);
+		if (!target) return;
 		const { selector, matches } = synthesizeSelector(fromDomElement(target), countMatches);
 		const sample = (target.textContent || target.getAttribute("alt") || target.tagName)
 			.trim()
@@ -219,8 +242,6 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 								onClickCapture={onPreviewInteract}
 								onSubmit={stopSubmit}
 								className="max-h-[45vh] overflow-auto rounded-[8px] border border-[var(--hairline)] bg-[var(--canvas)] p-4 text-[var(--ink)]"
-								// Sanitized server-side (no scripts/frames/handlers); inert by interception.
-								dangerouslySetInnerHTML={{ __html: html }}
 							/>
 							{picked ? (
 								<div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] p-3">

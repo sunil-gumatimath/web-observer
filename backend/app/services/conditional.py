@@ -328,14 +328,17 @@ def parse_monitor_value(text: str, mode: str) -> float | None:
         return None
     import re as _re
 
-    # Better: find last number
-    nums = _re.findall(r"[0-9]+\.?[0-9]*", text.replace(",", ""))
-    if not nums:
-        return None
-    try:
-        return float(nums[-1].replace(",", ""))
-    except ValueError:
-        return None
+    from app.services.extract import _normalize_amount
+
+    nums = _re.findall(r"[0-9][0-9.,]*", text or "")
+    for candidate in reversed(nums):
+        parsed = _normalize_amount(candidate)
+        if parsed is not None:
+            try:
+                return float(parsed)
+            except ValueError:
+                continue
+    return None
 
 
 def _warn_invalid_threshold(monitor: Any, key: str, cfg: dict[str, Any], exc: Exception) -> None:
@@ -541,7 +544,7 @@ def check_rate_limits(
 
         from datetime import UTC, datetime, timedelta
 
-        from sqlalchemy import select
+        from sqlalchemy import func, select
 
         from app.models import ChangeEvent
 
@@ -549,14 +552,18 @@ def check_rate_limits(
         monitor_id = getattr(monitor, "id", None)
 
         def _recent_signal_count(since: datetime, *, include_excluded: bool = False) -> int:
-            q = select(ChangeEvent.id).where(
-                ChangeEvent.monitor_id == monitor_id,
-                ChangeEvent.is_noise.is_(False),
-                ChangeEvent.created_at >= since,
+            q = (
+                select(func.count())
+                .select_from(ChangeEvent)
+                .where(
+                    ChangeEvent.monitor_id == monitor_id,
+                    ChangeEvent.is_noise.is_(False),
+                    ChangeEvent.created_at >= since,
+                )
             )
             if exclude_change_id is not None and not include_excluded:
                 q = q.where(ChangeEvent.id != exclude_change_id)
-            return len(list(session.execute(q).all()))
+            return int(session.scalar(q) or 0)
 
         if cooldown:
             cutoff = now - timedelta(minutes=cooldown)

@@ -70,25 +70,28 @@ export default function SettingsPage() {
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [keySettings, setKeySettings] = useState<WorkspaceSettings | null>(initialKeySettings);
   useEffect(() => {
+    let cancelled = false;
     fetchCached(
       cacheKeys.health(),
       () => api.health().then((h) => `${h.status} v${h.version}`),
       { maxAgeMs: 30_000 },
     )
-      .then(setApiStatus)
-      .catch(() => setApiStatus("unreachable"));
+      .then((s) => { if (!cancelled) setApiStatus(s); })
+      .catch(() => { if (!cancelled) setApiStatus("unreachable"); });
 
     getCachedMe({ maxAgeMs: 30_000 })
-      .then(setMe)
-      .catch(() => setMe(null));
+      .then((m) => { if (!cancelled) setMe(m); })
+      .catch(() => { if (!cancelled) setMe(null); });
 
     ensureWorkspace()
       .then(async (id) => {
+        if (cancelled) return;
         setWorkspaceId(id);
         const [wsRes, settingsRes] = await Promise.allSettled([
           fetchCached(cacheKeys.workspace(id), () => api.getWorkspace(id), { maxAgeMs: 5_000 }),
           fetchCached(cacheKeys.workspaceSettings(id), () => api.getWorkspaceSettings(id), { maxAgeMs: 5_000 }),
         ]);
+        if (cancelled) return;
         if (wsRes.status === "fulfilled") {
           const ws = wsRes.value;
           setDigestCadence(ws.digest_cadence || "none");
@@ -104,6 +107,9 @@ export default function SettingsPage() {
       .catch(() => {
         /* keep stored id */
       });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   async function seed() {

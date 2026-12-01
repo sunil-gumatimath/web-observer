@@ -143,21 +143,26 @@ function MonitorDetailInner() {
 		setScreenshotFailed(false);
 	}
 
+	const loadSeqRef = useRef(0);
+
 	const load = useCallback(async () => {
+		const seq = ++loadSeqRef.current;
 		const ws = await ensureWorkspace();
+		if (seq !== loadSeqRef.current) return { ws, runs: [] as MonitorRun[] };
 		setWorkspaceId(ws);
 		const [m, r, c] = await Promise.all([
 			api.getMonitor(ws, monitorId),
 			api.listRuns(ws, monitorId),
 			api.listChanges(ws, monitorId),
 		]);
+		if (seq !== loadSeqRef.current) return { ws, runs: r };
 		setMonitor(m);
 		setRuns(r);
 		setChanges(c);
 		if (VALUE_HISTORY_MODES.includes(m.mode)) {
 			try {
 				const h = await api.getValueHistory(ws, monitorId);
-				setValuePoints(h.points);
+				if (seq === loadSeqRef.current) setValuePoints(h.points);
 			} catch {
 				// History is a bonus panel — never fail the page for it.
 			}
@@ -195,13 +200,14 @@ function MonitorDetailInner() {
 
 	const waitForLivePreview = useCallback(
 		async (ws: string, baselineAt: string | null, opts?: { silent?: boolean }) => {
+			const targetId = monitorIdRef.current;
 			if (!opts?.silent) setPreviewCapturing(true);
 			try {
 				for (let i = 0; i < PREVIEW_POLL_MAX_TRIES; i++) {
 					await new Promise((resolve) => setTimeout(resolve, PREVIEW_POLL_MS));
-					if (!mountedRef.current) return;
-					const latest = await api.getMonitor(ws, monitorIdRef.current);
-					if (!mountedRef.current) return;
+					if (!mountedRef.current || monitorIdRef.current !== targetId) return;
+					const latest = await api.getMonitor(ws, targetId);
+					if (!mountedRef.current || monitorIdRef.current !== targetId) return;
 					if ((latest.brand?.preview_at ?? null) !== baselineAt) {
 						setScreenshotFailed(false);
 						setMonitor(latest);
@@ -211,7 +217,9 @@ function MonitorDetailInner() {
 			} catch {
 				// Preview is cosmetic: stop quietly on network errors.
 			} finally {
-				if (mountedRef.current && !opts?.silent) setPreviewCapturing(false);
+				if (mountedRef.current && monitorIdRef.current === targetId && !opts?.silent) {
+					setPreviewCapturing(false);
+				}
 			}
 		},
 		[],
@@ -413,10 +421,14 @@ function MonitorDetailInner() {
 					(event) => {
 						lastSseAt.current = Date.now();
 						if (event === "connected") {
+							sseLiveRef.current = true;
 							setSseConnected(true);
 							return;
 						}
-						if (event === "ping") return; // heartbeat: liveness only
+						if (event === "ping") {
+							sseLiveRef.current = true;
+							return; // heartbeat: liveness only
+						}
 						if (event === "run" || event === "change") {
 							sseLiveRef.current = true;
 							backoff = SSE_RETRY_MS; // healthy stream: reset backoff
@@ -534,6 +546,10 @@ function MonitorDetailInner() {
 			await api.deleteMonitor(workspaceId, monitor.id);
 			invalidateCachePrefix(cacheKeys.monitors(workspaceId));
 			invalidateCachePrefix(cacheKeys.usage(workspaceId));
+			invalidateCachePrefix(`alerts:${workspaceId}:`);
+			invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
+			invalidateCachePrefix(`activity:${workspaceId}:`);
+			invalidateCachePrefix(`runLogs:${workspaceId}:`);
 			router.push("/monitors");
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "Delete failed");

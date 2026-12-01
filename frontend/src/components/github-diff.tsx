@@ -245,12 +245,14 @@ export function GithubDiff({
 
 	const hasContent = Boolean(before || after);
 
-	const added = rows.filter(
-		(r) => r.kind === "add" || r.kind === "replace",
-	).length;
-	const removed = rows.filter(
-		(r) => r.kind === "del" || r.kind === "replace",
-	).length;
+	const added = useMemo(
+		() => rows.filter((r) => r.kind === "add" || r.kind === "replace").length,
+		[rows],
+	);
+	const removed = useMemo(
+		() => rows.filter((r) => r.kind === "del" || r.kind === "replace").length,
+		[rows],
+	);
 
 	// Build hunk items (collapsing unchanged stretches in 'changes' mode)
 	const diffItems: DiffItem[] = useMemo(() => {
@@ -525,7 +527,7 @@ export function GithubDiff({
 			{header}
 			{/* Screen-reader alternative: linear added/removed summary of the split view. */}
 			<SrOnlyDiffSummary rows={rows} />
-			<div aria-hidden="true" className="min-w-0 w-full max-w-full overflow-hidden">
+			<div className="min-w-0 w-full max-w-full overflow-hidden">
 				<CardShell>
 					{diffSummaryHeader}
 					<div className="grid w-full min-w-0 grid-cols-2 border-b border-[var(--hairline)] bg-[var(--surface-1)] text-[11px] font-semibold uppercase tracking-[0.12em] text-[var(--ink-subtle)]">

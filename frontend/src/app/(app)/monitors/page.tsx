@@ -170,6 +170,11 @@ export default function MonitorsPage() {
 		try {
 			const ws = await ensureWorkspace();
 			await api.bulkAction(ws, { monitor_ids: Array.from(selected), action });
+			invalidateCachePrefix(cacheKeys.usage(ws));
+			invalidateCachePrefix(`alerts:${ws}:`);
+			invalidateCachePrefix(cacheKeys.alertsSummary(ws));
+			invalidateCachePrefix(`activity:${ws}:`);
+			invalidateCachePrefix(`runLogs:${ws}:`);
 			const list = await fetchCached(
 				cacheKeys.monitors(ws),
 				() => api.listMonitors(ws),

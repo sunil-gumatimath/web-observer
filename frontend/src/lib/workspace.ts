@@ -88,7 +88,17 @@ export function invalidateWorkspace(): void {
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
-    if (e.key === STORAGE_KEY && e.newValue === null) invalidateWorkspace();
+    if (e.key !== STORAGE_KEY) return;
+    if (e.newValue === null) {
+      invalidateWorkspace();
+      return;
+    }
+    const current = readCache<string>("activeWorkspaceId")?.data ?? null;
+    if (e.newValue !== current) {
+      _resetInMemoryWorkspace();
+      writeCache("activeWorkspaceId", e.newValue);
+      workspacePromise = Promise.resolve(e.newValue);
+    }
   });
 }
 

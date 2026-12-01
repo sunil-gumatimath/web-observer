@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button, Card } from "@/components/ui";
@@ -17,17 +17,32 @@ export default function InvitePage() {
   const [error, setError] = useState<string | null>(null);
   const [working, setWorking] = useState(false);
   const [done, setDone] = useState<string | null>(null);
+  const redirectTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimerRef.current != null) {
+        window.clearTimeout(redirectTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!token) return;
+    let cancelled = false;
     api
       .previewInvite(token)
-      .then(setPreview)
-      .catch((e) => setError(e instanceof Error ? e.message : "Invite link is not available."));
+      .then((p) => { if (!cancelled) setPreview(p); })
+      .catch((e) => {
+        if (!cancelled) setError(e instanceof Error ? e.message : "Invite link is not available.");
+      });
     api
       .me()
-      .then(setMe)
-      .catch(() => setMe(null));
+      .then((m) => { if (!cancelled) setMe(m); })
+      .catch(() => { if (!cancelled) setMe(null); });
+    return () => {
+      cancelled = true;
+    };
   }, [token]);
 
   async function redeem() {
@@ -37,7 +52,7 @@ export default function InvitePage() {
       const r = await api.redeemInvite(token);
       setDone(r.message);
       switchWorkspace(r.workspace_id);
-      setTimeout(() => router.push("/dashboard"), 900);
+      redirectTimerRef.current = window.setTimeout(() => router.push("/dashboard"), 900);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not accept invite.");
     } finally {

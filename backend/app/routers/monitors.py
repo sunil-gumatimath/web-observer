@@ -183,6 +183,10 @@ def monitor_events(
     from app.services.live_events import MonitorEventWaiter
 
     _get_monitor(db, workspace_id, monitor_id)
+    # Release the request-scoped DB session back to the pool before starting
+    # the long-lived SSE stream; gen() opens short-lived SessionLocal()s per tick.
+    db.rollback()
+    db.close()
 
     async def gen():
         from app.db import SessionLocal
@@ -1430,7 +1434,12 @@ def manual_run(
                 # or the reaper can instantly kill the run we just re-queued.
                 active.queued_at = now
                 db.commit()
-                enqueue_check(str(active.id), needs_browser=needs_browser)
+                try:
+                    enqueue_check(str(active.id), needs_browser=needs_browser)
+                except Exception:  # noqa: BLE001 - DB row is committed; reaper recovers
+                    logger.warning(
+                        "manual_requeue_enqueue_failed run_id=%s", active.id, exc_info=True
+                    )
                 return ManualRunOut(
                     run_id=active.id,
                     status=active.status,
@@ -1463,7 +1472,10 @@ def manual_run(
         db.commit()
         db.refresh(run)
 
-        enqueue_check(str(run.id), needs_browser=needs_browser)
+        try:
+            enqueue_check(str(run.id), needs_browser=needs_browser)
+        except Exception:  # noqa: BLE001 - DB row is committed; reaper recovers
+            logger.warning("manual_run_enqueue_failed run_id=%s", run.id, exc_info=True)
         return ManualRunOut(run_id=run.id, status=run.status, message="Check enqueued")
 
     # The scheduler and the manual-run endpoint both insert into monitor_runs
@@ -1828,7 +1840,7 @@ def get_change(
             if prev_key:
                 b = get_bytes(prev_key)
                 if b is not None:
-                    prev_text = b.decode("utf-8")
+                    prev_text = b.decode("utf-8", errors="replace")
                 else:
                     logger.warning(
                         "snapshot_text_storage_miss key=%s snapshot_id=%s falling_back_to_db_preview_change",
@@ -1850,7 +1862,7 @@ def get_change(
         if new_key:
             b = get_bytes(new_key)
             if b is not None:
-                new_text = b.decode("utf-8")
+                new_text = b.decode("utf-8", errors="replace")
             else:
                 logger.warning(
                     "snapshot_text_storage_miss key=%s snapshot_id=%s falling_back_to_db_preview_change",
@@ -2191,7 +2203,7 @@ def get_snapshot(
     snap_key = getattr(snap, "text_object_key", None)
     stored = get_bytes(snap_key) if snap_key else None
     if stored is not None:
-        full_text = stored.decode("utf-8")
+        full_text = stored.decode("utf-8", errors="replace")
     elif full_text:
         # When text_object_key exists but storage missed, >= SNAPSHOT_DB_PREVIEW_CHARS
         # indicates DB truncation; when text_object_key is absent, an exact

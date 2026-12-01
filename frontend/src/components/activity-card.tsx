@@ -59,7 +59,7 @@ export function ActivityCard({
 	const [respState, setRespState] = useState<{ key: string; data: ChangeActivity } | null>(
 		initialEntry ? { key: activeKey, data: initialEntry.data } : null,
 	);
-	const [loading, setLoading] = useState(!initialEntry);
+	const [loading, setLoading] = useState(Boolean(workspaceId && !initialEntry));
 
 	useEffect(() => {
 		if (!workspaceId || !activeKey) return;

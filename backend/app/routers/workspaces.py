@@ -72,6 +72,9 @@ def create_workspace(body: WorkspaceCreate, principal: Principal, db: Db) -> Wor
         db.refresh(workspace)
         return workspace
 
+    if principal.user is None and principal.clerk_user_id and not principal.is_internal:
+        sync_clerk_principal(db, principal)
+
     if principal.user is None:
         raise HTTPException(status_code=401, detail="Unauthenticated")
 

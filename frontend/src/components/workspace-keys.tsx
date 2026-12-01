@@ -129,12 +129,9 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
         // it). This makes the provider choice explicit and backend-validated.
         body.llm_api_base = llmBase.trim() || settings.llm_api_base || undefined;
       }
-      if (typeof llmKey === "string" && llmKey.trim() === "" && settings.as_llm_api_key) {
-        body.llm_api_key = "";
-      }
       if ((llmBase.trim() || "") !== (settings.llm_api_base || "")) body.llm_api_base = llmBase.trim();
       if ((llmModel.trim() || "") !== (settings.llm_model || "")) body.llm_model = llmModel.trim();
-      const hasEffectiveLlmKey = Boolean(llmKey.trim()) || (settings.as_llm_api_key && body.llm_api_key !== "");
+      const hasEffectiveLlmKey = Boolean(llmKey.trim()) || settings.as_llm_api_key;
       const hasLlmOverride = Boolean((body.llm_api_base || "").trim() || (body.llm_model || "").trim());
       if (hasLlmOverride && !hasEffectiveLlmKey) {
         setErr(
@@ -143,9 +140,6 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
         return;
       }
       if (resendKey.trim()) body.resend_api_key = resendKey.trim();
-      if (typeof resendKey === "string" && resendKey.trim() === "" && settings.as_resend_api_key) {
-        body.resend_api_key = "";
-      }
       if ((emailFrom.trim() || "") !== (settings.email_from || "")) body.email_from = emailFrom.trim();
       await api.updateWorkspaceKeys(workspaceId, body);
       setMsg("Keys saved. Note: API keys are never returned by the server.");

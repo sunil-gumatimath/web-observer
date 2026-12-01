@@ -88,13 +88,7 @@ export function prefetchRouteData(href: string): void {
           getCachedMe(opts),
           fetchCached(cacheKeys.workspace(ws), () => api.getWorkspace(ws), opts),
           fetchCached(cacheKeys.workspaceSettings(ws), () => api.getWorkspaceSettings(ws), opts),
-          fetchCached(cacheKeys.modelCatalog(), () => api.getModelCatalog(), opts),
           fetchCached(cacheKeys.channels(ws), () => api.listNotificationChannels(ws), opts),
-          fetchCached(cacheKeys.invites(ws), () => api.listInvites(ws), opts),
-          fetchCached(cacheKeys.members(ws), () => api.listMembers(ws), opts),
-          fetchCached(cacheKeys.apiKeys(ws), () => api.listApiKeys(ws), opts),
-          fetchCached(cacheKeys.webhooks(ws), () => api.listWebhooks(ws), opts),
-          fetchCached(cacheKeys.webhookDeliveries(ws), () => api.listWebhookDeliveries(ws, { limit: 50 }), opts),
         ]);
       } else if (href === "/activity") {
         await Promise.allSettled([

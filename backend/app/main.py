@@ -219,64 +219,68 @@ def metrics(request: Request, db: Db):
 
     with _metrics_lock:
         cached = _metrics_cache
-    if cached is not None and time.monotonic() - cached[0] < _METRICS_TTL_SECONDS:
-        return PlainTextResponse(cached[1], media_type="text/plain; version=0.0.4")
+        if cached is not None and time.monotonic() - cached[0] < _METRICS_TTL_SECONDS:
+            return PlainTextResponse(cached[1], media_type="text/plain; version=0.0.4")
 
-    from sqlalchemy import func as _func
+        from sqlalchemy import func as _func
 
-    from app.models import ChangeEvent as _CE
-    from app.models import Monitor as _Mon
-    from app.models import MonitorRun as _Run
-    from app.models import NotificationOutbox as _Outbox
-    from app.models import WebhookDelivery as _WD
+        from app.models import ChangeEvent as _CE
+        from app.models import Monitor as _Mon
+        from app.models import MonitorRun as _Run
+        from app.models import NotificationOutbox as _Outbox
+        from app.models import WebhookDelivery as _WD
 
-    metrics_ok = True
-    try:
-        from datetime import UTC as _UTC
-        from datetime import datetime as _dt
-        from datetime import timedelta as _td
+        metrics_ok = True
+        try:
+            from datetime import UTC as _UTC
+            from datetime import datetime as _dt
+            from datetime import timedelta as _td
 
-        monitors_total = db.scalar(select(_func.count()).select_from(_Mon)) or 0
-        since = _dt.now(_UTC) - _td(hours=24)
-        runs_24h = (
-            db.scalar(select(_func.count()).select_from(_Run).where(_Run.created_at >= since)) or 0
-        )
-        changes_24h = (
-            db.scalar(select(_func.count()).select_from(_CE).where(_CE.created_at >= since)) or 0
-        )
-        pending_outbox = (
-            db.scalar(select(_func.count()).select_from(_Outbox).where(_Outbox.status == "pending"))
-            or 0
-        )
-        pending_webhooks = (
-            db.scalar(select(_func.count()).select_from(_WD).where(_WD.status == "pending")) or 0
-        )
-    except Exception as exc:
-        logger.warning("metrics_failed error=%s", exc)
-        metrics_ok = False
-        monitors_total = runs_24h = changes_24h = pending_outbox = pending_webhooks = 0
+            monitors_total = db.scalar(select(_func.count()).select_from(_Mon)) or 0
+            since = _dt.now(_UTC) - _td(hours=24)
+            runs_24h = (
+                db.scalar(select(_func.count()).select_from(_Run).where(_Run.created_at >= since))
+                or 0
+            )
+            changes_24h = (
+                db.scalar(select(_func.count()).select_from(_CE).where(_CE.created_at >= since))
+                or 0
+            )
+            pending_outbox = (
+                db.scalar(
+                    select(_func.count()).select_from(_Outbox).where(_Outbox.status == "pending")
+                )
+                or 0
+            )
+            pending_webhooks = (
+                db.scalar(select(_func.count()).select_from(_WD).where(_WD.status == "pending"))
+                or 0
+            )
+        except Exception as exc:
+            logger.warning("metrics_failed error=%s", exc)
+            metrics_ok = False
+            monitors_total = runs_24h = changes_24h = pending_outbox = pending_webhooks = 0
 
-    lines = [
-        "# HELP webobserver_monitors_total Total monitors",
-        "# TYPE webobserver_monitors_total gauge",
-        f"webobserver_monitors_total {monitors_total}",
-        "# HELP webobserver_runs_24h Runs in last 24h",
-        "# TYPE webobserver_runs_24h gauge",
-        f"webobserver_runs_24h {runs_24h}",
-        "# HELP webobserver_changes_24h Changes in last 24h",
-        "# TYPE webobserver_changes_24h gauge",
-        f"webobserver_changes_24h {changes_24h}",
-        "# HELP webobserver_outbox_pending Pending notifications",
-        "# TYPE webobserver_outbox_pending gauge",
-        f"webobserver_outbox_pending {pending_outbox}",
-        "# HELP webobserver_webhooks_pending Pending webhooks",
-        "# TYPE webobserver_webhooks_pending gauge",
-        f"webobserver_webhooks_pending {pending_webhooks}",
-    ]
-    body = "\n".join(lines) + "\n"
-    if metrics_ok:
-        # Never cache the all-zero fallback: a transient DB error must not
-        # report an empty system for the next TTL.
-        with _metrics_lock:
+        lines = [
+            "# HELP webobserver_monitors_total Total monitors",
+            "# TYPE webobserver_monitors_total gauge",
+            f"webobserver_monitors_total {monitors_total}",
+            "# HELP webobserver_runs_24h Runs in last 24h",
+            "# TYPE webobserver_runs_24h gauge",
+            f"webobserver_runs_24h {runs_24h}",
+            "# HELP webobserver_changes_24h Changes in last 24h",
+            "# TYPE webobserver_changes_24h gauge",
+            f"webobserver_changes_24h {changes_24h}",
+            "# HELP webobserver_outbox_pending Pending notifications",
+            "# TYPE webobserver_outbox_pending gauge",
+            f"webobserver_outbox_pending {pending_outbox}",
+            "# HELP webobserver_webhooks_pending Pending webhooks",
+            "# TYPE webobserver_webhooks_pending gauge",
+            f"webobserver_webhooks_pending {pending_webhooks}",
+        ]
+        body = "\n".join(lines) + "\n"
+        if metrics_ok:
+            # Never cache the all-zero fallback: a transient DB error must not
+            # report an empty system for the next TTL.
             _metrics_cache = (time.monotonic(), body)
-    return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
+        return PlainTextResponse(body, media_type="text/plain; version=0.0.4")

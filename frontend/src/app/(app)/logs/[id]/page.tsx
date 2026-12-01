@@ -71,6 +71,14 @@ export default function RunLogDetailPage() {
 				if (cancelled) return;
 				setWorkspaceId(ws);
 				setRun(detail);
+				// Fetch monitor context immediately alongside change details instead of
+				// waiting for a separate render cycle.
+				void api
+					.getMonitor(ws, detail.monitor_id)
+					.then((m) => {
+						if (!cancelled) setMonitor(m);
+					})
+					.catch(() => {});
 				if (detail.changed && detail.change_id) {
 					setChangeLoading(true);
 					api
@@ -94,21 +102,6 @@ export default function RunLogDetailPage() {
 			cancelled = true;
 		};
 	}, [params.id]);
-
-	// Monitor context (URL link, mode) for the run's monitor.
-	useEffect(() => {
-		if (!workspaceId || !run) return;
-		let cancelled = false;
-		api
-			.getMonitor(workspaceId, run.monitor_id)
-			.then((m) => {
-				if (!cancelled) setMonitor(m);
-			})
-			.catch(() => {});
-		return () => {
-			cancelled = true;
-		};
-	}, [workspaceId, run]);
 
 	if (loading) {
 		return (

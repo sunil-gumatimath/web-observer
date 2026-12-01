@@ -38,6 +38,9 @@ export default {
     } catch {
       return Response.json({ error: "invalid json" }, { status: 400 });
     }
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return Response.json({ error: "invalid json" }, { status: 400 });
+    }
     const url = String(body.url || "");
     // Workers free tier browser timeout is 60s; stay under it.
     const timeoutMs = Math.min(Math.max(Number(body.timeout_ms) || 30000, 5000), 55000);
@@ -61,7 +64,9 @@ export default {
           waitUntil: "networkidle2",
           timeout: timeoutMs,
         });
-        const html = await page.content();
+        const rawHtml = await page.content();
+        const MAX_HTML_CHARS = 5 * 1024 * 1024;
+        const html = rawHtml.length > MAX_HTML_CHARS ? rawHtml.slice(0, MAX_HTML_CHARS) : rawHtml;
         return Response.json({
           status_code: resp ? resp.status() : 200,
           final_url: page.url(),

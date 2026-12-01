@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import json
+import logging
 import uuid
 from datetime import datetime
 from typing import Annotated, Any
@@ -658,7 +659,12 @@ def retry_webhook_delivery(
 
     from app.workers.webhooks import deliver_webhook_message
 
-    deliver_webhook_message.send(str(delivery.id))
+    try:
+        deliver_webhook_message.send(str(delivery.id))
+    except Exception:  # noqa: BLE001 - DB row is already pending; reaper/retry can recover
+        logging.getLogger(__name__).warning(
+            "webhook_retry_enqueue_failed delivery_id=%s", delivery.id, exc_info=True
+        )
     return {
         "id": str(delivery.id),
         "status": "pending",
@@ -700,14 +706,15 @@ def list_members(
     db: Db,
     workspace: Workspace = Depends(require_workspace_member),
 ) -> list[MemberOut]:
-    members = db.scalars(
-        select(WorkspaceMember).where(WorkspaceMember.workspace_id == workspace_id)
+    rows = db.execute(
+        select(WorkspaceMember, User)
+        .outerjoin(User, User.id == WorkspaceMember.user_id)
+        .where(WorkspaceMember.workspace_id == workspace_id)
     ).all()
-    out: list[MemberOut] = []
-    for m in members:
-        user = db.get(User, m.user_id)
-        out.append(MemberOut(user_id=m.user_id, email=user.email if user else None, role=m.role))
-    return out
+    return [
+        MemberOut(user_id=m.user_id, email=user.email if user else None, role=m.role)
+        for m, user in rows
+    ]
 
 
 @router.patch("/workspaces/{workspace_id}/members/{user_id}")
@@ -730,6 +737,8 @@ def update_member_role(
     if membership is None:
         raise HTTPException(status_code=404, detail="Member not found")
     if membership.role == "owner" and body.role != "owner":
+        # Lock the workspace row so concurrent owner demotions serialize.
+        db.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
         owner_count = (
             db.scalar(
                 select(func.count())
@@ -775,6 +784,8 @@ def remove_member(
     if membership is None:
         raise HTTPException(status_code=404, detail="Member not found")
     if membership.role == "owner":
+        # Lock the workspace row so concurrent owner removals serialize.
+        db.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
         owner_count = (
             db.scalar(
                 select(func.count())

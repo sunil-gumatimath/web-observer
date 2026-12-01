@@ -33,7 +33,7 @@ import {
 } from "@/components/ui";
 import { composeHeadline, parseSummaryParts } from "@/lib/summary";
 import { ensureWorkspace } from "@/lib/workspace";
-import { fetchCached, readCache, writeCache } from "@/lib/query-cache";
+import { fetchCached, readCache, updateCached, writeCache } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
 import { useAutoRefresh } from "@/lib/use-auto-refresh";
@@ -114,20 +114,25 @@ export default function DashboardPage() {
         ]);
         const hasChecksAlready =
           (u?.checks_count ?? 0) > 0 || m.some((item) => Boolean(item.latest_change));
-        const firstMonitorRuns = !hasChecksAlready && m[0]
-          ? await api.listRuns(ws, m[0].id).catch(() => [])
-          : [];
         if (!cancelled) {
           setWorkspaceId(ws);
           setMonitors(m);
-          setBaselineCaptured(
-            hasChecksAlready ||
-            firstMonitorRuns.some((run) => run.status === "succeeded" && run.snapshot_id),
-          );
+          setBaselineCaptured(hasChecksAlready);
           setUsage(u);
           setAlerts(a);
           setChannels(c);
           setLastUpdated(new Date());
+          setLoading(false);
+        }
+        if (!hasChecksAlready && m[0]) {
+          void api
+            .listRuns(ws, m[0].id)
+            .then((runs) => {
+              if (!cancelled && runs.some((run) => run.status === "succeeded" && run.snapshot_id)) {
+                setBaselineCaptured(true);
+              }
+            })
+            .catch(() => {});
         }
       } catch (e) {
         if (!cancelled) setError(e instanceof Error ? e.message : "Failed to load dashboard");
@@ -147,10 +152,12 @@ export default function DashboardPage() {
   async function handlePauseAll() {
     if (!workspaceId || bulkBusy) return;
     setBulkBusy(true);
+    setError(null);
     try {
       await api.pauseAllMonitors(workspaceId);
-      const pausedMonitors = monitors.map((m) => ({ ...m, enabled: false }));
-      writeCache(cacheKeys.monitors(workspaceId), pausedMonitors);
+      updateCached<Monitor[]>(cacheKeys.monitors(workspaceId), (prev) =>
+        prev.map((m) => ({ ...m, enabled: false })),
+      );
       setMonitors((prev) => prev.map((m) => ({ ...m, enabled: false })));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to pause monitors");
@@ -162,10 +169,12 @@ export default function DashboardPage() {
   async function handleResumeAll() {
     if (!workspaceId || bulkBusy) return;
     setBulkBusy(true);
+    setError(null);
     try {
       await api.resumeAllMonitors(workspaceId);
-      const resumedMonitors = monitors.map((m) => ({ ...m, enabled: true }));
-      writeCache(cacheKeys.monitors(workspaceId), resumedMonitors);
+      updateCached<Monitor[]>(cacheKeys.monitors(workspaceId), (prev) =>
+        prev.map((m) => ({ ...m, enabled: true })),
+      );
       setMonitors((prev) => prev.map((m) => ({ ...m, enabled: true })));
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to resume monitors");

@@ -31,9 +31,9 @@ def average_hash(image_bytes: bytes, *, hash_size: int = 8) -> str:
     except ImportError as exc:
         raise FetchError("internal_error", "Pillow is required for visual monitoring") from exc
 
-    img = Image.open(io.BytesIO(image_bytes)).convert("L")
-    img = img.resize((hash_size, hash_size), Image.Resampling.LANCZOS)
-    pixels = list(img.tobytes())
+    with Image.open(io.BytesIO(image_bytes)) as opened:
+        img = opened.convert("L").resize((hash_size, hash_size), Image.Resampling.LANCZOS)
+        pixels = list(img.tobytes())
     avg = sum(pixels) / len(pixels)
     bits = "".join("1" if p >= avg else "0" for p in pixels)
     # pack to hex
@@ -105,9 +105,9 @@ def perceptual_hash(
     except ImportError as exc:
         raise FetchError("internal_error", "Pillow is required for visual monitoring") from exc
 
-    img = Image.open(io.BytesIO(image_bytes)).convert("L")
-    img = img.resize((input_size, input_size), Image.Resampling.LANCZOS)
-    pixels = list(img.tobytes())
+    with Image.open(io.BytesIO(image_bytes)) as opened:
+        img = opened.convert("L").resize((input_size, input_size), Image.Resampling.LANCZOS)
+        pixels = list(img.tobytes())
     low = _dct_2d_low_freq(pixels, input_size, low_freq)
     # Median of the AC coefficients decides which blocks are "darker" than
     # the average — the standard pHash construction.
@@ -161,25 +161,24 @@ def encode_bounded_screenshot(
         return None
 
     try:
-        img = Image.open(io.BytesIO(png_bytes))
-        if img.mode not in ("RGB", "RGBA"):
-            img = img.convert("RGB")
-        rgb = img.convert("RGB")
-        for fmt, mime, quality in (
-            ("WEBP", "image/webp", 82),
-            ("JPEG", "image/jpeg", 82),
-            ("WEBP", "image/webp", 65),
-            ("JPEG", "image/jpeg", 65),
-        ):
-            try:
-                buf = io.BytesIO()
-                target = img if fmt == "WEBP" else rgb
-                target.save(buf, format=fmt, quality=quality, optimize=True)
-                encoded = buf.getvalue()
-                if len(encoded) <= max_bytes:
-                    return encoded, mime
-            except Exception as exc:  # noqa: BLE001 - try remaining formats (e.g. WebP 16383px limit)
-                logger.debug("screenshot_format_encode_failed format=%s error=%s", fmt, exc)
+        with Image.open(io.BytesIO(png_bytes)) as opened:
+            img = opened if opened.mode in ("RGB", "RGBA") else opened.convert("RGB")
+            rgb = img.convert("RGB")
+            for fmt, mime, quality in (
+                ("WEBP", "image/webp", 82),
+                ("JPEG", "image/jpeg", 82),
+                ("WEBP", "image/webp", 65),
+                ("JPEG", "image/jpeg", 65),
+            ):
+                try:
+                    buf = io.BytesIO()
+                    target = img if fmt == "WEBP" else rgb
+                    target.save(buf, format=fmt, quality=quality, optimize=True)
+                    encoded = buf.getvalue()
+                    if len(encoded) <= max_bytes:
+                        return encoded, mime
+                except Exception as exc:  # noqa: BLE001 - try remaining formats (e.g. WebP 16383px limit)
+                    logger.debug("screenshot_format_encode_failed format=%s error=%s", fmt, exc)
     except Exception as exc:  # noqa: BLE001 - best-effort compression
         logger.warning("screenshot_compress_failed error=%s", exc)
     return None
@@ -661,6 +660,7 @@ def capture_with_provider_fallback(
     clip_selector: str | None = None,
     allow_public_assets: bool = False,
     extract_html: bool = False,
+    max_height_px: int = MAX_SCREENSHOT_HEIGHT_PX,
 ) -> VisualCapture:
     """Capture locally via Playwright, falling back to Context.dev on failure."""
     try:
@@ -671,6 +671,7 @@ def capture_with_provider_fallback(
             clip_selector=clip_selector,
             allow_public_assets=allow_public_assets,
             extract_html=extract_html,
+            max_height_px=max_height_px,
         )
     except FetchError as exc:
         # A missing clip selector is a content/selector outcome ("region
