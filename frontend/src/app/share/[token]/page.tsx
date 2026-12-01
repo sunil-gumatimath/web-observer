@@ -16,14 +16,12 @@ export default function PublicSharePage() {
   const token = params?.token ?? "";
   const [data, setData] = useState<PublicShare | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [failedUrls, setFailedUrls] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     if (!token) return;
     let cancelled = false;
     setData(null);
     setError(null);
-    setFailedUrls({});
     api
       .getPublicShare(token)
       .then((d) => { if (!cancelled) setData(d); })
@@ -60,8 +58,7 @@ export default function PublicSharePage() {
     livePreviewUrl(brand),
     brandHeroUrl(brand),
     brand?.hero_url || null,
-  ].filter((u, idx, arr): u is string => Boolean(u) && arr.indexOf(u) === idx);
-  const previewSrc = previewCandidates.find((u) => !failedUrls[u]) ?? null;
+  ];
   const hostname = brandHostname(data.monitor.url);
 
   return (
@@ -73,15 +70,10 @@ export default function PublicSharePage() {
       <div className="mt-6 overflow-hidden rounded-2xl border border-[var(--hairline)] bg-[var(--surface-1)]">
         <div className="relative h-36 overflow-hidden bg-[var(--surface-2)] sm:h-44">
           <BrandCoverImage
-            src={previewSrc}
+            sources={previewCandidates}
             alt={`${data.monitor.name} preview`}
             title={brand?.title || data.monitor.name}
             hostname={hostname}
-            onError={
-              previewSrc
-                ? () => setFailedUrls((prev) => ({ ...prev, [previewSrc]: true }))
-                : undefined
-            }
           />
         </div>
         <div className="relative z-10 px-5 pb-5 sm:px-6 sm:pb-6">

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 import uuid
 from dataclasses import dataclass, field
 from urllib.parse import urljoin
@@ -36,6 +37,7 @@ class BrandMeta:
     logo_candidates: list[str] = field(default_factory=list)
     hero_candidates: list[str] = field(default_factory=list)
     from_fallback: bool = False
+    has_declared_logo: bool = False
 
 
 def _abs(base_url: str, candidate: str) -> str | None:
@@ -283,6 +285,7 @@ def parse_brand_meta(html: str, final_url: str) -> BrandMeta:
             idx += 1
     icon_scored.sort(key=lambda item: (item[0], item[1]))
     logo_candidates.extend(u for _neg_score, _i, u in icon_scored)
+    meta.has_declared_logo = bool(logo_candidates)
     if not logo_candidates and meta.hero_candidates:
         logo_candidates = list(meta.hero_candidates)
     meta.logo_candidates = logo_candidates
@@ -311,6 +314,47 @@ def _is_feed_response(content_type: str, text: str) -> bool:
         return True
     head = (text or "")[:512].lstrip().lower()
     return "<rss" in head or "<feed" in head
+
+
+_SHARED_PLATFORM_HOSTS = (
+    "github.com",
+    "gist.github.com",
+    "gitlab.com",
+    "bitbucket.org",
+    "docs.google.com",
+    "drive.google.com",
+    "sites.google.com",
+    "notion.site",
+    "notion.so",
+    "medium.com",
+    "substack.com",
+    "reddit.com",
+    "x.com",
+    "twitter.com",
+    "youtube.com",
+)
+_SHARED_PLATFORM_SUFFIXES = (
+    ".github.io",
+    ".gitlab.io",
+    ".vercel.app",
+    ".netlify.app",
+    ".pages.dev",
+    ".medium.com",
+    ".substack.com",
+    ".notion.site",
+)
+
+
+def _is_shared_platform_host(url: str) -> bool:
+    """True for multi-tenant hosts where root branding belongs to the platform, not a sub-page."""
+    from urllib.parse import urlparse
+
+    host = (urlparse(url).hostname or "").lower().removeprefix("www.")
+    if not host:
+        return False
+    return host in _SHARED_PLATFORM_HOSTS or any(
+        host.endswith(suffix) for suffix in _SHARED_PLATFORM_SUFFIXES
+    )
 
 
 def _origin_homepage_url(url: str) -> str | None:
@@ -380,7 +424,14 @@ def _parse_feed_brand_meta(xml_text: str, final_url: str) -> tuple[BrandMeta, st
 
 def _merge_brand_meta(primary: BrandMeta, secondary: BrandMeta) -> BrandMeta:
     logos: list[str] = []
-    for c in [*primary.logo_candidates, *secondary.logo_candidates]:
+    if primary.has_declared_logo or not secondary.has_declared_logo:
+        primary_logos = primary.logo_candidates
+        secondary_logos = secondary.logo_candidates
+    else:
+        # Sub-page had only hero-as-logo fallback; prefer the homepage's declared icon.
+        primary_logos = secondary.logo_candidates
+        secondary_logos = primary.logo_candidates
+    for c in [*primary_logos, *secondary_logos]:
         if c not in logos:
             logos.append(c)
     heroes: list[str] = []
@@ -393,6 +444,7 @@ def _merge_brand_meta(primary: BrandMeta, secondary: BrandMeta) -> BrandMeta:
         logo_candidates=logos,
         hero_candidates=heroes,
         from_fallback=primary.from_fallback and secondary.from_fallback,
+        has_declared_logo=primary.has_declared_logo or secondary.has_declared_logo,
     )
 
 
@@ -416,13 +468,21 @@ def _fetch_html_homepage_meta(
         return BrandMeta(from_fallback=True), None
 
 
-def fetch_brand_info(url: str, *, timeout_seconds: int = 5) -> BrandMeta:
+def fetch_brand_info(
+    url: str,
+    *,
+    timeout_seconds: int = 5,
+    backfill_homepage: bool = False,
+) -> BrandMeta:
     """Fetch a page and parse its brand metadata.
 
     For non-HTML targets (RSS/Atom feeds, XML sitemaps, JSON APIs), falls back
     to the linked site or origin homepage when it serves HTML so monitors get
-    real brand metadata instead of blank fields.
+    real brand metadata instead of blank fields. When ``backfill_homepage=True``,
+    HTML sub-pages on non-shared hosts also backfill missing brand fields within
+    the same ``timeout_seconds`` budget.
     """
+    deadline = time.monotonic() + timeout_seconds
     try:
         result: FetchResult = fetch_url(
             url, timeout_seconds=timeout_seconds, max_response_bytes=2_000_000
@@ -447,15 +507,23 @@ def fetch_brand_info(url: str, *, timeout_seconds: int = 5) -> BrandMeta:
         except Exception as exc:  # noqa: BLE001 - malformed HTML must not break the brand
             logger.warning("brand_parse_failed url=%s error=%s", url, exc)
             meta = BrandMeta(from_fallback=True)
-        # Sub-pages (e.g. /changelog, /tos) often omit brand description or og:image;
-        # backfill missing brand fields from the origin homepage when available.
-        homepage = _origin_homepage_url(final_url)
-        if homepage and not (meta.title and meta.description and meta.hero_candidates):
-            site_meta, _site_final_url = _fetch_html_homepage_meta(
-                homepage, timeout_seconds=min(timeout_seconds, 3)
+        # Sub-pages (e.g. /changelog, /tos) often omit brand description, icon, or og:image;
+        # backfill missing fields from the origin homepage when enabled and not a shared host.
+        homepage = _origin_homepage_url(final_url) if backfill_homepage else None
+        if (
+            homepage
+            and not _is_shared_platform_host(final_url)
+            and not (
+                meta.title and meta.description and meta.hero_candidates and meta.has_declared_logo
             )
-            if not site_meta.from_fallback:
-                meta = _merge_brand_meta(meta, site_meta)
+        ):
+            remaining = int(deadline - time.monotonic())
+            if remaining >= 1:
+                site_meta, _site_final_url = _fetch_html_homepage_meta(
+                    homepage, timeout_seconds=min(remaining, 3)
+                )
+                if not site_meta.from_fallback:
+                    meta = _merge_brand_meta(meta, site_meta)
         meta.logo_candidates = _merge_logo_fallbacks(meta.logo_candidates, final_url)
         return meta
 

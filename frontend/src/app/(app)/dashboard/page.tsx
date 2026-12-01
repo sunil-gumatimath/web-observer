@@ -21,7 +21,7 @@ import { BrandCoverImage } from "@/components/brand-preview";
 import { ActivityCard } from "@/components/activity-card";
 import { OnboardingChecklist } from "@/components/onboarding-checklist";
 import { api } from "@/lib/api";
-import { brandHostname, brandPreviewUrl } from "@/lib/brand";
+import { brandHeroUrl, brandHostname, livePreviewUrl } from "@/lib/brand";
 import { relativeTime } from "@/lib/format";
 import type {
   AlertsSummary,
@@ -415,7 +415,7 @@ export default function DashboardPage() {
       ) : viewMode === "grid" ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {recentMonitors.map((m) => {
-            const coverSrc = brandPreviewUrl(m.brand);
+            const coverSources = [livePreviewUrl(m.brand), brandHeroUrl(m.brand)];
             const host = brandHostname(m.url);
             const summaryText = m.latest_change
               ? composeHeadline(
@@ -433,7 +433,7 @@ export default function DashboardPage() {
               >
                 <div className="relative h-28 overflow-hidden bg-[var(--surface-2)]">
                   <BrandCoverImage
-                    src={coverSrc}
+                    sources={coverSources}
                     alt={`${m.name} web preview`}
                     title={m.brand?.title || m.name}
                     hostname={host}

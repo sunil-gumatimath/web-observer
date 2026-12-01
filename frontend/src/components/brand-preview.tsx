@@ -1,16 +1,9 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
-/**
- * WebDog-style cover banner for a monitor's web or brand preview.
- *
- * Renders the cover image (`object-cover object-top`) with a smooth bottom fade
- * into `--surface-1` so an overlapping `BrandLogo` blends cleanly into the card.
- * When no image is available yet, renders a subtle gradient brand card.
- */
-export function BrandCoverImage({
-  src,
+function BrandCoverImageInner({
+  sources,
   alt,
   title,
   hostname,
@@ -18,7 +11,7 @@ export function BrandCoverImage({
   imageClassName = "",
   compact = false,
 }: {
-  src: string | null;
+  sources: string[];
   alt: string;
   title?: string | null;
   hostname?: string;
@@ -26,13 +19,19 @@ export function BrandCoverImage({
   imageClassName?: string;
   compact?: boolean;
 }) {
+  const [errStep, setErrStep] = useState(0);
+  const activeSrc = errStep < sources.length ? sources[errStep]! : null;
+
   return (
     <>
-      {src ? (
+      {activeSrc ? (
         <img
-          src={src}
+          src={activeSrc}
           alt={alt}
-          onError={onError}
+          onError={() => {
+            setErrStep((s) => s + 1);
+            onError?.();
+          }}
           loading={compact ? "lazy" : undefined}
           referrerPolicy="no-referrer"
           className={`absolute inset-0 size-full object-cover object-top ${imageClassName}`}
@@ -73,10 +72,61 @@ export function BrandCoverImage({
   );
 }
 
-const COLLAPSE_THRESHOLD = 180;
+/**
+ * WebDog-style cover banner for a monitor's web or brand preview.
+ *
+ * Accepts either a single `src` or prioritized `sources` that cascade on load
+ * failure before falling back to a subtle gradient brand card.
+ */
+export function BrandCoverImage({
+  src,
+  sources,
+  alt,
+  title,
+  hostname,
+  onError,
+  imageClassName = "",
+  compact = false,
+}: {
+  src?: string | null;
+  sources?: Array<string | null | undefined>;
+  alt: string;
+  title?: string | null;
+  hostname?: string;
+  onError?: () => void;
+  imageClassName?: string;
+  compact?: boolean;
+}) {
+  const sourceKey = [src, ...(sources ?? [])].filter(Boolean).join("|");
+  const validSources = useMemo(() => {
+    const seen = new Set<string>();
+    const out: string[] = [];
+    for (const candidate of [src, ...(sources ?? [])]) {
+      if (candidate && !seen.has(candidate)) {
+        seen.add(candidate);
+        out.push(candidate);
+      }
+    }
+    return out;
+  }, [sourceKey]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  return (
+    <BrandCoverImageInner
+      key={validSources.join("|")}
+      sources={validSources}
+      alt={alt}
+      title={title}
+      hostname={hostname}
+      onError={onError}
+      imageClassName={imageClassName}
+      compact={compact}
+    />
+  );
+}
 
 /**
- * Expandable website description matching WebDog AI's "View more" pattern.
+ * Expandable website description matching WebDog AI's "View more" pattern,
+ * driven by actual rendered line-clamp overflow at the current width.
  */
 export function ExpandableDescription({
   text,
@@ -86,18 +136,38 @@ export function ExpandableDescription({
   className?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const long = text.trim().length > COLLAPSE_THRESHOLD;
+  const [overflows, setOverflows] = useState(false);
+  const textRef = useRef<HTMLParagraphElement | null>(null);
+
+  useEffect(() => {
+    const el = textRef.current;
+    if (!el || expanded) return;
+    const measure = () => {
+      setOverflows(el.scrollHeight > el.clientHeight + 1);
+    };
+    const frame = window.requestAnimationFrame(measure);
+    if (typeof ResizeObserver === "undefined") {
+      return () => window.cancelAnimationFrame(frame);
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => {
+      window.cancelAnimationFrame(frame);
+      observer.disconnect();
+    };
+  }, [text, expanded]);
 
   return (
     <div className={className}>
       <p
+        ref={textRef}
         className={`text-xs sm:text-sm leading-relaxed text-[var(--ink-muted)] ${
-          !expanded && long ? "line-clamp-2" : ""
+          !expanded ? "line-clamp-2" : ""
         }`}
       >
         {text}
       </p>
-      {long ? (
+      {expanded || overflows ? (
         <button
           type="button"
           onClick={() => setExpanded((v) => !v)}

@@ -663,6 +663,15 @@ function MonitorDetailInner() {
 	const activeCoverSrc = showScreenshot ? pageShot : heroSrc;
 	const hostname = brandHostname(monitor.url);
 	const unreadCount = changes.filter((c) => !c.is_read && !c.is_noise).length;
+	const changesCapped = changes.length >= 50;
+	const statusLabel =
+		unreadCount > 0
+			? changesCapped
+				? `${unreadCount} unread (last 50)`
+				: `${unreadCount} unread`
+			: changesCapped
+				? "No recent unread (last 50)"
+				: "All clear";
 	const lastCheckedIso = latestTerminal?.finished_at ?? latestTerminal?.started_at ?? null;
 
 	return (
@@ -873,7 +882,7 @@ function MonitorDetailInner() {
 						) : null}
 						<div className="mt-3.5 flex flex-wrap items-center gap-2.5 text-xs">
 							<Badge tone={unreadCount > 0 ? "info" : "success"}>
-								{unreadCount > 0 ? `${unreadCount} unread` : "All clear"}
+								{statusLabel}
 								{lastCheckedIso ? ` · checked ${relativeTime(lastCheckedIso)}` : ""}
 							</Badge>
 							<span className="text-[var(--ink-subtle)]">
