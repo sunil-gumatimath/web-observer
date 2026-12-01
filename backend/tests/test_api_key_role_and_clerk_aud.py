@@ -8,7 +8,7 @@ import jwt
 import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 
-from app.auth import AuthPrincipal, _api_key_role, verify_clerk_token
+from app.auth import _api_key_role, verify_clerk_token
 from app.config import Settings
 from app.models import ApiKey
 
@@ -47,7 +47,13 @@ def _rsa_and_token(claims: dict, *, audience: str | None = None):
     public_key = private_key.public_key()
     issuer = "https://example.clerk.accounts.dev"
     now = int(time.time())
-    base = {"sub": "user_1", "iat": now, "exp": now + 3600, "iss": issuer, "aud": claims.pop("aud", None)}
+    base = {
+        "sub": "user_1",
+        "iat": now,
+        "exp": now + 3600,
+        "iss": issuer,
+        "aud": claims.pop("aud", None),
+    }
     base = {k: v for k, v in base.items() if v is not None}
     base.update(claims)
     token = jwt.encode(base, private_key, algorithm="RS256")
