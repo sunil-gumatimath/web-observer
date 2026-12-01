@@ -22,7 +22,7 @@ from sqlalchemy.orm import Session
 
 from app.config import Settings, get_settings
 from app.db import get_db
-from app.models import User, Workspace, WorkspaceMember
+from app.models import ApiKey, User, Workspace, WorkspaceMember
 
 logger = logging.getLogger(__name__)
 
@@ -72,15 +72,37 @@ def verify_clerk_token(token: str, settings: Settings) -> dict[str, Any]:
     try:
         client = _get_jwks_client(settings)
         signing_key = client.get_signing_key_from_jwt(token)
+        # Enforce `aud` whenever we can. Clerk session tokens often omit `aud`,
+        # so requiring it unconditionally would break logins; disabling it
+        # entirely would accept a token minted for a different app on the same
+        # issuer. So: if CLERK_AUDIENCE is set, the token must present a
+        # matching `aud`; if it is unset, a token that nonetheless carries an
+        # `aud` is rejected (we cannot confirm it was minted for this app).
+        #
+        # Normalize an empty/blank CLERK_AUDIENCE to None: ``CLERK_AUDIENCE=`` in
+        # a .env loads as "" (not None), and audience="" would reject every login.
+        expected_audience = (settings.clerk_audience or "").strip() or None
         payload = jwt.decode(
             token,
             signing_key.key,
             algorithms=["RS256"],
             issuer=settings.clerk_issuer,
-            options={"verify_aud": False},  # Clerk session tokens often omit aud
+            audience=expected_audience,
+            options={"verify_aud": expected_audience is not None},
             # 60s leeway to tolerate local clock skew/drift against Clerk servers
             leeway=60,
         )
+        # Inspect `aud` only after the signature is verified, and treat it as
+        # present if any listed audience is non-empty (PyJWT returns a list).
+        if expected_audience is None:
+            aud = payload.get("aud")
+            if isinstance(aud, str):
+                aud = [aud]
+            if any(str(a).strip() for a in (aud or [])):
+                raise HTTPException(
+                    status_code=401,
+                    detail="Token audience not allowed; set CLERK_AUDIENCE",
+                )
         return payload
     except jwt.PyJWTError as exc:
         logger.info("clerk_jwt_invalid error=%s", exc)
@@ -273,7 +295,9 @@ def get_current_principal(
                 is_internal=False,
                 email=user.email if user else f"apikey@{ws.id}",
                 api_key_workspace_id=ws.id,
-                role_hint="admin",
+                # Honor the key's stored role so keys can be least-privileged.
+                # Fail closed to "viewer" if the role is missing/unrecognized.
+                role_hint=_api_key_role(_key),
             )
             request.state.auth_principal = principal
             return principal
@@ -352,6 +376,20 @@ def get_current_principal(
 ROLE_RANK = {"viewer": 1, "member": 2, "admin": 3, "owner": 4}
 
 
+def _api_key_role(key: ApiKey) -> str:
+    """Resolve an API key's workspace role, failing closed.
+
+    Keys minted before roles existed (or with an out-of-range value) fall back
+    to the least-privileged role rather than silently escalating to admin.
+    "owner" is deliberately not attainable via an API key: ownership is a
+    human-workspace concept and keys should not be able to act as owners.
+    """
+    role = (getattr(key, "role", None) or "").strip().lower()
+    if role in ROLE_RANK and role != "owner":
+        return role
+    return "viewer"
+
+
 def require_workspace_member(
     workspace_id: uuid.UUID,
     principal: AuthPrincipal = Depends(get_current_principal),
@@ -369,7 +407,9 @@ def require_workspace_member(
     if principal.api_key_workspace_id is not None:
         if principal.api_key_workspace_id != workspace_id:
             raise HTTPException(status_code=404, detail="Workspace not found")
-        principal.role_hint = principal.role_hint or "admin"
+        # role_hint already reflects the key's stored role; default to the
+        # least-privileged role rather than admin so an unset role fails closed.
+        principal.role_hint = principal.role_hint or "viewer"
         return workspace
 
     if principal.user is None:
@@ -453,7 +493,7 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
                     is_internal=False,
                     email=user.email if user else f"apikey@{ws.id}",
                     api_key_workspace_id=ws.id,
-                    role_hint="admin",
+                    role_hint=_api_key_role(_key),
                 )
             except Exception:  # noqa: BLE001
                 return None

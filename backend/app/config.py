@@ -157,6 +157,10 @@ class Settings(BaseSettings):
     clerk_jwks_url: str | None = None
     clerk_issuer: str | None = None
     clerk_secret_key: str | None = None  # optional; for email lookup / admin
+    # Expected `aud` for Clerk session tokens. Optional: Clerk session tokens
+    # often omit `aud`, so verification is enforced only when this is set (or
+    # when the token itself carries an `aud` claim). See verify_clerk_token.
+    clerk_audience: str | None = None
     sentry_dsn: str | None = None
 
     # AI summaries (optional OpenAI-compatible API)

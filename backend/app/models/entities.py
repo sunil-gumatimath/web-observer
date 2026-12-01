@@ -560,6 +560,10 @@ class ApiKey(Base):
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     key_prefix: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
     key_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
+    # Workspace RBAC role this key acts as. Defaults to "admin" so keys created
+    # before roles existed keep their historical power; new keys may opt into a
+    # least-privilege role (e.g. "viewer" for read-only integrations).
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="admin")
     created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )

@@ -49,6 +49,7 @@ def create_api_key(
     workspace_id: uuid.UUID,
     name: str,
     created_by: uuid.UUID | None,
+    role: str = "admin",
 ) -> tuple[ApiKey, str]:
     raw = f"mtw_{secrets.token_urlsafe(32)}"
     prefix = raw[:12]
@@ -58,6 +59,7 @@ def create_api_key(
         key_prefix=prefix,
         key_hash=_hash_key(raw),
         created_by_user_id=created_by,
+        role=role,
     )
     db.add(row)
     db.flush()

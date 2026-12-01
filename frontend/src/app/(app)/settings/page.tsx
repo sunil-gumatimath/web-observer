@@ -350,6 +350,7 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
   const initialDeliveries = readCache<WebhookDelivery[]>(cacheKeys.webhookDeliveries(workspaceId))?.data;
 
   const [apiKeyName, setApiKeyName] = useState("default");
+  const [apiKeyRole, setApiKeyRole] = useState<"viewer" | "member" | "admin">("viewer");
   const [apiKey, setApiKey] = useState<string | null>(null);
   const [apiKeys, setApiKeys] = useState<ApiKeyRow[]>(initialKeys ?? []);
   const [apiKeysLoading, setApiKeysLoading] = useState(false);
@@ -498,6 +499,18 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
               onChange={(e) => setApiKeyName(e.target.value)}
             />
           </div>
+          <div className="min-w-36">
+            <Label htmlFor="key-role">Role</Label>
+            <Select
+              id="key-role"
+              value={apiKeyRole}
+              onChange={(e) => setApiKeyRole(e.target.value as "viewer" | "member" | "admin")}
+            >
+              <option value="viewer">Viewer (read-only)</option>
+              <option value="member">Member</option>
+              <option value="admin">Admin</option>
+            </Select>
+          </div>
           <Button
             type="button"
             disabled={creatingKey || !apiKeyName.trim()}
@@ -505,7 +518,7 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
               setErr(null);
               setCreatingKey(true);
               try {
-                const r = await api.createApiKey(workspaceId, apiKeyName.trim());
+                const r = await api.createApiKey(workspaceId, apiKeyName.trim(), apiKeyRole);
                 setApiKey(r.raw_key);
                 toast.success(
                   "API key created",
@@ -552,6 +565,17 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
                   <div className="flex items-center gap-2">
                     <span className="text-sm font-medium text-[var(--fg)]">{k.name}</span>
                     <span className="font-mono text-xs text-[var(--ink-subtle)]">{k.key_prefix}…</span>
+                    <span
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium uppercase tracking-wide ${
+                        k.role === "admin"
+                          ? "bg-rose-500/15 text-rose-700 dark:text-rose-300"
+                          : k.role === "member"
+                            ? "bg-sky-500/15 text-sky-700 dark:text-sky-300"
+                            : "bg-[var(--surface-3)] text-[var(--ink-subtle)]"
+                      }`}
+                    >
+                      {k.role}
+                    </span>
                   </div>
                   <p className="text-xs text-[var(--ink-subtle)]">
                     Created {new Date(k.created_at).toLocaleDateString()}

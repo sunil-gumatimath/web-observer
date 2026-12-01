@@ -53,12 +53,17 @@ class BulkImportBody(BaseModel):
 
 class ApiKeyCreate(BaseModel):
     name: str = Field(min_length=1, max_length=128)
+    # Workspace RBAC role this key acts as. Defaults to "viewer" (least
+    # privilege); pass "admin" only when the integration genuinely needs write
+    # access. "owner" is not grantable via an API key.
+    role: str = Field(default="viewer", max_length=32, pattern="^(viewer|member|admin)$")
 
 
 class ApiKeyOut(BaseModel):
     id: uuid.UUID
     name: str
     key_prefix: str
+    role: str
     created_at: datetime
     last_used_at: datetime | None
     revoked_at: datetime | None
@@ -436,6 +441,7 @@ def create_key(
         workspace_id=workspace_id,
         name=body.name,
         created_by=principal.user_id,
+        role=body.role,
     )
     write_audit(
         db,
@@ -451,6 +457,7 @@ def create_key(
         id=row.id,
         name=row.name,
         key_prefix=row.key_prefix,
+        role=row.role,
         created_at=row.created_at,
         last_used_at=row.last_used_at,
         revoked_at=row.revoked_at,
