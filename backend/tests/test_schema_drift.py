@@ -19,7 +19,6 @@ from app.models.entities import NotificationChannel
 _LEGACY_TYPE_DRIFT: dict[tuple[str, str], tuple[type, type, int | None]] = {
     # (table, column): (expected_db_type, expected_orm_type, expected_orm_length)
     ("monitors", "brand"): (postgresql.JSON, postgresql.JSONB, None),
-    ("notification_channels", "address"): (sa.TEXT, sa.String, 320),
 }
 _LEGACY_INDEX_DRIFT = frozenset(
     {
