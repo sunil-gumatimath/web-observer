@@ -471,13 +471,19 @@ function MonitorDetailInner() {
 	useEffect(() => {
 		if (loading || !workspaceId) return;
 		const period = shouldPoll ? POLL_MS : IDLE_POLL_MS;
+		let pollInFlight = false;
 		const id = window.setInterval(() => {
 			const streamTrusted =
 				sseLiveRef.current && Date.now() - lastSseAt.current < SSE_STALL_MS;
-			if (streamTrusted) return;
-			void refresh().catch(() => {
-				/* keep polling */
-			});
+			if (streamTrusted || pollInFlight) return;
+			pollInFlight = true;
+			void refresh()
+				.catch(() => {
+					/* keep polling */
+				})
+				.finally(() => {
+					pollInFlight = false;
+				});
 		}, period);
 		return () => window.clearInterval(id);
 	}, [loading, workspaceId, shouldPoll, refresh]);
