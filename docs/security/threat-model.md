@@ -111,7 +111,7 @@ decision is recorded as an ADR.
 **Mitigations:**
 
 - Public pages only  
-- Best-effort robots.txt check with a User-Agent carrying a contact placeholder; a disallow is a soft skip and the fetch proceeds, and several user-driven fetches disable the check  
+- `robots.txt` is not consulted during fetches (`respect_robots` is retained only for API compatibility)  
 - No target-facing backoff; 401/403/429 trigger a paid-provider fallback or, after repeated failures, the generic per-domain circuit; Retry-After is honoured only for outbound webhooks  
 - Automated per-domain rate limiting and circuit breaking; no owner contact or manual kill-switch path  
 

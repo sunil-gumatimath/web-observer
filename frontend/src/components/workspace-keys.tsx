@@ -26,9 +26,11 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
   const [settings, setSettings] = useState<WorkspaceSettings | null>(initialSettings);
   const [catalog, setCatalog] = useState<ModelCatalog | null>(initialCatalog);
   const [llmKey, setLlmKey] = useState("");
+  const [clearLlmKey, setClearLlmKey] = useState(false);
   const [llmBase, setLlmBase] = useState(initialSettings?.llm_api_base ?? "");
   const [llmModel, setLlmModel] = useState(initialSettings?.llm_model ?? "");
   const [resendKey, setResendKey] = useState("");
+  const [clearResendKey, setClearResendKey] = useState(false);
   const [emailFrom, setEmailFrom] = useState(initialSettings?.email_from ?? "");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -128,10 +130,13 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
         // prefilled from settings, so the normal change detection would omit
         // it). This makes the provider choice explicit and backend-validated.
         body.llm_api_base = llmBase.trim() || settings.llm_api_base || undefined;
+      } else if (clearLlmKey && settings.as_llm_api_key) {
+        body.llm_api_key = "";
       }
       if ((llmBase.trim() || "") !== (settings.llm_api_base || "")) body.llm_api_base = llmBase.trim();
       if ((llmModel.trim() || "") !== (settings.llm_model || "")) body.llm_model = llmModel.trim();
-      const hasEffectiveLlmKey = Boolean(llmKey.trim()) || settings.as_llm_api_key;
+      const hasEffectiveLlmKey =
+        Boolean(llmKey.trim()) || (settings.as_llm_api_key && !clearLlmKey);
       const hasLlmOverride = Boolean((body.llm_api_base || "").trim() || (body.llm_model || "").trim());
       if (hasLlmOverride && !hasEffectiveLlmKey) {
         setErr(
@@ -140,11 +145,14 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
         return;
       }
       if (resendKey.trim()) body.resend_api_key = resendKey.trim();
+      else if (clearResendKey && settings.as_resend_api_key) body.resend_api_key = "";
       if ((emailFrom.trim() || "") !== (settings.email_from || "")) body.email_from = emailFrom.trim();
       await api.updateWorkspaceKeys(workspaceId, body);
       setMsg("Keys saved. Note: API keys are never returned by the server.");
       setLlmKey("");
+      setClearLlmKey(false);
       setResendKey("");
+      setClearResendKey(false);
       const fresh = await api.getWorkspaceSettings(workspaceId);
       writeCache(cacheKeys.workspaceSettings(workspaceId), fresh);
       dirtyRef.current = { llmBase: false, llmModel: false, emailFrom: false };
@@ -170,22 +178,62 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
-          <Label>LLM API key</Label>
+          <div className="flex items-center justify-between">
+            <Label>LLM API key</Label>
+            {settings.as_llm_api_key && !llmKey.trim() ? (
+              <button
+                type="button"
+                onClick={() => setClearLlmKey((v) => !v)}
+                className="text-[11px] text-[var(--ink-subtle)] underline hover:text-[var(--danger)]"
+              >
+                {clearLlmKey ? "Undo remove" : "Remove key"}
+              </button>
+            ) : null}
+          </div>
           <Input
             type="password"
-            placeholder={settings.as_llm_api_key ? "•••••••• (set - type to replace)" : "sk-…"}
+            placeholder={
+              clearLlmKey
+                ? "(will be removed on save)"
+                : settings.as_llm_api_key
+                  ? "•••••••• (set - type to replace)"
+                  : "sk-…"
+            }
             value={llmKey}
-            onChange={(e) => setLlmKey(e.target.value)}
+            onChange={(e) => {
+              setLlmKey(e.target.value);
+              if (e.target.value.trim()) setClearLlmKey(false);
+            }}
             autoComplete="off"
           />
         </div>
         <div>
-          <Label>Resend API key (email)</Label>
+          <div className="flex items-center justify-between">
+            <Label>Resend API key (email)</Label>
+            {settings.as_resend_api_key && !resendKey.trim() ? (
+              <button
+                type="button"
+                onClick={() => setClearResendKey((v) => !v)}
+                className="text-[11px] text-[var(--ink-subtle)] underline hover:text-[var(--danger)]"
+              >
+                {clearResendKey ? "Undo remove" : "Remove key"}
+              </button>
+            ) : null}
+          </div>
           <Input
             type="password"
-            placeholder={settings.as_resend_api_key ? "•••••••• (set - type to replace)" : "re_…"}
+            placeholder={
+              clearResendKey
+                ? "(will be removed on save)"
+                : settings.as_resend_api_key
+                  ? "•••••••• (set - type to replace)"
+                  : "re_…"
+            }
             value={resendKey}
-            onChange={(e) => setResendKey(e.target.value)}
+            onChange={(e) => {
+              setResendKey(e.target.value);
+              if (e.target.value.trim()) setClearResendKey(false);
+            }}
             autoComplete="off"
           />
         </div>

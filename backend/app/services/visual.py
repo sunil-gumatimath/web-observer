@@ -660,7 +660,7 @@ def capture_with_provider_fallback(
     clip_selector: str | None = None,
     allow_public_assets: bool = False,
     extract_html: bool = False,
-    max_height_px: int = MAX_SCREENSHOT_HEIGHT_PX,
+    max_height_px: int | None = None,
 ) -> VisualCapture:
     """Capture locally via Playwright, falling back to Context.dev on failure."""
     try:

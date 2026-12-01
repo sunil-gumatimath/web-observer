@@ -120,10 +120,11 @@ def import_monitors(
     settings = get_settings()
     plan = get_plan(workspace)
     result = ImportResult()
-    existing_urls = set(
+    existing_url_list = list(
         db.scalars(select(Monitor.url).where(Monitor.workspace_id == workspace.id)).all()
     )
-    existing_count = len(existing_urls)
+    existing_count = len(existing_url_list)
+    existing_urls = set(existing_url_list)
 
     # Pre-validate candidate non-readme URLs concurrently so large imports do not
     # pay sequential DNS resolution latency row-by-row.

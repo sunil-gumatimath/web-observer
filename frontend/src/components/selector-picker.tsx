@@ -89,8 +89,11 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 
 	useEffect(() => {
 		const host = previewRef.current;
-		if (!host || !html) return;
-		const shadow = shadowRootRef.current ?? host.attachShadow({ mode: "open" });
+		if (!host || !html) {
+			shadowRootRef.current = null;
+			return;
+		}
+		const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
 		shadowRootRef.current = shadow;
 		// Defense-in-depth: strip active/document-level tags so third-party preview
 		// HTML cannot execute scripts, hijack <base>, or leak styles outside shadow DOM.
@@ -100,6 +103,7 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 		shadow.innerHTML = `<style>:host{display:block;all:initial;color:inherit;font:inherit;}</style>${safeHtml}`;
 		return () => {
 			hoveredRef.current = null;
+			shadowRootRef.current = null;
 		};
 	}, [html]);
 
