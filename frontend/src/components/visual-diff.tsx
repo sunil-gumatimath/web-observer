@@ -76,13 +76,13 @@ export function VisualDiff({
   // so a 404 is a normal state, not an edge case.
   const checkAfterRef = useCallback(
     (el: HTMLImageElement | null) => {
-      if (el && el.complete && el.naturalWidth === 0) setFailedSrc(after);
+      if (after && el && el.complete && el.naturalWidth === 0) setFailedSrc(after);
     },
     [after],
   );
   const checkBeforeRef = useCallback(
     (el: HTMLImageElement | null) => {
-      if (el && el.complete && el.naturalWidth === 0) setFailedSrc(before);
+      if (before && el && el.complete && el.naturalWidth === 0) setFailedSrc(before);
     },
     [before],
   );

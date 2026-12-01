@@ -1,7 +1,7 @@
 import { api } from "@/lib/api";
 import { getClerkUserId, setClerkUserId } from "@/lib/auth-token";
 import { config } from "@/lib/config";
-import { clearQueryCache, fetchCached, writeCache } from "@/lib/query-cache";
+import { clearQueryCache, fetchCached, readCache, writeCache } from "@/lib/query-cache";
 
 const STORAGE_KEY = "web_observer_workspace_id";
 const LEGACY_STORAGE_KEY = "mtw_workspace_id";

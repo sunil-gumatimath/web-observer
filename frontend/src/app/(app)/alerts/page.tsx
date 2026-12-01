@@ -337,8 +337,8 @@ export default function AlertsPage() {
 				);
 				try {
 					await api.markChangeRead(workspaceId, alert.id, true);
-					invalidateCache(`alerts:${workspaceId}:`);
-					invalidateCache(cacheKeys.alertsSummary(workspaceId));
+					invalidateCachePrefix(`alerts:${workspaceId}:`);
+					invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
 				} catch {
 					setAlerts((list) => list.map((a) => (a.id === alert.id ? { ...a, is_read: false } : a)));
 					setSummary((prev) => (prev ? { ...prev, unread: prev.unread + 1 } : prev));

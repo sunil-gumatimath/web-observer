@@ -1,7 +1,7 @@
 """Add missing FK and query indexes on high-volume tables.
 
-Revision ID: 019_missing_fk_and_query_indexes
-Revises: 018_normalize_plain_http_js
+Revision ID: 022_missing_fk_and_query_indexes
+Revises: 021_snapshot_parsed_mode
 Create Date: 2026-11-30
 """
 
@@ -9,8 +9,8 @@ from collections.abc import Sequence
 
 from alembic import op
 
-revision: str = "019_missing_fk_and_query_indexes"
-down_revision: str | None = "018_normalize_plain_http_js"
+revision: str = "022_missing_fk_and_query_indexes"
+down_revision: str | None = "021_snapshot_parsed_mode"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
