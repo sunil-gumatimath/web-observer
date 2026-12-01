@@ -24,8 +24,10 @@ Frontend API host: `suited-emu-70.clerk.accounts.dev` (development)
 | ------- | ------ |
 | **Frontend** | `@clerk/nextjs`, `ClerkProvider` in layout, `clerkMiddleware` in `frontend/src/proxy.ts` (Next.js 16's rename of `middleware.ts`), sign-in/up pages |
 | **frontend/.env.local** | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY` (via `clerk env pull`) |
-| **Backend .env** | `CLERK_JWKS_URL`, `CLERK_ISSUER`, `CLERK_SECRET_KEY` for FastAPI JWT verify (set in `backend/.env`) |
+| **Backend .env** | `CLERK_JWKS_URL` and `CLERK_ISSUER` for FastAPI JWT verification (set in `backend/.env`) |
 | **UI** | Sign in / Sign up / UserButton in nav |
+
+The backend declares `CLERK_SECRET_KEY` but does not read it. JWT verification uses the JWKS URL and issuer with RS256.
 
 ### Get the keys
 
@@ -50,7 +52,6 @@ NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
 ```env
 CLERK_JWKS_URL=https://verb-noun-00.clerk.accounts.dev/.well-known/jwks.json
 CLERK_ISSUER=https://verb-noun-00.clerk.accounts.dev
-CLERK_SECRET_KEY=sk_test_...   # optional; email enrichment
 INTERNAL_API_TOKEN=dev-internal-token
 ```
 
@@ -76,7 +77,7 @@ npm run dev
 cd frontend
 clerk env pull --app app_3GJz6qgIFDXNyyMSm9ayJgXpZ6q
 cd ..
-# Update CLERK_ISSUER and CLERK_JWKS_URL in the root .env to match the frontend Clerk instance.
+# Update CLERK_ISSUER and CLERK_JWKS_URL in backend/.env to match the frontend Clerk instance.
 ```
 
 ### Dashboard
@@ -126,7 +127,7 @@ Then wire backend JWKS/issuer:
 
 ```powershell
 cd ..
-# Update CLERK_ISSUER and CLERK_JWKS_URL in the root .env to match the frontend Clerk instance.
+# Update CLERK_ISSUER and CLERK_JWKS_URL in backend/.env to match the frontend Clerk instance.
 ```
 
 Restart frontend and API.
@@ -164,5 +165,5 @@ Switching to Production removes **Development mode**, not always the branding.
 
 ## Related
 
-- [docs/auth-modes.md](../auth-modes.md) — the three credentials the API accepts
-- [docs/local-dev.md](../local-dev.md) — running the stack locally
+- [docs/auth-modes.md](../auth-modes.md): workspace credentials and public token surfaces
+- [docs/local-dev.md](../local-dev.md): running the stack locally

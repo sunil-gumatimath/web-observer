@@ -1,7 +1,7 @@
 import { api } from "@/lib/api";
 import { getClerkUserId, setClerkUserId } from "@/lib/auth-token";
 import { config } from "@/lib/config";
-import { clearQueryCache, fetchCached, writeCache } from "@/lib/query-cache";
+import { clearQueryCache, fetchCached, readCache, writeCache } from "@/lib/query-cache";
 
 const STORAGE_KEY = "web_observer_workspace_id";
 const LEGACY_STORAGE_KEY = "mtw_workspace_id";
@@ -88,7 +88,17 @@ export function invalidateWorkspace(): void {
 
 if (typeof window !== "undefined") {
   window.addEventListener("storage", (e) => {
-    if (e.key === STORAGE_KEY && e.newValue === null) invalidateWorkspace();
+    if (e.key !== STORAGE_KEY) return;
+    if (e.newValue === null) {
+      invalidateWorkspace();
+      return;
+    }
+    const current = readCache<string>("activeWorkspaceId")?.data ?? null;
+    if (e.newValue !== current) {
+      _resetInMemoryWorkspace();
+      writeCache("activeWorkspaceId", e.newValue);
+      workspacePromise = Promise.resolve(e.newValue);
+    }
   });
 }
 

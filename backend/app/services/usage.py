@@ -30,6 +30,13 @@ def get_or_create_counter(
     db: Session, workspace_id: uuid.UUID, *, now: datetime | None = None
 ) -> UsageCounter:
     start = period_start_utc(now)
+    cache = getattr(db, "info", None)
+    cache_key = ("usage_counter", workspace_id, start)
+    if isinstance(cache, dict):
+        cached_counter = cache.get(cache_key)
+        if cached_counter is not None:
+            return cached_counter
+
     if db.get_bind().dialect.name == "postgresql":
         # Upsert on the (workspace_id, period_start) unique constraint: two
         # workers racing on the first check of a day cannot blow up with a
@@ -57,14 +64,19 @@ def get_or_create_counter(
             counter = UsageCounter(workspace_id=workspace_id, period_start=start)
             db.add(counter)
             db.flush()
+        if isinstance(cache, dict):
+            cache[cache_key] = counter
         return counter
     db.flush()
-    return db.execute(
+    counter = db.execute(
         select(UsageCounter).where(
             UsageCounter.workspace_id == workspace_id,
             UsageCounter.period_start == start,
         )
     ).scalar_one()
+    if isinstance(cache, dict):
+        cache[cache_key] = counter
+    return counter
 
 
 def _increment(db: Session, counter: UsageCounter, column: str, n: int) -> UsageCounter:

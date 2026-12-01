@@ -23,6 +23,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import logging
+from functools import lru_cache
 
 from app.config import get_settings
 
@@ -37,13 +38,8 @@ _V1_PREFIX = "enc:v1:"
 _FERNET_PURPOSE = b"web-observer:fernet:workspace-secrets:v2"
 
 
-def _hkdf_key(purpose: bytes) -> bytes | None:
-    """32-byte HKDF-derived key for *purpose*, urlsafe-b64 encoded for Fernet.
-
-    Returns None when the cryptography backend is unavailable (the v1 path in
-    tests monkeypatches ``_fernet`` anyway; hashing purposes use
-    :func:`derive_purpose_key` which has a fallback).
-    """
+@lru_cache(maxsize=16)
+def _derive_hkdf_cached(secret_key: str, purpose: bytes) -> bytes | None:
     try:
         from cryptography.hazmat.primitives import hashes
         from cryptography.hazmat.primitives.kdf.hkdf import HKDF
@@ -55,7 +51,17 @@ def _hkdf_key(purpose: bytes) -> bytes | None:
         salt=None,
         info=purpose,
     )
-    return hkdf.derive(get_settings().secret_key.encode())
+    return hkdf.derive(secret_key.encode())
+
+
+def _hkdf_key(purpose: bytes) -> bytes | None:
+    """32-byte HKDF-derived key for *purpose*, urlsafe-b64 encoded for Fernet.
+
+    Returns None when the cryptography backend is unavailable (the v1 path in
+    tests monkeypatches ``_fernet`` anyway; hashing purposes use
+    :func:`derive_purpose_key` which has a fallback).
+    """
+    return _derive_hkdf_cached(get_settings().secret_key, purpose)
 
 
 def derive_purpose_key(purpose: bytes) -> bytes:

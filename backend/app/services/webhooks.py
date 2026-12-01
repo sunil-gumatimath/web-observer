@@ -47,24 +47,34 @@ def enqueue_change_webhooks(
             WebhookEndpoint.enabled.is_(True),
         )
     ).all()
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    dialect_name = getattr(getattr(db.get_bind(), "dialect", None), "name", None)
+    dialect_insert = sqlite_insert if dialect_name == "sqlite" else pg_insert
+
     ids: list[uuid.UUID] = []
     for ep in endpoints:
         idem = f"{idempotency_base}:endpoint:{ep.id}"
-        existing = db.scalar(select(WebhookDelivery).where(WebhookDelivery.idempotency_key == idem))
-        if existing is not None:
-            continue
-        delivery = WebhookDelivery(
-            endpoint_id=ep.id,
-            workspace_id=workspace_id,
-            event_type=event_type,
-            payload=payload,
-            status="pending",
-            attempts=0,
-            idempotency_key=idem,
+        stmt = (
+            dialect_insert(WebhookDelivery)
+            .values(
+                id=uuid.uuid4(),
+                endpoint_id=ep.id,
+                workspace_id=workspace_id,
+                event_type=event_type,
+                payload=payload,
+                status="pending",
+                attempts=0,
+                idempotency_key=idem,
+            )
+            .on_conflict_do_nothing(index_elements=["idempotency_key"])
+            .returning(WebhookDelivery.id)
         )
-        db.add(delivery)
-        db.flush()
-        ids.append(delivery.id)
+        with db.begin_nested():
+            inserted_id = db.execute(stmt).scalar_one_or_none()
+        if inserted_id is not None:
+            ids.append(inserted_id)
     return ids
 
 
@@ -188,7 +198,7 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
     # SSRF validation at delivery time: block private/internal targets before
     # making the outbound request.
     try:
-        validate_url_for_fetch(endpoint.url, resolve_dns=True)
+        validated = validate_url_for_fetch(endpoint.url, resolve_dns=True)
     except SSRFError as exc:
         delivery.status = "failed"
         delivery.last_error = f"blocked_address: {exc}"[:2000]
@@ -202,23 +212,35 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         return
 
     try:
-        validated = validate_url_for_fetch(endpoint.url, resolve_dns=True)
         hostname = httpx.URL(endpoint.url).host
-        transport = PinnedIPTransport(
-            pinned_ip=validated.resolved_ips[0],
-            server_hostname=hostname,
-        )
-        with httpx.Client(transport=transport, timeout=15.0, follow_redirects=False) as client:
-            resp = client.post(
-                endpoint.url,
-                content=body,
-                headers={
-                    "Content-Type": "application/json",
-                    "X-MTW-Timestamp": ts,
-                    "X-MTW-Signature": sig,
-                    "User-Agent": "WebObserver-Webhooks/1.0",
-                },
+        resp: httpx.Response | None = None
+        last_connect_exc: Exception | None = None
+        for ip in validated.resolved_ips:
+            transport = PinnedIPTransport(
+                pinned_ip=ip,
+                server_hostname=hostname,
             )
+            try:
+                with httpx.Client(
+                    transport=transport, timeout=15.0, follow_redirects=False
+                ) as client:
+                    resp = client.post(
+                        endpoint.url,
+                        content=body,
+                        headers={
+                            "Content-Type": "application/json",
+                            "X-MTW-Timestamp": ts,
+                            "X-MTW-Signature": sig,
+                            "User-Agent": "WebObserver-Webhooks/1.0",
+                        },
+                    )
+                break
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+                last_connect_exc = exc
+                continue
+        if resp is None:
+            assert last_connect_exc is not None
+            raise last_connect_exc
         delivery.response_code = resp.status_code
         if 200 <= resp.status_code < 300:
             delivery.status = "sent"

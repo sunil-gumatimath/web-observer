@@ -88,7 +88,7 @@ export function renderInlineMarkdown(text: string, baseUrl?: string): React.Reac
       if (m) {
         const label = m[1]?.trim() || m[2];
         const href = resolveImageUrl(m[2], baseUrl) || m[2];
-        const isSafe = /^https?:\/\//i.test(href) || href.startsWith("/");
+        const isSafe = /^https?:\/\//i.test(href) || /^\/(?!\/)/.test(href);
         if (isSafe) {
           nodes.push(
             <a
@@ -155,8 +155,7 @@ type Block =
   | { type: "image"; alt: string; src: string }
   | { type: "paragraph"; text: string };
 
-function parseBlocks(raw: string): Block[] {
-  const text = prepareReadableText(raw);
+function parseBlocks(text: string): Block[] {
   const lines = text.split("\n");
   const blocks: Block[] = [];
   let i = 0;
@@ -327,7 +326,7 @@ export function ReadableContent({
   const displayText = expanded || !needsTruncate ? prepared : prepared.slice(0, maxChars).trimEnd();
   const rawDisplayText = expanded || rawText.length <= maxChars ? rawText : rawText.slice(0, maxChars).trimEnd();
   const blocks = useMemo(() => parseBlocks(displayText), [displayText]);
-  const wordCount = prepared.split(/\s+/).filter(Boolean).length;
+  const wordCount = useMemo(() => prepared.split(/\s+/).filter(Boolean).length, [prepared]);
 
   function handleCopy() {
     const toCopy = viewMode === "raw" ? rawText : prepared;

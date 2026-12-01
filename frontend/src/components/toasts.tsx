@@ -31,12 +31,17 @@ const ToastContext = createContext<ToastContextValue | null>(null);
 
 const AUTO_DISMISS_MS = 4200;
 
+const noop = () => {};
+const NOOP_TOAST: ToastContextValue = {
+  push: noop,
+  success: noop,
+  error: noop,
+  info: noop,
+};
+
 export function useToast(): ToastContextValue {
   const ctx = useContext(ToastContext);
-  if (ctx) return ctx;
-  // Safe no-op outside provider (e.g. static prerender) so callers never crash.
-  const noop = () => {};
-  return { push: noop, success: noop, error: noop, info: noop };
+  return ctx ?? NOOP_TOAST;
 }
 
 const toneStyles: Record<ToastTone, string> = {

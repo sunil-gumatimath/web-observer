@@ -10,6 +10,7 @@ import hashlib
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -295,17 +296,28 @@ def _format_brand(brand: dict | None) -> str:
 # Dedup cache: diff_hash -> (AIEnrichment, expiry)
 
 _DEDUP_CACHE: dict[str, tuple[AIEnrichment, datetime]] = {}
+_DEDUP_LOCK = threading.Lock()
+_REDIS_CLIENT_LOCK = threading.Lock()
+_REDIS_CLIENT = None
+_REDIS_CLIENT_URL: str | None = None
 
 
 def _redis_client():
+    global _REDIS_CLIENT, _REDIS_CLIENT_URL
     try:
         import redis
 
         settings = get_settings()
-        if settings.redis_url:
-            return redis.Redis.from_url(
-                settings.redis_url, decode_responses=True, socket_connect_timeout=0.5
-            )
+        url = settings.redis_url
+        if not url:
+            return None
+        with _REDIS_CLIENT_LOCK:
+            if _REDIS_CLIENT is None or _REDIS_CLIENT_URL != url:
+                _REDIS_CLIENT = redis.Redis.from_url(
+                    url, decode_responses=True, socket_connect_timeout=0.5
+                )
+                _REDIS_CLIENT_URL = url
+            return _REDIS_CLIENT
     except Exception:
         pass
     return None
@@ -380,13 +392,14 @@ def _dedup_get(key: str) -> AIEnrichment | None:
         logger.debug("redis_dedup_get_error key=%s error=%s", key, exc)
 
     # 2. Check local in-memory dict
-    entry = _DEDUP_CACHE.get(key)
-    if not entry:
-        return None
-    enrichment, expiry = entry
-    if datetime.now(UTC) > expiry:
-        _DEDUP_CACHE.pop(key, None)
-        return None
+    with _DEDUP_LOCK:
+        entry = _DEDUP_CACHE.get(key)
+        if not entry:
+            return None
+        enrichment, expiry = entry
+        if datetime.now(UTC) > expiry:
+            _DEDUP_CACHE.pop(key, None)
+            return None
     # return copy to avoid mutation
     return AIEnrichment(
         summary=enrichment.summary,
@@ -432,10 +445,11 @@ def _dedup_set(key: str, enrichment: AIEnrichment) -> None:
 
     # 2. Save to local in-memory dict
     expiry = datetime.now(UTC) + timedelta(seconds=ttl)
-    if len(_DEDUP_CACHE) > 512:
-        oldest = min(_DEDUP_CACHE.items(), key=lambda kv: kv[1][1])
-        _DEDUP_CACHE.pop(oldest[0], None)
-    _DEDUP_CACHE[key] = (enrichment, expiry)
+    with _DEDUP_LOCK:
+        if len(_DEDUP_CACHE) > 512:
+            oldest = min(_DEDUP_CACHE.items(), key=lambda kv: kv[1][1])
+            _DEDUP_CACHE.pop(oldest[0], None)
+        _DEDUP_CACHE[key] = (enrichment, expiry)
 
 
 def _system_prompt(*, mode: str, has_watch: bool, has_semantic: bool = False) -> str:
@@ -668,11 +682,11 @@ def _post_with_retries(
             if resp.status_code == 429 or 500 <= resp.status_code < 600:
                 if attempt < max_attempts - 1:
                     wait = backoffs[min(attempt, len(backoffs) - 1)]
-                    # respect Retry-After if present
+                    # respect Retry-After if present, capped so workers never stall
                     try:
                         ra = resp.headers.get("retry-after")
                         if ra and ra.isdigit():
-                            wait = max(wait, int(ra))
+                            wait = min(max(wait, int(ra)), 10.0)
                     except Exception as ra_exc:  # noqa: BLE001
                         logger.debug("retry_after_header_parse_failed error=%s", ra_exc)
                     time.sleep(wait)

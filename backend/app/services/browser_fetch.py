@@ -118,7 +118,9 @@ def _fetch_url_browser_inline(
                         # origins are blocked so they cannot become SSRF pivots.
                         if not is_same_browser_host(request.url, validated.hostname):
                             return route.abort()
-                        validate_url_for_fetch(request.url, resolve_dns=True)
+                        # Same-host subresources are already DNS-pinned by Chromium's
+                        # --host-resolver-rules; skip redundant blocking DNS lookups.
+                        validate_url_for_fetch(request.url, resolve_dns=False)
                     except SSRFError:
                         return route.abort()
                     return route.continue_()

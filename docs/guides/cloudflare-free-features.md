@@ -2,20 +2,22 @@
 
 Web Observer uses a set of Cloudflare free-tier features. Every one of them is
 opt-in, runs at $0 under the free quota, and can be switched off independently
-by unsetting its env var. Most are **not active in a fresh checkout**: the
-shipped configs leave tokens/hostnames empty (or routes commented), so nothing
-reaches the edge until you configure it. The two Workers have extra caveats —
-see §4 and §6 below.
+by unsetting its env var. The only live runtime is local Docker, which does not
+include a Cloudflare Worker, so requests pass through by default in a fresh
+setup. The shipped `workers/share-cache/wrangler.toml` hard-codes a third-party
+hostname and `zone_id` that this project does not own. Treat both as stale
+placeholders and replace them with a domain you control before any deployment.
+The two Workers have extra caveats, see §4 and §6 below.
 
 | Feature | What it does here | Needs | Guide |
 | ------- | ----------------- | ----- | ----- |
-| **R2 Object Storage** | Stores raw HTML snapshots, normalized text, brand assets and screenshots (`STORAGE_BACKEND=s3`) — 10 GB free, zero egress | `S3_*` | §1 below |
+| **R2 Object Storage** | Stores raw HTML snapshots, normalized text, brand assets and screenshots (`STORAGE_BACKEND=s3`), 10 GB free, zero egress | `S3_*` | §1 below |
 | **R2 screenshot bucket** | Puts screenshots in a *separate* public bucket so they can be served from a CDN domain instead of the API proxy | `S3_SCREENSHOT_BUCKET` + `NEXT_PUBLIC_SCREENSHOT_CDN_URL` | below |
 | **Browser Rendering** | Edge Chromium used **only as a failover** when a local Playwright fetch fails | `CLOUDFLARE_BROWSER_URL` + `CLOUDFLARE_BROWSER_TOKEN` | below |
 | **URL Scanner** | Backs the `security_scan` monitoring mode (verdict / categories / tech stack) | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN` | below |
 | **Web Analytics** | Cookie-less, no-individual-tracking beacon on the Next.js UI | `NEXT_PUBLIC_CF_BEACON_TOKEN` | §3 below |
 | **Cloudflare Tunnel** | Exposes the local stack publicly without port-forwarding | connector token | below |
-| **Workers** | `browser-failover` (edge browser; dormant where `workers.dev` is blocked) and `share-cache` (edge cache for share pages; caches nothing until `CACHE_HOST` is set and routes are enabled) | Wrangler deploy + configuration | §4 / §6 |
+| **Workers** | `browser-failover` (edge browser, dormant where `workers.dev` is blocked) and `share-cache` (edge cache for share pages, not deployed for this project) | Wrangler deploy + configuration | §4 / §6 |
 
 Account-level features work regardless of whether a domain is attached. The
 zone-level ones (Tunnel hostnames, Cache Rules, WAF, Zero Trust Access) need a
@@ -25,7 +27,7 @@ zone you control.
 
 ## 1. R2 snapshots
 
-Raw HTML snapshots live in Cloudflare R2 via boto3 — no code change needed,
+Raw HTML snapshots live in Cloudflare R2 via boto3, no code change needed,
 only env + secrets (`backend/app/services/storage.py`,
 `backend/app/config.py`).
 
@@ -35,7 +37,7 @@ From Cloudflare dashboard → R2:
 
 | Secret / var | Where to get it |
 | --- | --- |
-| `S3_ENDPOINT_URL` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com` — R2 → Overview shows Account ID |
+| `S3_ENDPOINT_URL` | `https://<ACCOUNT_ID>.r2.cloudflarestorage.com`, R2 → Overview shows Account ID |
 | `S3_ACCESS_KEY` | R2 → Manage R2 API Tokens → Create token (Object Read & Write, scope to bucket) → Access Key ID |
 | `S3_SECRET_KEY` | Same token → Secret Access Key (shown once, store it) |
 | `S3_BUCKET` | R2 → Create bucket, e.g. `monitor-snapshots` (plain env, not secret, but keep it alongside your other secrets) |
@@ -51,7 +53,7 @@ From Cloudflare dashboard → R2:
    - TTL: no expiry (or 1 year + rotate)
 3. Copy Account ID, Access Key ID, Secret.
 
-Create the token with a **1-year TTL** and rotate it before it expires — when
+Create the token with a **1-year TTL** and rotate it before it expires, when
 the token dies, snapshot writes start failing with `Unauthorized` and runs are
 marked failed. On auth failure snapshots raise `StorageError` and never fall
 back to local disk silently, so a dead token is loud rather than subtle.
@@ -102,17 +104,17 @@ NEXT_PUBLIC_SCREENSHOT_CDN_URL=https://screenshots.example.com
 ```
 
 The backend routes any object whose key starts with `screenshots/` to
-`S3_SCREENSHOT_BUCKET` and everything else to `S3_BUCKET` — the choice is per
+`S3_SCREENSHOT_BUCKET` and everything else to `S3_BUCKET`, the choice is per
 key, not per process (`backend/app/services/storage.py`). Bind the bucket's
 custom domain to `NEXT_PUBLIC_SCREENSHOT_CDN_URL` and the frontend serves
 screenshots straight from the CDN.
 
 The API proxy stays in place as a fallback, so leaving `NEXT_PUBLIC_SCREENSHOT_CDN_URL`
-unset is a valid configuration — you just pay the API hop.
+unset is a valid configuration; the request goes through the API proxy.
 
 ## 3. Web Analytics
 
-Cloudflare Web Analytics reports anonymous usage of the UI — free,
+Cloudflare Web Analytics reports anonymous usage of the UI, free,
 cookie-less, and with no individual-visitor tracking. The feature is **off by
 default**: the beacon component renders `null` when no token is configured, so
 the app makes **zero** analytics network calls until you opt in.
@@ -122,14 +124,14 @@ the app makes **zero** analytics network calls until you opt in.
 | Cookies | **None** |
 | Cross-site tracking | **None** |
 | Fingerprinting | **None** |
-| Personal data | **None** — no IP addresses, no user agents stored |
+| Personal data | **None**, no IP addresses, no user agents stored |
 | Data retention | 24 hours, aggregated |
 
 It reports aggregate page views, unique visitors, referrers, and Core Web
 Vitals (LCP, CLS, INP) for the hostname the script is served from. Because it
 is aggregate-only, it tells you *how many* people used a page, not *who* they
 are. It never sees monitor URLs, workspace data, or anything the backend
-stores — the beacon only fires on page loads of the frontend.
+stores, the beacon only fires on page loads of the frontend.
 
 ### Turn it on
 
@@ -146,7 +148,7 @@ NEXT_PUBLIC_CF_BEACON_TOKEN=<token from the dashboard>
 Then restart the stack and load the UI. Check **Web Analytics → your site** in
 the dashboard after a minute or two. In the browser, the network tab should
 show a request to `static.cloudflareinsights.com/beacon.min.js` and a beacon
-POST — that request is the proof the token took effect.
+POST, that request is the proof the token took effect.
 
 ### Turn it off
 
@@ -163,7 +165,7 @@ short-circuits on an empty token, so no script is injected at all.
 
 The component uses `next/script` with `strategy="lazyOnload"`, so the beacon
 loads *after* the app is interactive and stays out of the critical rendering
-path — the same defer-first behaviour as Cloudflare's official snippet.
+path, the same defer-first behaviour as Cloudflare's official snippet.
 
 ### Notes
 
@@ -174,7 +176,7 @@ path — the same defer-first behaviour as Cloudflare's official snippet.
   only analytics-shaped endpoint in the API is `GET /metrics`, which serves
   Prometheus-compatible metrics for *your own* monitoring and is unrelated to
   Web Analytics.
-- **Self-hosting your own analytics** (e.g. Umami, Plausible) works too — the
+- **Self-hosting your own analytics** (e.g. Umami, Plausible) works too, the
   component is the only place a third-party script is injected, so swapping it
   is a one-file change.
 - The beacon is loaded from `static.cloudflareinsights.com`. If you run the
@@ -186,7 +188,7 @@ Local Playwright is **always the primary path**. The edge browser is only
 consulted after a local browser fetch has actually failed, because the free
 tier allows roughly 10 minutes of browser time per UTC day.
 
-```
+```text
 js_required monitor
       |
       v
@@ -234,7 +236,7 @@ Notes:
   that allow `workers.dev` and after the Worker is deployed with its bindings.
 - Some networks block `*.workers.dev` at the TCP/SNI level. If the failover
   fails fast with a connection error and local Playwright works fine, that is
-  the cause — the failover engages on networks that allow it.
+  the cause, the failover engages on networks that allow it.
 - Covered by `backend/tests/test_browser_failover.py`.
 
 ## 5. Cloudflare URL Scanner (`security_scan` mode)
@@ -251,12 +253,12 @@ category, tag, certificate, ASN and technology-stack changes on the URL. The
 mode diffs a deterministic one-fact-per-line digest, so an alert says exactly
 which fact moved.
 
-Without a token the check **fails with a clear error** — it never silently
+Without a token the check **fails with a clear error**, it never silently
 passes, so a misconfigured monitor is visible in the Logs page.
 
 Keep the interval daily or slower: each check is a real edge scan.
 Cloudflare may also refuse a scan with error 5021 ("hostname was recently
-scanned or too many scans to hostname"). This happens for very popular
+scanned or too many scans to hostname"). This happens for popular
 hostnames such as `example.com`; the run fails with that message in the Logs
 page and the next scheduled run tries again. Use a real site for smoke tests.
 Mode reference: [monitoring-modes.md](monitoring-modes.md).
@@ -265,22 +267,26 @@ Mode reference: [monitoring-modes.md](monitoring-modes.md).
 
 `workers/share-cache/` is a Worker that *can* cache `/share/` and
 `/_next/static/` on the edge. It complements zone-level Cache Rules with
-explicit cache-key scope and TTL trimming. **It is configured but not active by
-default:** the Worker fails closed and caches nothing unless the request
-hostname matches `CACHE_HOST` (`workers/share-cache/src/index.js:18-24`), and
-the shipped `workers/share-cache/wrangler.toml` leaves `CACHE_HOST = ""` with
-its `routes` lines commented out.
+explicit cache-key scope and TTL trimming. **It is not deployed for this
+project.** The only live runtime is local Docker, which does not include the
+Worker, so requests pass through unchanged. The shipped
+`workers/share-cache/wrangler.toml` hard-codes `app.sunilted.qzz.io` as
+`CACHE_HOST` and in its `routes` entries, along with a `zone_id`. That
+hostname and zone belong to a third party, so replace both with values for a
+domain you control before any deployment. The Worker also fails closed: it
+caches only requests whose hostname matches `CACHE_HOST` and whose path starts
+with `/share/` or `/_next/static/` (`workers/share-cache/src/index.js:18-24`).
 
 ```bash
 cd workers/share-cache
 npx wrangler deploy
 ```
 
-It runs standalone on `workers.dev` today, where it passes every request
-straight through. To put it in front of a real hostname, uncomment the `routes`
-in `wrangler.toml`, set `CACHE_HOST` to that hostname, and redeploy — only then
-does caching begin. Free-tier Worker limits (100k req/day, 10 ms CPU) are far
-beyond what a read-only cache interceptor needs.
+Replace the stale hostname and `zone_id` in `wrangler.toml` with values for a
+domain you control, then deploy the Worker to that hostname. Caching begins
+only once requests actually reach the deployed Worker. Until then it does
+nothing for this project. Free-tier Worker limits (100k req/day, 10 ms CPU) are
+far beyond what a read-only cache interceptor needs.
 
 ## 7. Cloudflare Tunnel (optional)
 
@@ -314,9 +320,9 @@ CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,https://app.your-domain
 With the stack running in Docker, edits to `backend/.env` or `frontend/.env.local` take effect on `./scripts/docker-up.sh up -d --build --force-recreate`.
 
 Security note: a tunnel makes the dev machine reachable from the internet.
-The API keeps its normal auth (Clerk JWT / internal dev token) and
-`APP_ENV=production` guards — treat the public hostnames as production and
-drop the internal-token mode before sharing links.
+The API keeps its normal auth (Clerk JWT or the internal token) and
+`APP_ENV=production` guards. Treat the public hostnames as production, pin a
+real `INTERNAL_API_TOKEN`, and do not use the development placeholder.
 
 ---
 
@@ -326,12 +332,12 @@ drop the internal-token mode before sharing links.
 | ------------------ | ------ |
 | Zero Trust Access | Account-level only; the API is deliberately **not** behind Access, because a login wall in front of every cross-origin call the UI makes would break the app. Gate the UI hostname only. |
 | Cache Rules | Optional zone-level TTLs for `/share/*`, Next.js static assets and the screenshots CDN. The `share-cache` Worker is the code-level complement. |
-| WAF / Bot Fight Mode | Optional zone-level rules. Note the backend's `/internal/*` routes are dev-only and should be blocked at the edge. |
-| Turnstile | A widget exists on the account, but there is **no public form to protect** and no backend `siteverify` call. The fetcher only *detects* Turnstile challenge markers. Empty keys = feature off. |
-| Active share-page edge cache | The `share-cache` Worker is deployed to `workers.dev` with `CACHE_HOST = ""` and no routes, so it passes through without caching. Enable per §6. |
+| WAF / Bot Fight Mode | Optional zone-level rules. The `/api/v1/internal/*` routes are gated by `X-Internal-Token` in every environment, and production requires a pinned `INTERNAL_API_TOKEN` (`backend/app/config.py`), so blocking them at the edge is an extra layer, not the only control. |
+| Turnstile | There is **no public form to protect** and no backend `siteverify` call. `TURNSTILE_SITEKEY` and `TURNSTILE_SECRET_KEY` appear in `.env.example`, but `backend/app/config.py` defines no matching Settings fields, so those values are ignored. The only code path is challenge detection in `backend/app/services/fetcher.py:28`, which recognizes Turnstile markers in fetched pages. |
+| Active share-page edge cache | The `share-cache` Worker is not deployed for this project, so there is no edge caching. Its `wrangler.toml` currently hard-codes a third-party hostname and `zone_id`; replace them per §6 before deploying. |
 | D1, Queues, Cron + Hyperdrive, Pages | Not used. |
 
 ## Related
 
-- [docs/guides/monitoring-modes.md](monitoring-modes.md) — the `security_scan` mode
-- [docs/architecture.md](../architecture.md) — where the edge tier sits in the system
+- [docs/guides/monitoring-modes.md](monitoring-modes.md), the `security_scan` mode
+- [docs/architecture.md](../architecture.md), where the edge tier sits in the system

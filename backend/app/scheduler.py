@@ -15,6 +15,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.db import SessionLocal
@@ -148,39 +149,87 @@ def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
             .with_for_update(skip_locked=True)
         ).all()
 
+        due_ids = [m.id for m in due]
+        use_batch = isinstance(db, Session)
+        active_monitor_ids: set[uuid.UUID] = set()
+        existing_idem_keys: set[str] = set()
+        if use_batch and due_ids:
+            active_monitor_ids = set(
+                db.scalars(
+                    select(MonitorRun.monitor_id).where(
+                        MonitorRun.monitor_id.in_(due_ids),
+                        MonitorRun.status.in_(
+                            [
+                                RunStatus.SCHEDULED.value,
+                                RunStatus.QUEUED.value,
+                                RunStatus.RUNNING.value,
+                            ]
+                        ),
+                    )
+                ).all()
+            )
+            candidate_keys = [
+                f"{m.id}:{int(_claim_slot(now, m.schedule_interval_minutes, timezone=getattr(m, 'timezone', None) or 'UTC').timestamp())}"
+                for m in due
+                if m.id not in active_monitor_ids
+            ]
+            if candidate_keys:
+                existing_idem_keys = set(
+                    db.scalars(
+                        select(MonitorRun.idempotency_key).where(
+                            MonitorRun.idempotency_key.in_(candidate_keys)
+                        )
+                    ).all()
+                )
+
+        # Cache per-workspace quota checks within this batch.
+        quota_results: dict[uuid.UUID, bool] = {}
+
         claimed: list[tuple[uuid.UUID, bool]] = []
         for monitor in due:
             # Skip if an active run already exists
-            active = db.scalar(
-                select(MonitorRun.id)
-                .where(
-                    MonitorRun.monitor_id == monitor.id,
-                    MonitorRun.status.in_(
-                        [
-                            RunStatus.SCHEDULED.value,
-                            RunStatus.QUEUED.value,
-                            RunStatus.RUNNING.value,
-                        ]
-                    ),
+            if use_batch:
+                has_active = monitor.id in active_monitor_ids
+            else:
+                has_active = (
+                    db.scalar(
+                        select(MonitorRun.id)
+                        .where(
+                            MonitorRun.monitor_id == monitor.id,
+                            MonitorRun.status.in_(
+                                [
+                                    RunStatus.SCHEDULED.value,
+                                    RunStatus.QUEUED.value,
+                                    RunStatus.RUNNING.value,
+                                ]
+                            ),
+                        )
+                        .limit(1)
+                    )
+                    is not None
                 )
-                .limit(1)
-            )
-            if active is not None:
+            if has_active:
                 # Push next_run slightly to avoid tight loop and release lease immediately
                 monitor.next_run_at = now + timedelta(seconds=30)
                 monitor.lease_owner = None
                 monitor.lease_expires_at = None
                 continue
 
-            try:
-                # Savepoint: assert_can_run_check can INSERT a UsageCounter,
-                # and although the counter insert is now upsert-safe
-                # (ON CONFLICT DO NOTHING), any failure inside the
-                # lock-holding claim transaction must roll back only this
-                # monitor's work, not the whole batch.
-                with db.begin_nested():
-                    assert_can_run_check(db, monitor.workspace_id)
-            except QuotaExceeded:
+            ws_ok = quota_results.get(monitor.workspace_id)
+            if ws_ok is None:
+                try:
+                    # Savepoint: assert_can_run_check can INSERT a UsageCounter,
+                    # and although the counter insert is now upsert-safe
+                    # (ON CONFLICT DO NOTHING), any failure inside the
+                    # lock-holding claim transaction must roll back only this
+                    # monitor's work, not the whole batch.
+                    with db.begin_nested():
+                        assert_can_run_check(db, monitor.workspace_id)
+                    ws_ok = True
+                except QuotaExceeded:
+                    ws_ok = False
+                quota_results[monitor.workspace_id] = ws_ok
+            if not ws_ok:
                 logger.warning(
                     "quota_exceeded workspace_id=%s monitor_id=%s", monitor.workspace_id, monitor.id
                 )
@@ -201,15 +250,22 @@ def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
             # existence check below) collapses duplicates into ONE queued run.
             slot = _claim_slot(now, monitor.schedule_interval_minutes, timezone=tz_name)
             idempotency_key = f"{monitor.id}:{int(slot.timestamp())}"
-            existing_id = db.scalar(
-                select(MonitorRun.id).where(MonitorRun.idempotency_key == idempotency_key).limit(1)
-            )
-            if existing_id is not None:
+            if use_batch:
+                is_duplicate = idempotency_key in existing_idem_keys
+            else:
+                is_duplicate = (
+                    db.scalar(
+                        select(MonitorRun.id)
+                        .where(MonitorRun.idempotency_key == idempotency_key)
+                        .limit(1)
+                    )
+                    is not None
+                )
+            if is_duplicate:
                 logger.info(
-                    "duplicate_claim_skipped monitor_id=%s slot=%s run_id=%s",
+                    "duplicate_claim_skipped monitor_id=%s slot=%s",
                     monitor.id,
                     slot.isoformat(),
-                    existing_id,
                 )
                 continue
             run = MonitorRun(

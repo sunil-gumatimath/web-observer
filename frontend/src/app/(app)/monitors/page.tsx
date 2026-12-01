@@ -23,7 +23,7 @@ import { relativeTime } from "@/lib/format";
 import { MONITOR_MODE_OPTIONS } from "@/lib/modes";
 import type { Monitor, MonitorMode } from "@/lib/types";
 import { ensureWorkspace } from "@/lib/workspace";
-import { fetchCached, readCache } from "@/lib/query-cache";
+import { fetchCached, invalidateCachePrefix, readCache } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
 import { exportFileName, triggerBlobDownload } from "@/lib/download";
@@ -170,6 +170,11 @@ export default function MonitorsPage() {
 		try {
 			const ws = await ensureWorkspace();
 			await api.bulkAction(ws, { monitor_ids: Array.from(selected), action });
+			invalidateCachePrefix(cacheKeys.usage(ws));
+			invalidateCachePrefix(`alerts:${ws}:`);
+			invalidateCachePrefix(cacheKeys.alertsSummary(ws));
+			invalidateCachePrefix(`activity:${ws}:`);
+			invalidateCachePrefix(`runLogs:${ws}:`);
 			const list = await fetchCached(
 				cacheKeys.monitors(ws),
 				() => api.listMonitors(ws),

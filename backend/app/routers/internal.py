@@ -27,7 +27,8 @@ def require_internal_token(x_internal_token: str | None = Header(default=None)) 
     # Never authenticate against an empty configured token: that would make an
     # absent header ("" == "") a valid credential.
     if not settings.internal_api_token or not hmac.compare_digest(
-        x_internal_token or "", settings.internal_api_token
+        (x_internal_token or "").encode("utf-8"),
+        settings.internal_api_token.encode("utf-8"),
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid internal token"

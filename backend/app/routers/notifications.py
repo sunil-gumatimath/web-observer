@@ -56,14 +56,15 @@ def list_notification_channels(
 
 
 def _validate_channel_address(channel_type: str, address: str) -> None:
-    if channel_type == "email":
+    normalized = channel_type.lower()
+    if normalized == "email":
         try:
             validate_email_address(address)
         except ValidationError as exc:
             raise HTTPException(status_code=422, detail="valid email address required") from exc
         return
-    if channel_type not in ("slack", "discord"):
-        return
+    if normalized not in ("slack", "discord"):
+        raise HTTPException(status_code=422, detail="Unsupported notification channel type")
     if not address.startswith("https://"):
         raise HTTPException(status_code=400, detail="Webhook address must be an https URL")
     try:

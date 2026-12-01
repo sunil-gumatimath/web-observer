@@ -19,6 +19,7 @@ import asyncio
 import json
 import logging
 import re
+import threading
 import time
 import uuid
 from typing import Any
@@ -61,6 +62,7 @@ _async_url_override: str | None = None
 _sync_client: Any = None
 _sync_client_built = False
 _sync_unavailable_until = 0.0
+_sync_lock = threading.Lock()
 _hooks_installed = False
 
 
@@ -86,11 +88,12 @@ def reset_caches() -> None:
     client, the circuit-breaker deadline and the remembered loopback URL) that
     would otherwise leak between test cases.
     """
-    global _sync_client, _sync_unavailable_until, _async_url_override
-    _sync_client = None
-    _sync_client_built = False
-    _sync_unavailable_until = 0.0
-    _async_url_override = None
+    global _sync_client, _sync_client_built, _sync_unavailable_until, _async_url_override
+    with _sync_lock:
+        _sync_client = None
+        _sync_client_built = False
+        _sync_unavailable_until = 0.0
+        _async_url_override = None
 
 
 def _get_sync_client() -> Any:
@@ -98,26 +101,29 @@ def _get_sync_client() -> Any:
     global _sync_client, _sync_client_built
     if _sync_client_built:
         return _sync_client
-    import redis
+    with _sync_lock:
+        if _sync_client_built:
+            return _sync_client
+        import redis
 
-    settings = get_settings()
-    client = redis.Redis.from_url(
-        settings.redis_url,
-        socket_connect_timeout=1,  # fail fast: this runs inside DB flushes
-        socket_timeout=1,
-        health_check_interval=30,
-        decode_responses=True,
-    )
-    # A quick PING decides availability without blocking a flush on a cold
-    # connection; Redis being down is common in dev and flaky in prod.
-    try:
-        client.ping()
-    except Exception:  # noqa: BLE001
-        client.close()
-        client = None
-    _sync_client = client
-    _sync_client_built = True
-    return client
+        settings = get_settings()
+        client = redis.Redis.from_url(
+            settings.redis_url,
+            socket_connect_timeout=1,  # fail fast: this runs inside DB flushes
+            socket_timeout=1,
+            health_check_interval=30,
+            decode_responses=True,
+        )
+        # A quick PING decides availability without blocking a flush on a cold
+        # connection; Redis being down is common in dev and flaky in prod.
+        try:
+            client.ping()
+        except Exception:  # noqa: BLE001
+            client.close()
+            client = None
+        _sync_client = client
+        _sync_client_built = True
+        return client
 
 
 def publish_monitor_event(monitor_id: uuid.UUID | str, kind: str = "run") -> bool:
@@ -147,7 +153,6 @@ def publish_monitor_event(monitor_id: uuid.UUID | str, kind: str = "run") -> boo
         client.publish(
             channel_for(monitor_id),
             json.dumps({"kind": kind, "ts": time.time()}),
-            socket_timeout=1,
         )
         return True
     except Exception:  # noqa: BLE001 - a dead Redis must never break a write

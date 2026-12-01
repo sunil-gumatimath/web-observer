@@ -332,10 +332,16 @@ export default function AlertsPage() {
 			if (!alert.is_read) {
 				// Silent auto-read on expand — no toast, revert silently on failure.
 				setAlerts((list) => list.map((a) => (a.id === alert.id ? { ...a, is_read: true } : a)));
+				setSummary((prev) =>
+					prev ? { ...prev, unread: Math.max(0, prev.unread - 1) } : prev,
+				);
 				try {
 					await api.markChangeRead(workspaceId, alert.id, true);
+					invalidateCachePrefix(`alerts:${workspaceId}:`);
+					invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
 				} catch {
 					setAlerts((list) => list.map((a) => (a.id === alert.id ? { ...a, is_read: false } : a)));
+					setSummary((prev) => (prev ? { ...prev, unread: prev.unread + 1 } : prev));
 				}
 			}
 		} catch (e) {
@@ -412,6 +418,8 @@ export default function AlertsPage() {
 							);
 							if (cached) {
 								setAlerts(filterAlertsForTab(cached.data, key));
+							} else {
+								setAlerts([]);
 							}
 						}
 					}}

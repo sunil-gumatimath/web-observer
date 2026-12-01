@@ -74,9 +74,18 @@ export function VisualDiff({
   // An image that failed before hydration never fires onError. Checking the
   // element on mount closes that gap — screenshots are captured best-effort,
   // so a 404 is a normal state, not an edge case.
-  const checkImg = (src: string) => (el: HTMLImageElement | null) => {
-    if (el && el.complete && el.naturalWidth === 0) setFailedSrc(src);
-  };
+  const checkAfterRef = useCallback(
+    (el: HTMLImageElement | null) => {
+      if (after && el && el.complete && el.naturalWidth === 0) setFailedSrc(after);
+    },
+    [after],
+  );
+  const checkBeforeRef = useCallback(
+    (el: HTMLImageElement | null) => {
+      if (before && el && el.complete && el.naturalWidth === 0) setFailedSrc(before);
+    },
+    [before],
+  );
 
   if (!before || !after) {
     return (
@@ -133,7 +142,7 @@ export function VisualDiff({
               src={withAttempt(after)}
               alt={`${alt} after`}
               draggable={false}
-              ref={checkImg(after)}
+              ref={checkAfterRef}
               onError={() => setFailedSrc(after)}
               className="block h-auto w-full"
             />
@@ -146,7 +155,7 @@ export function VisualDiff({
                 src={withAttempt(before)}
                 alt=""
                 draggable={false}
-                ref={checkImg(before)}
+                ref={checkBeforeRef}
                 onError={() => setFailedSrc(before)}
                 className="block h-auto w-full"
               />

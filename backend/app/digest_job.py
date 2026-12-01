@@ -9,7 +9,8 @@ from __future__ import annotations
 
 import argparse
 import logging
-import time
+import signal
+import threading
 
 from app.config import get_settings
 from app.db import SessionLocal
@@ -47,13 +48,20 @@ def main() -> None:
         n = run_once()
         logger.info("done outbox=%s", n)
         return
+    stop_event = threading.Event()
+
+    def _handle_signal(_signum: int, _frame: object) -> None:
+        stop_event.set()
+
+    signal.signal(signal.SIGINT, _handle_signal)
+    signal.signal(signal.SIGTERM, _handle_signal)
     logger.info("digest_loop_started poll=%s", settings.digest_poll_seconds)
-    while True:
+    while not stop_event.is_set():
         try:
             run_once()
         except Exception:  # noqa: BLE001
             logger.exception("digest_loop_error")
-        time.sleep(settings.digest_poll_seconds)
+        stop_event.wait(settings.digest_poll_seconds)
 
 
 if __name__ == "__main__":

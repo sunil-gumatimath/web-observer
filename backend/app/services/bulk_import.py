@@ -120,9 +120,44 @@ def import_monitors(
     settings = get_settings()
     plan = get_plan(workspace)
     result = ImportResult()
-    existing_urls = {
-        m.url for m in db.scalars(select(Monitor).where(Monitor.workspace_id == workspace.id)).all()
-    }
+    existing_url_list = list(
+        db.scalars(select(Monitor.url).where(Monitor.workspace_id == workspace.id)).all()
+    )
+    existing_count = len(existing_url_list)
+    existing_urls = set(existing_url_list)
+
+    # Pre-validate candidate non-readme URLs concurrently so large imports do not
+    # pay sequential DNS resolution latency row-by-row.
+    candidate_urls: list[str] = []
+    seen_candidates: set[str] = set()
+    for raw in rows:
+        raw_url = str(raw.get("url") or "").strip()
+        raw_mode = str(raw.get("mode") or "page_content").strip().lower()
+        if (
+            raw_url
+            and len(raw_url) <= MAX_URL_LEN
+            and raw_mode != "readme"
+            and raw_url not in existing_urls
+            and raw_url not in seen_candidates
+        ):
+            seen_candidates.add(raw_url)
+            candidate_urls.append(raw_url)
+
+    url_validation_cache: dict[str, str | None] = {}
+    quota_checked = False
+    if candidate_urls:
+        from concurrent.futures import ThreadPoolExecutor
+
+        def _check_url(u: str) -> tuple[str, str | None]:
+            try:
+                validate_url_for_fetch(u, resolve_dns=True)
+                return u, None
+            except SSRFError as exc:
+                return u, str(exc)
+
+        with ThreadPoolExecutor(max_workers=min(16, len(candidate_urls))) as pool:
+            for u, err in pool.map(_check_url, candidate_urls):
+                url_validation_cache[u] = err
 
     for idx, raw in enumerate(rows):
         try:
@@ -238,16 +273,32 @@ def import_monitors(
                 continue
         else:
             url = row["url"]
-            try:
-                validate_url_for_fetch(url, resolve_dns=True)
-            except SSRFError as exc:
-                _record_error(result, idx, str(exc))
-                continue
+            if url in url_validation_cache:
+                err = url_validation_cache[url]
+                if err is not None:
+                    _record_error(result, idx, err)
+                    continue
+            else:
+                try:
+                    validate_url_for_fetch(url, resolve_dns=True)
+                except SSRFError as exc:
+                    _record_error(result, idx, str(exc))
+                    continue
 
-        try:
-            assert_can_create_monitor(db, workspace)
-        except Exception as exc:  # noqa: BLE001
-            _record_error(result, idx, str(exc))
+        if not quota_checked:
+            try:
+                assert_can_create_monitor(db, workspace)
+            except Exception as exc:  # noqa: BLE001
+                _record_error(result, idx, str(exc))
+                break
+            quota_checked = True
+        max_monitors = getattr(plan, "max_monitors", None)
+        if max_monitors is not None and existing_count + len(result.created) >= max_monitors:
+            _record_error(
+                result,
+                idx,
+                f"Plan {plan.name} allows {max_monitors} monitors",
+            )
             break
 
         mon = Monitor(

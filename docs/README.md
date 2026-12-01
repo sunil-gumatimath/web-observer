@@ -1,13 +1,14 @@
 # Documentation
 
 Index of Web Observer docs. Start with the root [README](../README.md) for the
-project overview and quickstart.
+project overview and getting started.
 
 ## Getting started
 
 | Doc | Topic |
 | ----- | ------- |
 | [local-dev.md](./local-dev.md) | Run the stack locally + operations reference (processes, secrets, retention, metrics, service targets) |
+| [In-app docs](<../frontend/src/app/(docs)/docs/page.tsx>) | Product guide served at `/docs`, linked from the app nav in `frontend/src/components/shell.tsx` |
 
 ## Guides
 
@@ -29,5 +30,5 @@ project overview and quickstart.
 
 | Doc | Topic |
 | ----- | ------- |
-| [../scripts/](../scripts/) | Stack restart/stop scripts for Windows and Linux/WSL |
+| [../scripts/docker-up.sh](../scripts/docker-up.sh) | Bash wrapper around `docker compose` that exports `NEXT_PUBLIC_*` values from `frontend/.env.local` before building the frontend |
 | [../workers/](../workers/) | Cloudflare Workers: Browser Rendering failover, share-page edge cache |

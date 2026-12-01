@@ -203,7 +203,10 @@ class Workspace(Base):
 
 class WorkspaceMember(Base):
     __tablename__ = "workspace_members"
-    __table_args__ = (UniqueConstraint("workspace_id", "user_id", name="uq_workspace_user"),)
+    __table_args__ = (
+        UniqueConstraint("workspace_id", "user_id", name="uq_workspace_user"),
+        Index("ix_workspace_members_user_id", "user_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
@@ -307,6 +310,8 @@ class MonitorRun(Base):
         UniqueConstraint("idempotency_key", name="uq_monitor_run_idempotency"),
         Index("ix_monitor_runs_monitor_created", "monitor_id", "created_at"),
         Index("ix_monitor_runs_workspace_created", "workspace_id", "created_at"),
+        Index("ix_monitor_runs_monitor_status", "monitor_id", "status"),
+        Index("ix_monitor_runs_snapshot_id", "snapshot_id"),
         Index(
             "ix_monitor_runs_config_status_finished",
             "monitor_id",
@@ -353,6 +358,11 @@ class MonitorRun(Base):
 
 class Snapshot(Base):
     __tablename__ = "snapshots"
+    __table_args__ = (
+        Index("ix_snapshots_monitor_created", "monitor_id", "created_at"),
+        Index("ix_snapshots_created_at", "created_at"),
+        Index("ix_snapshots_run_id", "run_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
@@ -402,6 +412,8 @@ class ChangeEvent(Base):
         UniqueConstraint("run_id", name="uq_change_event_run"),
         Index("ix_change_events_monitor_created", "monitor_id", "created_at"),
         Index("ix_change_events_workspace_created", "workspace_id", "created_at"),
+        Index("ix_change_events_previous_snapshot_id", "previous_snapshot_id"),
+        Index("ix_change_events_new_snapshot_id", "new_snapshot_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
@@ -669,6 +681,10 @@ class WebhookEndpoint(Base):
 
 class WebhookDelivery(Base):
     __tablename__ = "webhook_deliveries"
+    __table_args__ = (
+        Index("ix_webhook_deliveries_status", "status"),
+        Index("ix_webhook_deliveries_endpoint_id", "endpoint_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     endpoint_id: Mapped[uuid.UUID] = mapped_column(

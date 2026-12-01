@@ -67,6 +67,16 @@ export default function ChangeDetailPage() {
 					setAiSummariesEnabled(settings?.ai_assistant_available === true);
 					setAssistantError(settingsError);
 				}
+				// Start secondary metadata fetches immediately instead of waiting for a
+				// separate render cycle.
+				void api.getMonitor(ws, c.monitor_id).then((m) => { if (!cancelled) setMonitor(m); }).catch(() => {});
+				if (c.previous_snapshot_id) {
+					void api.getSnapshot(ws, c.previous_snapshot_id).then((s) => { if (!cancelled) setPrevSnap(s); }).catch(() => {});
+				}
+				void api.getSnapshot(ws, c.new_snapshot_id).then((s) => { if (!cancelled) setNewSnap(s); }).catch(() => {});
+				if (c.run_id) {
+					void api.getRun(ws, c.run_id).then((r) => { if (!cancelled) setRun(r); }).catch(() => {});
+				}
 				// Opening a change directly (e.g. from an email link) marks it read.
 				if (!c.is_read) {
 					api.markChangeRead(ws, c.id, true).catch(() => {});
@@ -82,47 +92,6 @@ export default function ChangeDetailPage() {
 			cancelled = true;
 		};
 	}, [params.id]);
-
-	// Load monitor for baseUrl image resolution.
-	useEffect(() => {
-		if (!workspaceId || !change) return;
-		let cancelled = false;
-		api.getMonitor(workspaceId, change.monitor_id)
-			.then((m) => { if (!cancelled) setMonitor(m); })
-			.catch(() => {});
-		return () => { cancelled = true; };
-	}, [workspaceId, change]);
-
-	// Load snapshot metadata (timestamps) and run status.
-	useEffect(() => {
-		if (!workspaceId || !change) return;
-		let cancelled = false;
-		if (change.previous_snapshot_id) {
-			api
-				.getSnapshot(workspaceId, change.previous_snapshot_id)
-				.then((s) => {
-					if (!cancelled) setPrevSnap(s);
-				})
-				.catch(() => {});
-		}
-		api
-			.getSnapshot(workspaceId, change.new_snapshot_id)
-			.then((s) => {
-				if (!cancelled) setNewSnap(s);
-			})
-			.catch(() => {});
-		if (change.run_id) {
-			api
-				.getRun(workspaceId, change.run_id)
-				.then((r) => {
-					if (!cancelled) setRun(r);
-				})
-				.catch(() => {});
-		}
-		return () => {
-			cancelled = true;
-		};
-	}, [workspaceId, change]);
 
 	async function toggleNoise() {
 		if (!workspaceId || !change) return;

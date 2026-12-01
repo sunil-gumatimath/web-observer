@@ -63,9 +63,19 @@ def assert_domain_allowed(url: str) -> str:
         # Fixed-window rate limit per minute (reset each minute bucket; a burst
         # of up to 2x the limit is possible across a bucket boundary)
         minute_key = f"rate:{domain}:{now // 60}"
-        count = _to_int(r.incr(minute_key))
-        if count == 1:
-            r.expire(minute_key, 120)
+        incr_expire_lua = """
+        local cur = redis.call('INCR', KEYS[1])
+        if cur == 1 or redis.call('TTL', KEYS[1]) < 0 then
+            redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+        end
+        return cur
+        """
+        try:
+            count = _to_int(r.eval(incr_expire_lua, 1, minute_key, "120"))
+        except Exception:
+            count = _to_int(r.incr(minute_key))
+            if count == 1:
+                r.expire(minute_key, 120)
         if count > settings.per_domain_rate_per_minute:
             raise DomainBlocked(domain, "rate limit exceeded")
     except redis.RedisError as exc:
@@ -112,13 +122,21 @@ def acquire_domain_slot(domain: str, *, ttl_seconds: int = 120) -> None:
 def release_domain_slot(domain: str) -> None:
     r = _redis()
     key = f"conc:{domain}"
+    release_lua = """
+    local cur = redis.call('DECR', KEYS[1])
+    if cur <= 0 then
+        redis.call('DEL', KEYS[1])
+        return 0
+    end
+    return cur
+    """
     try:
-        val = r.decr(key)
-        # Clamp at 0: never let the concurrency counter persist as a negative
-        # value (an extra/erroneous release would otherwise poison the slot
-        # accounting for this domain).  Deleting the key resets it to 0.
-        if val is None or _to_int(val) <= 0:
-            r.delete(key)
+        try:
+            r.eval(release_lua, 1, key)
+        except Exception:
+            val = r.decr(key)
+            if val is None or _to_int(val) <= 0:
+                r.delete(key)
     except redis.RedisError as exc:
         logger.debug("domain_slot_release_failed error=%s", exc)
 
@@ -128,8 +146,18 @@ def record_domain_failure(domain: str) -> None:
     try:
         r = _redis()
         key = f"circuit:fail:{domain}"
-        fails = r.incr(key)
-        r.expire(key, settings.circuit_window_seconds)
+        incr_expire_lua = """
+        local cur = redis.call('INCR', KEYS[1])
+        if cur == 1 or redis.call('TTL', KEYS[1]) < 0 then
+            redis.call('EXPIRE', KEYS[1], tonumber(ARGV[1]))
+        end
+        return cur
+        """
+        try:
+            fails = r.eval(incr_expire_lua, 1, key, str(settings.circuit_window_seconds))
+        except Exception:
+            fails = r.incr(key)
+            r.expire(key, settings.circuit_window_seconds)
         if _to_int(fails) >= settings.circuit_failure_threshold:
             open_until = round(time.time()) + settings.circuit_open_seconds
             r.setex(f"circuit:open:{domain}", settings.circuit_open_seconds, str(open_until))

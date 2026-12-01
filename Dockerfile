@@ -58,9 +58,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # Playwright ships its own Node binary, which links against libatomic. The slim
 # image does not include it, and `playwright install --with-deps` cannot run
-# before it is present.
+# before it is present. Also install supervisor, redis-server, and curl in one pass.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libatomic1 \
+    && apt-get install -y --no-install-recommends libatomic1 redis-server supervisor curl \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -72,17 +72,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 # `playwright` wheel installed above, so no separate pinning is required.
 RUN python -m playwright install --with-deps chromium
 
-# Process supervision, the bundled Redis and a health probe client.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends redis-server supervisor curl \
-    && rm -rf /var/lib/apt/lists/*
-
 # Node.js 22 runtime for the Next.js server. Copied from the official image so
 # the version matches the one that produced the build above.
 COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
-COPY --from=node:22-bookworm-slim /usr/local/lib/node_modules /usr/local/lib/node_modules
-RUN ln -sf /usr/local/lib/node_modules/npm/bin/npm-cli.js /usr/local/bin/npm \
-    && ln -sf /usr/local/lib/node_modules/npm/bin/npx-cli.js /usr/local/bin/npx
 
 ENV NEXT_TELEMETRY_DISABLED=1 \
     NODE_ENV=production \

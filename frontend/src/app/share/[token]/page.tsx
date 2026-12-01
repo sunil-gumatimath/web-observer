@@ -19,10 +19,21 @@ export default function PublicSharePage() {
 
   useEffect(() => {
     if (!token) return;
+    let cancelled = false;
+    setData(null);
+    setError(null);
+    setFailedUrls({});
     api
       .getPublicShare(token)
-      .then(setData)
-      .catch((e) => setError(e instanceof Error ? e.message : "Share link is not available."));
+      .then((d) => { if (!cancelled) setData(d); })
+      .catch((e) => {
+        if (!cancelled) {
+          setError(e instanceof Error ? e.message : "Share link is not available.");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [token]);
 
   if (error) {

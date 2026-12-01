@@ -104,9 +104,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   // Honour caller abort if provided
   const parentSignal = init?.signal;
+  let onParentAbort: (() => void) | undefined;
   if (parentSignal) {
-    if (parentSignal.aborted) controller.abort();
-    else parentSignal.addEventListener("abort", () => controller.abort(), { once: true });
+    if (parentSignal.aborted) {
+      controller.abort();
+    } else {
+      onParentAbort = () => controller.abort();
+      parentSignal.addEventListener("abort", onParentAbort, { once: true });
+    }
   }
 
   let res: Response;
@@ -122,6 +127,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     });
   } catch (err) {
     if (err instanceof Error && err.name === "AbortError") {
+      if (parentSignal?.aborted) throw err;
       throw new ApiError(0, `Request timed out after ${FETCH_TIMEOUT_MS / 1000}s: ${path}`, {
         detail: "timeout",
       });
@@ -133,6 +139,9 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     );
   } finally {
     clearTimeout(timer);
+    if (parentSignal && onParentAbort) {
+      parentSignal.removeEventListener("abort", onParentAbort);
+    }
   }
 
   if (res.status === 204) {
@@ -809,18 +818,26 @@ export const api = {
       onEvent(event, parsed);
     };
 
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      // Drop CR outright: it is only ever a line terminator here (JSON escapes
-      // it as \\r), and removing it avoids a false frame boundary when a CRLF
-      // pair is split across two chunks.
-      buffer += decoder.decode(value, { stream: true }).replace(/\r/g, "");
-      const parts = buffer.split("\n\n");
-      buffer = parts.pop() ?? "";
-      for (const part of parts) {
-        if (part.trim() !== "") dispatch(part);
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          buffer += decoder.decode().replace(/\r/g, "");
+          if (buffer.trim() !== "") dispatch(buffer);
+          break;
+        }
+        // Drop CR outright: it is only ever a line terminator here (JSON escapes
+        // it as \\r), and removing it avoids a false frame boundary when a CRLF
+        // pair is split across two chunks.
+        buffer += decoder.decode(value, { stream: true }).replace(/\r/g, "");
+        const parts = buffer.split("\n\n");
+        buffer = parts.pop() ?? "";
+        for (const part of parts) {
+          if (part.trim() !== "") dispatch(part);
+        }
       }
+    } finally {
+      reader.releaseLock();
     }
   },
 };
