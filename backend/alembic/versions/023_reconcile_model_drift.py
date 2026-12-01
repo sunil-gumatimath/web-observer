@@ -30,9 +30,16 @@ depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.create_index("ix_share_links_monitor_id", "share_links", ["monitor_id"])
-    op.create_index("ix_share_links_workspace_id", "share_links", ["workspace_id"])
-    op.create_index("ix_workspace_invites_workspace_id", "workspace_invites", ["workspace_id"])
+    op.create_index("ix_share_links_monitor_id", "share_links", ["monitor_id"], if_not_exists=True)
+    op.create_index(
+        "ix_share_links_workspace_id", "share_links", ["workspace_id"], if_not_exists=True
+    )
+    op.create_index(
+        "ix_workspace_invites_workspace_id",
+        "workspace_invites",
+        ["workspace_id"],
+        if_not_exists=True,
+    )
 
     op.alter_column(
         "notification_channels",
@@ -42,7 +49,7 @@ def upgrade() -> None:
         existing_nullable=False,
     )
 
-    op.drop_table("domain_guard_state")
+    op.drop_table("domain_guard_state", if_exists=True)
 
 
 def downgrade() -> None:
@@ -66,6 +73,8 @@ def downgrade() -> None:
         existing_nullable=False,
     )
 
-    op.drop_index("ix_workspace_invites_workspace_id", table_name="workspace_invites")
-    op.drop_index("ix_share_links_workspace_id", table_name="share_links")
-    op.drop_index("ix_share_links_monitor_id", table_name="share_links")
+    op.drop_index(
+        "ix_workspace_invites_workspace_id", table_name="workspace_invites", if_exists=True
+    )
+    op.drop_index("ix_share_links_workspace_id", table_name="share_links", if_exists=True)
+    op.drop_index("ix_share_links_monitor_id", table_name="share_links", if_exists=True)
