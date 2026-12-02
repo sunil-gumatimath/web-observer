@@ -1318,10 +1318,11 @@ def _commit_terminal_success(db: Session, run: MonitorRun) -> bool:
     # reopening a transaction on the now-idle session.
     state = sa_inspect(run, raiseerr=False)
     if state is not None:
-        run.__dict__["status"] = RunStatus.SUCCEEDED.value
-        run.__dict__["finished_at"] = now
-        run.__dict__["error_code"] = None
-        run.__dict__["error_message"] = None
+        run_dict = vars(run)
+        run_dict["status"] = RunStatus.SUCCEEDED.value
+        run_dict["finished_at"] = now
+        run_dict["error_code"] = None
+        run_dict["error_message"] = None
         state.expired_attributes.discard("status")
         state.expired_attributes.discard("finished_at")
         state.expired_attributes.discard("error_code")
