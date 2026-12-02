@@ -111,6 +111,17 @@ describe("buildSanitizedPreviewFragment XSS protection (#113)", () => {
 		expect(imgs[1].getAttribute("src")).toBeNull();
 		expect(imgs[2].getAttribute("src")).toBe("/assets/logo.png");
 	});
+
+	it("preserves custom element wrappers so positional selectors stay accurate", () => {
+		const raw = `<div id="posts"><x-card><a>First</a></x-card><x-card><a>Second</a></x-card></div>`;
+		const container = document.createElement("div");
+		container.appendChild(buildSanitizedPreviewFragment(raw, document));
+
+		const cards = container.querySelectorAll("#posts > x-card");
+		expect(cards).toHaveLength(2);
+		expect(container.querySelectorAll("#posts > a")).toHaveLength(0);
+		expect(container.querySelectorAll("x-card > a:nth-of-type(1)")).toHaveLength(2);
+	});
 });
 
 describe("SelectorPicker component (#113, #123)", () => {

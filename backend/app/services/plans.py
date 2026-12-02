@@ -90,8 +90,16 @@ PLANS: dict[str, PlanLimits] = {
 }
 
 
+ACTIVE_PAID_PLAN_STATUSES: frozenset[str] = frozenset({"active", "trialing", "past_due"})
+
+
 def get_plan(workspace: Workspace) -> PlanLimits:
-    return PLANS.get(workspace.plan or "free", PLANS["free"])
+    plan_name = workspace.plan or "free"
+    if plan_name != "free":
+        status = (getattr(workspace, "plan_status", None) or "active").lower()
+        if status not in ACTIVE_PAID_PLAN_STATUSES:
+            return PLANS["free"]
+    return PLANS.get(plan_name, PLANS["free"])
 
 
 def assert_can_create_monitor(db: Session, workspace: Workspace) -> None:

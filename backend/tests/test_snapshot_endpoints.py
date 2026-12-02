@@ -388,3 +388,142 @@ def test_ask_change_validates_workspace_llm_config_before_fetching_blobs(monkeyp
             workspace=ws,  # type: ignore[arg-type]
         )
     assert exc_info.value.status_code == 422
+
+
+def test_visual_change_and_runs_return_signed_screenshot_urls():
+    from urllib.parse import parse_qs, urlparse
+
+    from app.models.entities import ChangeEvent, Monitor, MonitorRun
+    from app.routers.monitors import get_change, list_changes, list_runs
+    from app.services.branding import verify_screenshot_signature
+
+    ws_id = uuid.uuid4()
+    mon_id = uuid.uuid4()
+    prev_run_id = uuid.uuid4()
+    new_run_id = uuid.uuid4()
+    prev_snap_id = uuid.uuid4()
+    new_snap_id = uuid.uuid4()
+    change_id = uuid.uuid4()
+    now = datetime.now(UTC)
+
+    monitor = Monitor(
+        id=mon_id,
+        workspace_id=ws_id,
+        name="Visual Mon",
+        url="https://example.com",
+        mode="visual",
+        schedule_interval_minutes=60,
+        timezone="UTC",
+        next_run_at=now,
+        enabled=True,
+        config_version=1,
+        screenshots_enabled=True,
+    )
+    prev_snap = Snapshot(
+        id=prev_snap_id,
+        workspace_id=ws_id,
+        monitor_id=mon_id,
+        run_id=prev_run_id,
+        content_hash="prev",
+        normalized_text="phash:0000\nahash:0000\nsha256:1111\nsize:1280x720",
+        raw_object_key=f"screenshots/{mon_id}/{prev_run_id}.png",
+        content_type="image/png",
+        byte_size=100,
+        created_at=now,
+    )
+    new_snap = Snapshot(
+        id=new_snap_id,
+        workspace_id=ws_id,
+        monitor_id=mon_id,
+        run_id=new_run_id,
+        content_hash="new",
+        normalized_text="phash:ffff\nahash:ffff\nsha256:2222\nsize:1280x720",
+        raw_object_key=f"screenshots/{mon_id}/{new_run_id}.png",
+        content_type="image/png",
+        byte_size=100,
+        created_at=now,
+    )
+    change = ChangeEvent(
+        id=change_id,
+        workspace_id=ws_id,
+        monitor_id=mon_id,
+        run_id=new_run_id,
+        previous_snapshot_id=prev_snap_id,
+        new_snapshot_id=new_snap_id,
+        previous_hash="prev",
+        new_hash="new",
+        diff_summary="visual diff",
+        created_at=now,
+    )
+    run_row = MonitorRun(
+        id=new_run_id,
+        monitor_id=mon_id,
+        workspace_id=ws_id,
+        config_version=1,
+        status="succeeded",
+        attempt=1,
+        scheduled_at=now,
+        created_at=now,
+    )
+
+    db = MagicMock()
+    db.scalar.return_value = change
+
+    def _get(model, pk):
+        if model is Snapshot and pk == prev_snap_id:
+            return prev_snap
+        if model is Snapshot and pk == new_snap_id:
+            return new_snap
+        if model is Monitor and pk == mon_id:
+            return monitor
+        return None
+
+    db.get.side_effect = _get
+
+    with (
+        patch("app.routers.monitors.presigned_get_url", side_effect=StorageError("local", "no s3")),
+        patch("app.routers.monitors.get_bytes", return_value=None),
+    ):
+        detail = get_change(workspace_id=ws_id, change_id=change_id, db=db, _workspace=MagicMock())
+
+    assert detail.screenshot_url is not None
+    assert detail.previous_screenshot_url is not None
+    for url, expected_key in (
+        (detail.screenshot_url, f"screenshots/{mon_id}/{new_run_id}.png"),
+        (detail.previous_screenshot_url, f"screenshots/{mon_id}/{prev_run_id}.png"),
+    ):
+        qs = parse_qs(urlparse(url).query)
+        assert verify_screenshot_signature(
+            expected_key,
+            exp=qs.get("exp", [None])[0],
+            sig=qs.get("sig", [None])[0],
+        )
+
+    db2 = MagicMock()
+    db2.scalar.return_value = monitor
+    db2.scalars.return_value.all.side_effect = [[run_row], [change]]
+    runs_out = list_runs(
+        workspace_id=ws_id, monitor_id=mon_id, db=db2, _workspace=MagicMock(), limit=50
+    )
+    changes_out = list_changes(
+        workspace_id=ws_id, monitor_id=mon_id, db=db2, _workspace=MagicMock(), limit=50
+    )
+    assert runs_out[0].screenshot_url is not None
+    assert "sig=" in runs_out[0].screenshot_url
+    assert changes_out[0].screenshot_url is not None
+    assert "sig=" in changes_out[0].screenshot_url
+
+    # Historical screenshot keys remain signed even if screenshots_enabled is toggled off later.
+    monitor.mode = "page_content"
+    monitor.screenshots_enabled = False
+    with (
+        patch("app.routers.monitors.presigned_get_url", side_effect=StorageError("local", "no s3")),
+        patch("app.routers.monitors.get_bytes", return_value=None),
+    ):
+        hist_detail = get_change(
+            workspace_id=ws_id, change_id=change_id, db=db, _workspace=MagicMock()
+        )
+    assert hist_detail.screenshot_url is not None
+    assert "sig=" in hist_detail.screenshot_url
+    assert hist_detail.previous_screenshot_url is not None
+    assert "sig=" in hist_detail.previous_screenshot_url

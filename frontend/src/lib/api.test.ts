@@ -12,7 +12,7 @@ vi.mock("@/lib/config", () => ({
   },
 }));
 
-import { api } from "@/lib/api";
+import { api, screenshotUrl } from "@/lib/api";
 
 describe("api.askChangeAi", () => {
   afterEach(() => {
@@ -200,5 +200,50 @@ describe("api.discoverSitemap", () => {
         body: JSON.stringify({ url: "https://example.com", max_urls: 50 }),
       }),
     );
+  });
+});
+
+describe("screenshotUrl", () => {
+  const originalCdn = process.env.NEXT_PUBLIC_SCREENSHOT_CDN_URL;
+
+  afterEach(() => {
+    if (originalCdn === undefined) {
+      delete process.env.NEXT_PUBLIC_SCREENSHOT_CDN_URL;
+    } else {
+      process.env.NEXT_PUBLIC_SCREENSHOT_CDN_URL = originalCdn;
+    }
+  });
+
+  it("uses signed proxy URL when NEXT_PUBLIC_SCREENSHOT_CDN_URL is unset", () => {
+    delete process.env.NEXT_PUBLIC_SCREENSHOT_CDN_URL;
+    expect(
+      screenshotUrl(
+        "screenshots/m1/run1.png",
+        "/api/v1/public/assets/screenshots/m1/run1.png?exp=123&sig=abc",
+      ),
+    ).toBe("https://api.example.test/api/v1/public/assets/screenshots/m1/run1.png?exp=123&sig=abc");
+  });
+
+  it("returns absolute presigned URL verbatim when CDN is unset", () => {
+    delete process.env.NEXT_PUBLIC_SCREENSHOT_CDN_URL;
+    expect(
+      screenshotUrl(
+        "screenshots/m1/run1.png",
+        "https://s3.example.test/bucket/screenshots/m1/run1.png?X-Amz-Signature=xyz",
+      ),
+    ).toBe("https://s3.example.test/bucket/screenshots/m1/run1.png?X-Amz-Signature=xyz");
+  });
+
+  it("uses NEXT_PUBLIC_SCREENSHOT_CDN_URL for object keys and falls back to signedUrl when path is null", () => {
+    process.env.NEXT_PUBLIC_SCREENSHOT_CDN_URL = "https://cdn.example.test/";
+    expect(
+      screenshotUrl(
+        "screenshots/m1/run 1.png",
+        "/api/v1/public/assets/screenshots/m1/run%201.png?exp=123&sig=abc",
+      ),
+    ).toBe("https://cdn.example.test/screenshots/m1/run%201.png");
+    expect(
+      screenshotUrl(null, "/api/v1/public/assets/screenshots/m1/run1.png?exp=123&sig=abc"),
+    ).toBe("https://api.example.test/api/v1/public/assets/screenshots/m1/run1.png?exp=123&sig=abc");
   });
 });

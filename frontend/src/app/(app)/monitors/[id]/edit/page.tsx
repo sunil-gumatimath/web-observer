@@ -125,7 +125,7 @@ export default function EditMonitorPage() {
 				setMode(loadedMode);
 				setIntervalRaw(String(m.schedule_interval_minutes));
 				setTimezone(m.timezone);
-				const initialTimeout = (m as Monitor & { timeout_seconds?: number }).timeout_seconds;
+				const initialTimeout = m.timeout_seconds;
 				setTimeoutRaw(initialTimeout != null ? String(initialTimeout) : "");
 				setJsRequired(Boolean(m.js_required));
 				setScreenshotsEnabled(Boolean(m.screenshots_enabled));

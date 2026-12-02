@@ -38,6 +38,11 @@ const DROP_SUBTREE_TAGS = new Set([
 	"math",
 	"head",
 	"title",
+	"xmp",
+	"plaintext",
+	"noembed",
+	"noframes",
+	"listing",
 ]);
 
 const ALLOWED_TAGS = new Set([
@@ -170,6 +175,8 @@ export function isSafePreviewUrl(raw: string): boolean {
 	return scheme === "http" || scheme === "https";
 }
 
+const CUSTOM_ELEMENT_TAG_RE = /^[a-z][a-z0-9._-]*-[a-z0-9._-]*$/;
+
 function appendSanitizedChildren(sourceParent: Node, targetParent: Node, doc: Document) {
 	for (const child of Array.from(sourceParent.childNodes)) {
 		if (child.nodeType === 3) {
@@ -181,15 +188,17 @@ function appendSanitizedChildren(sourceParent: Node, targetParent: Node, doc: Do
 		const tag = srcEl.tagName.toLowerCase();
 		if (DROP_SUBTREE_TAGS.has(tag)) continue;
 
-		if (!ALLOWED_TAGS.has(tag)) {
-			// Unwrap unknown non-dangerous wrapper tags (and body/html) without
-			// keeping their tag name or attributes.
+		if (tag === "html" || tag === "body") {
 			appendSanitizedChildren(srcEl, targetParent, doc);
 			continue;
 		}
 
-		const cleanEl = doc.createElement(tag);
-		const tagAttrs = TAG_ALLOWED_ATTRS[tag];
+		const isAllowed = ALLOWED_TAGS.has(tag);
+		const isCustomElement = !isAllowed && CUSTOM_ELEMENT_TAG_RE.test(tag);
+		const outTag = isAllowed ? tag : isCustomElement ? tag : "div";
+
+		const cleanEl = doc.createElement(outTag);
+		const tagAttrs = isAllowed ? TAG_ALLOWED_ATTRS[tag] : undefined;
 		for (const attr of Array.from(srcEl.attributes)) {
 			const name = attr.name.toLowerCase();
 			if (name.startsWith("on") || name === "style") continue;

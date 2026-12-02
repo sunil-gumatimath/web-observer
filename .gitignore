@@ -41,7 +41,7 @@ frontend/out/
 # Local data (snapshots without MinIO)
 data/
 backend/data/
-logs/
+/logs/
 *.log
 logs-*.err
 

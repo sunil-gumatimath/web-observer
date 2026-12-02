@@ -748,15 +748,21 @@ export default function AlertsPage() {
 														diffDetail.previous_run_id
 															? screenshotUrl(
 																	`screenshots/${a.monitor_id}/${diffDetail.previous_run_id}.png`,
+																	diffDetail.previous_screenshot_url,
 																)
-															: null
+															: diffDetail.previous_screenshot_url
+																? screenshotUrl(null, diffDetail.previous_screenshot_url)
+																: null
 													}
 													after={
 														diffDetail.run_id
 															? screenshotUrl(
 																	`screenshots/${a.monitor_id}/${diffDetail.run_id}.png`,
+																	diffDetail.screenshot_url,
 																)
-															: null
+															: diffDetail.screenshot_url
+																? screenshotUrl(null, diffDetail.screenshot_url)
+																: null
 													}
 												/>
 												{diffDetail.diff ? (

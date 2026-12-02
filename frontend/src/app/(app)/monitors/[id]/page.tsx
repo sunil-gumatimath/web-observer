@@ -123,6 +123,7 @@ function MonitorDetailInner() {
 	const [revokingLinkId, setRevokingLinkId] = useState<string | null>(null);
 	const [shareMsg, setShareMsg] = useState<string | null>(null);
 	const [shareNowMs, setShareNowMs] = useState<number>(() => Date.now());
+	const [canRevokeShareLinks, setCanRevokeShareLinks] = useState<boolean>(true);
 
 	const [pollSlow, setPollSlow] = useState(false);
 	const [pollTimedOut, setPollTimedOut] = useState(false);
@@ -199,12 +200,15 @@ function MonitorDetailInner() {
 		return { ws, runs: r };
 	}, [monitorId]);
 
+	const shareRequestSeq = useRef(0);
+
 	useEffect(() => {
 		if (!workspaceId || !monitorId) return;
 		let cancelled = false;
+		const seq = ++shareRequestSeq.current;
 		api.listShareLinks(workspaceId, monitorId)
 			.then((rows) => {
-				if (!cancelled) {
+				if (!cancelled && seq === shareRequestSeq.current) {
 					setShareNowMs(Date.now());
 					setShareLinks(rows);
 				}
@@ -212,10 +216,41 @@ function MonitorDetailInner() {
 			.catch(() => {
 				// Silent initial prefetch; explicit panel open surfaces any error.
 			});
+		if (typeof api.me === "function" && typeof api.listMembers === "function") {
+			Promise.all([api.me(), api.listMembers(workspaceId)])
+				.then(([me, members]) => {
+					if (cancelled) return;
+					const wsRole = members.find((m) => m.user_id === me.id)?.role;
+					if (wsRole) {
+						setCanRevokeShareLinks(wsRole === "owner" || wsRole === "admin");
+					}
+				})
+				.catch(() => {
+					// Ignore; backend still enforces AdminWs on DELETE.
+				});
+		}
 		return () => {
 			cancelled = true;
 		};
 	}, [workspaceId, monitorId]);
+
+	useEffect(() => {
+		let nextExpiryMs: number | null = null;
+		for (const link of shareLinks) {
+			if (!link.enabled || !link.expires_at) continue;
+			const ms = Date.parse(link.expires_at);
+			if (!Number.isFinite(ms) || ms <= shareNowMs) continue;
+			if (nextExpiryMs === null || ms < nextExpiryMs) {
+				nextExpiryMs = ms;
+			}
+		}
+		if (nextExpiryMs === null) return;
+		const delay = Math.min(Math.max(100, nextExpiryMs - shareNowMs + 50), 2_147_483_647);
+		const timer = setTimeout(() => {
+			setShareNowMs(Date.now());
+		}, delay);
+		return () => clearTimeout(timer);
+	}, [shareLinks, shareNowMs]);
 
 	useEffect(() => {
 		let cancelled = false;
@@ -246,20 +281,33 @@ function MonitorDetailInner() {
 	}, []);
 
 	const loadShareLinks = useCallback(async (ws: string, id: string) => {
+		const seq = ++shareRequestSeq.current;
 		setShareLinksLoading(true);
 		setShareError(null);
 		try {
 			const rows = await api.listShareLinks(ws, id);
-			if (mountedRef.current && monitorIdRef.current === id) {
+			if (
+				mountedRef.current &&
+				monitorIdRef.current === id &&
+				seq === shareRequestSeq.current
+			) {
 				setShareNowMs(Date.now());
 				setShareLinks(rows);
 			}
 		} catch (e) {
-			if (mountedRef.current && monitorIdRef.current === id) {
+			if (
+				mountedRef.current &&
+				monitorIdRef.current === id &&
+				seq === shareRequestSeq.current
+			) {
 				setShareError(e instanceof Error ? e.message : "Failed to load share links");
 			}
 		} finally {
-			if (mountedRef.current && monitorIdRef.current === id) {
+			if (
+				mountedRef.current &&
+				monitorIdRef.current === id &&
+				seq === shareRequestSeq.current
+			) {
 				setShareLinksLoading(false);
 			}
 		}
@@ -673,9 +721,14 @@ function MonitorDetailInner() {
 		setShareError(null);
 		try {
 			await api.revokeShareLink(workspaceId, monitor.id, linkId);
+			shareRequestSeq.current += 1;
 			setShareLinks((prev) => prev.filter((item) => item.id !== linkId));
 		} catch (e) {
-			setShareError(e instanceof Error ? e.message : "Failed to revoke share link");
+			if (e instanceof ApiError && e.status === 403) {
+				setShareError("Only workspace admins or owners can revoke share links.");
+			} else {
+				setShareError(e instanceof Error ? e.message : "Failed to revoke share link");
+			}
 		} finally {
 			setRevokingLinkId(null);
 		}
@@ -1113,7 +1166,12 @@ function MonitorDetailInner() {
 											type="button"
 											size="sm"
 											variant="ghost"
-											disabled={revokingLinkId === link.id}
+											disabled={!canRevokeShareLinks || revokingLinkId === link.id}
+											title={
+												canRevokeShareLinks
+													? undefined
+													: "Ask a workspace admin to revoke share links"
+											}
 											onClick={() => handleRevokeShareLink(link.id)}
 										>
 											{revokingLinkId === link.id ? "Revoking…" : "Revoke"}
@@ -1489,6 +1547,7 @@ function MonitorDetailInner() {
 						// If there is only 1 change, compare against the preceding succeeded run.
 						const afterRunId = afterChange?.run_id;
 						const afterRunIdx = runs.findIndex((r) => r.id === afterRunId);
+						const afterRun = afterRunIdx >= 0 ? runs[afterRunIdx] : null;
 						const priorRun =
 							afterRunIdx >= 0
 								? runs.slice(afterRunIdx + 1).find((r) => r.status === "succeeded")
@@ -1497,10 +1556,16 @@ function MonitorDetailInner() {
 							beforeChange?.run_id || (monitor.mode === "visual" ? priorRun?.id : null);
 
 						const after = afterRunId
-							? screenshotUrl(`screenshots/${monitor.id}/${afterRunId}.png`)
+							? screenshotUrl(
+									`screenshots/${monitor.id}/${afterRunId}.png`,
+									afterChange?.screenshot_url ?? afterRun?.screenshot_url,
+								)
 							: null;
 						const before = beforeRunId
-							? screenshotUrl(`screenshots/${monitor.id}/${beforeRunId}.png`)
+							? screenshotUrl(
+									`screenshots/${monitor.id}/${beforeRunId}.png`,
+									beforeChange?.screenshot_url ?? priorRun?.screenshot_url,
+								)
 							: null;
 
 						const beforeCaption = beforeChange

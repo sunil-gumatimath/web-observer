@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import MonitorDetailPage from "./page";
 
@@ -68,6 +68,7 @@ const BASE_MONITOR = {
 
 describe("MonitorDetailPage (#117, #118)", () => {
 	afterEach(() => {
+		vi.useRealTimers();
 		cleanup();
 		vi.clearAllMocks();
 	});
@@ -183,5 +184,93 @@ describe("MonitorDetailPage (#117, #118)", () => {
 			).toBeTruthy();
 		});
 		expect(screen.getAllByText("Visual diff").length).toBeGreaterThanOrEqual(2);
+	});
+
+	it("updates share expiry badge and active count in place as time passes", async () => {
+		vi.useFakeTimers({ shouldAdvanceTime: true });
+		vi.setSystemTime(new Date("2026-12-03T00:00:00.000Z"));
+		mocks.getMonitor.mockResolvedValue(BASE_MONITOR);
+		mocks.listShareLinks.mockResolvedValue([
+			{
+				id: "link-expiring",
+				monitor_id: "mon-1",
+				token_prefix: "shr_soon",
+				enabled: true,
+				expires_at: "2026-12-03T00:00:05.000Z",
+				created_at: "2026-12-02T00:00:00.000Z",
+				note: "Short-lived link",
+			},
+		]);
+
+		render(<MonitorDetailPage />);
+
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Share (1)" })).toBeTruthy();
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Share (1)" }));
+
+		await waitFor(() => {
+			expect(screen.getByText("Short-lived link")).toBeTruthy();
+		});
+		expect(screen.getAllByText("active").length).toBe(3);
+		expect(screen.queryByText("expired")).toBeNull();
+
+		const callsBeforeExpiry = mocks.listShareLinks.mock.calls.length;
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(5200);
+		});
+
+		expect(screen.getByText("expired")).toBeTruthy();
+		expect(screen.getAllByText("active").length).toBe(2);
+		expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
+		expect(screen.queryByRole("button", { name: "Share (1)" })).toBeNull();
+		expect(mocks.listShareLinks).toHaveBeenCalledTimes(callsBeforeExpiry);
+	});
+
+	it("does not restore a revoked share link when an earlier listShareLinks request resolves later", async () => {
+		const link = {
+			id: "link-race",
+			monitor_id: "mon-1",
+			token_prefix: "shr_race",
+			enabled: true,
+			expires_at: "2099-01-01T00:00:00.000Z",
+			created_at: "2026-12-02T00:00:00.000Z",
+			note: "In-flight link",
+		};
+		let resolveSlowRefresh!: (rows: (typeof link)[]) => void;
+		const slowRefreshPromise = new Promise<(typeof link)[]>((resolve) => {
+			resolveSlowRefresh = resolve;
+		});
+
+		mocks.getMonitor.mockResolvedValue(BASE_MONITOR);
+		mocks.listShareLinks
+			.mockResolvedValueOnce([link])
+			.mockReturnValueOnce(slowRefreshPromise);
+
+		render(<MonitorDetailPage />);
+
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Share (1)" })).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByRole("button", { name: "Share (1)" }));
+		expect(screen.getByText("In-flight link")).toBeTruthy();
+
+		fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+
+		await waitFor(() => {
+			expect(mocks.revokeShareLink).toHaveBeenCalledWith("ws-1", "mon-1", "link-race");
+		});
+		await waitFor(() => {
+			expect(screen.queryByText("In-flight link")).toBeNull();
+		});
+
+		await act(async () => {
+			resolveSlowRefresh([link]);
+			await Promise.resolve();
+		});
+
+		expect(screen.queryByText("In-flight link")).toBeNull();
+		expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
 	});
 });

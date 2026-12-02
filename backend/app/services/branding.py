@@ -1020,9 +1020,12 @@ def verify_screenshot_signature(
         return False
     if isinstance(exp, str):
         stripped = exp.strip()
-        if not stripped.isdigit():
+        if not stripped.isascii() or not stripped.isdigit() or len(stripped) > 20:
             return False
-        exp_int = int(stripped)
+        try:
+            exp_int = int(stripped)
+        except ValueError:
+            return False
     elif isinstance(exp, int):
         exp_int = exp
     else:

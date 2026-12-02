@@ -221,5 +221,10 @@ def test_screenshot_asset_access_controls(monkeypatch):
             # 7. Non-asset prefixes remain 404.
             resp = client.get("/api/v1/public/assets/workspaces/ws/secret.html")
             assert resp.status_code == 404
+
+            # 8. Malformed expiry strings (Unicode digits or overlong decimals) return 403, not 500.
+            for bad_exp in ("²", "9" * 5000):
+                resp = client.get(f"{base_path}?exp={bad_exp}&sig={params['sig']}")
+                assert resp.status_code == 403
     finally:
         engine.dispose()

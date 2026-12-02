@@ -11,6 +11,7 @@ import logging
 import re
 import time
 import uuid
+from collections import deque
 from datetime import datetime
 from typing import Annotated, Any
 from urllib.parse import urlparse
@@ -21,6 +22,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, R
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
+from starlette.concurrency import run_in_threadpool
 
 from app.auth import AuthPrincipal, get_current_principal, require_role, require_workspace_member
 from app.config import get_settings
@@ -40,7 +42,7 @@ from app.security.ssrf import SSRFError, validate_url_for_fetch
 from app.services.api_keys import create_api_key, revoke_api_key
 from app.services.audit import write_audit
 from app.services.bulk_import import MAX_IMPORT_ROWS, import_monitors, parse_csv
-from app.services.plans import PLANS, get_plan, plans_public
+from app.services.plans import ACTIVE_PAID_PLAN_STATUSES, PLANS, get_plan, plans_public
 from app.services.run_logs import change_ids_for_runs, fetch_run_log_rows
 from app.services.webhooks import new_webhook_secret
 from app.workers.branding import enqueue_brand_enrichment_for
@@ -51,7 +53,37 @@ Db = Annotated[Session, Depends(get_db)]
 Principal = Annotated[AuthPrincipal, Depends(get_current_principal)]
 
 _STRIPE_CHECKOUT_URL = "https://api.stripe.com/v1/checkout/sessions"
+_STRIPE_BILLING_PORTAL_URL = "https://api.stripe.com/v1/billing_portal/sessions"
+_STRIPE_SUBSCRIPTIONS_URL = "https://api.stripe.com/v1/subscriptions"
 _STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300
+_EXISTING_SUBSCRIPTION_PORTAL_STATUSES = ACTIVE_PAID_PLAN_STATUSES | {"unpaid", "paused"}
+_DELETED_SUBSCRIPTION_IDS: deque[str] = deque(maxlen=512)
+
+
+def _record_deleted_subscription(sub_id: str | None) -> None:
+    if isinstance(sub_id, str) and sub_id and sub_id not in _DELETED_SUBSCRIPTION_IDS:
+        _DELETED_SUBSCRIPTION_IDS.append(sub_id)
+
+
+def _fetch_stripe_subscription_status(sub_id: str, stripe_secret: str) -> str | None:
+    try:
+        resp = httpx.get(
+            f"{_STRIPE_SUBSCRIPTIONS_URL}/{sub_id}",
+            headers={"Authorization": f"Bearer {stripe_secret}"},
+            timeout=10.0,
+        )
+    except httpx.HTTPError as exc:
+        logger.warning("stripe_subscription_lookup_failed sub_id=%s error=%s", sub_id, exc)
+        raise HTTPException(status_code=502, detail="Failed to verify Stripe subscription") from exc
+    if resp.status_code == 404:
+        return "canceled"
+    if resp.status_code >= 400:
+        logger.warning(
+            "stripe_subscription_lookup_error sub_id=%s status=%s", sub_id, resp.status_code
+        )
+        raise HTTPException(status_code=502, detail="Failed to verify Stripe subscription")
+    status_val = resp.json().get("status")
+    return status_val.lower() if isinstance(status_val, str) and status_val else None
 
 
 class BulkImportBody(BaseModel):
@@ -247,6 +279,59 @@ def create_checkout(
         body.cancel_url, field_name="cancel_url", allowed_origins=allowed_origins
     )
 
+    existing_sub = getattr(workspace, "stripe_subscription_id", None)
+    existing_status = (getattr(workspace, "plan_status", None) or "active").lower()
+    if existing_sub and existing_status in _EXISTING_SUBSCRIPTION_PORTAL_STATUSES:
+        if not workspace.stripe_customer_id:
+            raise HTTPException(
+                status_code=409,
+                detail="Workspace already has an active subscription",
+            )
+        try:
+            portal_resp = httpx.post(
+                _STRIPE_BILLING_PORTAL_URL,
+                data={
+                    "customer": workspace.stripe_customer_id,
+                    "return_url": success_url,
+                },
+                headers={"Authorization": f"Bearer {stripe_secret}"},
+                timeout=10.0,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning(
+                "stripe_portal_request_failed workspace_id=%s error=%s", workspace_id, exc
+            )
+            raise HTTPException(status_code=502, detail="Failed to reach Stripe") from exc
+        if portal_resp.status_code >= 400:
+            logger.warning(
+                "stripe_portal_error workspace_id=%s status=%s",
+                workspace_id,
+                portal_resp.status_code,
+            )
+            raise HTTPException(
+                status_code=502, detail="Stripe billing portal session creation failed"
+            )
+        portal_data = portal_resp.json()
+        portal_url = portal_data.get("url")
+        portal_id = portal_data.get("id")
+        if not portal_url or not portal_id:
+            raise HTTPException(status_code=502, detail="Invalid response from Stripe")
+        write_audit(
+            db,
+            workspace_id=workspace_id,
+            principal=principal,
+            action="billing.portal_opened",
+            resource_type="workspace",
+            resource_id=str(workspace_id),
+            meta={"plan": body.plan, "mode": "portal", "session_id": portal_id},
+        )
+        db.commit()
+        return {
+            "mode": "portal",
+            "session_id": portal_id,
+            "checkout_url": portal_url,
+        }
+
     plan_limits = PLANS[body.plan]
     price_id = (getattr(settings, f"stripe_price_{body.plan}", None) or "").strip() or None
     if not price_id and plan_limits.price_monthly_usd <= 0:
@@ -354,27 +439,98 @@ async def stripe_webhook(
 
     ws = _find_workspace_for_stripe_event(db, obj)
     if ws is not None:
+        stripe_secret = (getattr(settings, "stripe_secret_key", None) or "").strip()
         metadata = obj.get("metadata") or {}
         plan = metadata.get("plan") if isinstance(metadata, dict) else None
         if event_type == "checkout.session.completed":
+            raw_sub = obj.get("subscription")
+            sub_id = raw_sub if isinstance(raw_sub, str) and raw_sub else None
+            existing_sub = getattr(ws, "stripe_subscription_id", None)
+            existing_status = (getattr(ws, "plan_status", None) or "active").lower()
+            if (
+                existing_sub
+                and sub_id
+                and existing_sub != sub_id
+                and existing_status != "incomplete"
+            ):
+                return {"received": True}
+            if sub_id and sub_id in _DELETED_SUBSCRIPTION_IDS:
+                return {"received": True}
+            effective_status = "active"
+            if stripe_secret and sub_id:
+                current_status = await run_in_threadpool(
+                    _fetch_stripe_subscription_status, sub_id, stripe_secret
+                )
+                if current_status not in ACTIVE_PAID_PLAN_STATUSES:
+                    return {"received": True}
+                effective_status = current_status
+            elif not stripe_secret and obj.get("payment_status") == "unpaid":
+                return {"received": True}
             if isinstance(plan, str) and plan in PLANS and plan != "free":
                 ws.plan = plan
-            ws.plan_status = "active"
+            ws.plan_status = effective_status
             if isinstance(obj.get("customer"), str) and obj["customer"]:
                 ws.stripe_customer_id = obj["customer"]
-            if isinstance(obj.get("subscription"), str) and obj["subscription"]:
-                ws.stripe_subscription_id = obj["subscription"]
+            if sub_id:
+                ws.stripe_subscription_id = sub_id
             db.commit()
         elif event_type == "customer.subscription.updated":
-            if isinstance(plan, str) and plan in PLANS and plan != "free":
-                ws.plan = plan
+            raw_sub = obj.get("id")
+            sub_id = raw_sub if isinstance(raw_sub, str) and raw_sub.startswith("sub_") else None
             status_val = obj.get("status")
-            if isinstance(status_val, str) and status_val:
-                ws.plan_status = status_val[:32]
-            if isinstance(obj.get("id"), str) and obj["id"].startswith("sub_"):
-                ws.stripe_subscription_id = obj["id"]
+            normalized_status = (
+                status_val[:32].lower() if isinstance(status_val, str) and status_val else None
+            )
+            if normalized_status in ("canceled", "incomplete_expired"):
+                _record_deleted_subscription(sub_id)
+            existing_sub = getattr(ws, "stripe_subscription_id", None)
+            existing_status = (getattr(ws, "plan_status", None) or "active").lower()
+            if (
+                existing_sub
+                and sub_id
+                and existing_sub != sub_id
+                and existing_status != "incomplete"
+            ):
+                return {"received": True}
+            if not existing_sub and sub_id and sub_id in _DELETED_SUBSCRIPTION_IDS:
+                return {"received": True}
+            if (
+                not existing_sub
+                and ws.plan_status in ("canceled", "incomplete_expired")
+                and sub_id
+                and stripe_secret
+            ):
+                current_status = await run_in_threadpool(
+                    _fetch_stripe_subscription_status, sub_id, stripe_secret
+                )
+                if current_status not in ACTIVE_PAID_PLAN_STATUSES:
+                    return {"received": True}
+                normalized_status = current_status
+            if normalized_status in ("canceled", "incomplete_expired"):
+                ws.plan = "free"
+                ws.plan_status = normalized_status
+                ws.stripe_subscription_id = None
+            else:
+                if (
+                    isinstance(plan, str)
+                    and plan in PLANS
+                    and plan != "free"
+                    and (
+                        normalized_status is None or normalized_status in ACTIVE_PAID_PLAN_STATUSES
+                    )
+                ):
+                    ws.plan = plan
+                if normalized_status:
+                    ws.plan_status = normalized_status
+                if sub_id:
+                    ws.stripe_subscription_id = sub_id
             db.commit()
         elif event_type == "customer.subscription.deleted":
+            raw_sub = obj.get("id")
+            sub_id = raw_sub if isinstance(raw_sub, str) and raw_sub else None
+            _record_deleted_subscription(sub_id)
+            if ws.stripe_subscription_id and sub_id and sub_id != ws.stripe_subscription_id:
+                return {"received": True}
             ws.plan = "free"
             ws.plan_status = "canceled"
             ws.stripe_subscription_id = None

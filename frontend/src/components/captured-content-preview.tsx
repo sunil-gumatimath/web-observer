@@ -124,8 +124,10 @@ export function CapturedContentPreview({
     // Priority 1: presigned/direct raw_download_url
     // Priority 2: public screenshot asset path
     const fallbackAsset = run?.id
-      ? screenshotUrl(`screenshots/${monitor.id}/${run.id}.png`)
-      : null;
+      ? screenshotUrl(`screenshots/${monitor.id}/${run.id}.png`, run.screenshot_url)
+      : run?.screenshot_url
+        ? brandAssetUrl(run.screenshot_url)
+        : null;
     const resolvedUrl = snapshot.raw_download_url
       ? brandAssetUrl(snapshot.raw_download_url)
       : fallbackAsset;
