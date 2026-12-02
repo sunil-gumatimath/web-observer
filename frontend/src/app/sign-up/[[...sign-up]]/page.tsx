@@ -21,7 +21,7 @@ export default function SignUpPage() {
 	// there is no hosted sign-up to render without a ClerkProvider.
 	if (!config.clerkEnabled) {
 		return (
-			<div className="relative flex min-h-screen flex-col items-center justify-center gap-6 overflow-hidden px-4 py-12 text-center">
+			<main className="relative flex min-h-screen flex-col items-center justify-center gap-6 overflow-hidden px-4 py-12 text-center">
 				<div className="pointer-events-none absolute inset-0 hero-grid" />
 				<div className="relative z-10">
 					<h1 className="font-display text-2xl text-[var(--fg)]">Sign-up is disabled</h1>
@@ -39,12 +39,12 @@ export default function SignUpPage() {
 						</Link>
 					) : null}
 				</div>
-			</div>
+			</main>
 		);
 	}
 
 	return (
-		<div className="relative flex min-h-screen flex-col items-center justify-center gap-8 overflow-hidden px-4 py-12">
+		<main className="relative flex min-h-screen flex-col items-center justify-center gap-8 overflow-hidden px-4 py-12">
 			<div className="pointer-events-none absolute inset-0 hero-grid" />
 			<div className="relative z-10 text-center">
 				<Link
@@ -68,6 +68,6 @@ export default function SignUpPage() {
 					appearance={clerkAppearance(isDark)}
 				/>
 			</div>
-		</div>
+		</main>
 	);
 }

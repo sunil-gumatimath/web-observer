@@ -234,7 +234,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 				<div className="mx-auto flex h-full max-w-6xl items-center justify-between gap-4 px-4" suppressHydrationWarning>
 					<div className="flex items-center gap-4" suppressHydrationWarning>
 						<HeaderLogo />
-						<nav className="hidden items-center gap-1 md:flex" suppressHydrationWarning>
+						<nav className="hidden items-center gap-1 lg:flex" suppressHydrationWarning>
 							{visibleNav.map((item) => {
 								const active = item.match(pathname);
 								return (
@@ -254,14 +254,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 
 					<div className="flex items-center gap-2 sm:gap-2.5" suppressHydrationWarning>
 						<WorkspaceSwitcher />
-						<NavClock className="hidden md:inline-flex px-1" />
+						<NavClock className="hidden lg:inline-flex px-1" />
 						<ThemeToggle />
 						<div className="hidden items-center border-l border-[var(--hairline)] pl-2.5 sm:flex" suppressHydrationWarning>
 							<ClerkAuthControls />
 						</div>
 						<button
 							type="button"
-							className="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--muted)] transition hover:text-[var(--fg)] hover:bg-[var(--surface-2)] active:bg-[var(--surface-3)] md:hidden"
+							className="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--muted)] transition hover:text-[var(--fg)] hover:bg-[var(--surface-2)] active:bg-[var(--surface-3)] lg:hidden"
 							onClick={() => setOpen((v) => !v)}
 							aria-label="Toggle menu"
 							aria-expanded={open}
@@ -303,7 +303,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 				{open ? (
 					<div
 						id="mobile-nav"
-						className="border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3 md:hidden"
+						className="border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3 lg:hidden"
 						suppressHydrationWarning
 					>
 						<nav className="flex flex-col gap-1" suppressHydrationWarning>

@@ -4,7 +4,7 @@ import { NavClock } from "@/components/nav-clock";
 const features = [
   {
     title: "Precise change detection",
-    body: "Nine modes — page content, sitemap links, product prices, JSON payloads, RSS feeds, READMEs, visual diffs and security scans — with zero drift.",
+    body: "Ten modes — page content, sitemap links, product prices, list items, JSON payloads, RSS feeds, READMEs, visual diffs, security scans, and HTML/meta — with zero drift.",
     eyebrow: "Detect",
   },
   {
@@ -31,7 +31,8 @@ const trustBar = [
 export default function HomePage() {
   return (
     <div
-      className="relative min-h-screen bg-[#010102] text-[#f7f8f8] selection:bg-[#5e6ad2]/25 selection:text-white"
+      data-theme="dark"
+      className="dark relative min-h-screen bg-[#010102] text-[#f7f8f8] selection:bg-[#5e6ad2]/25 selection:text-white"
       suppressHydrationWarning
     >
       {/* Top Nav: 56px height, #010102 background, hairline border */}
@@ -39,29 +40,29 @@ export default function HomePage() {
         className="sticky top-0 z-40 h-14 border-b border-[#23252a] bg-[#010102]/95 backdrop-blur-md"
         suppressHydrationWarning
       >
-        <div className="mx-auto flex h-full max-w-6xl items-center justify-between px-4 sm:px-6">
-          <Link href="/dashboard" className="flex items-center gap-2.5" aria-label="Web Observer home">
-            <Logo iconSize={30} />
+        <div className="mx-auto flex h-full max-w-6xl items-center justify-between gap-2 px-4 sm:px-6">
+          <Link href="/dashboard" className="flex shrink-0 items-center gap-2.5" aria-label="Web Observer home">
+            <Logo iconSize={30} responsiveWordmark />
           </Link>
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 sm:gap-2">
             <Link
               href="/docs"
-              className="btn-linear btn-linear-ghost !px-2.5 !py-1 !text-xs text-[#8a8f98] hover:text-[#f7f8f8]"
+              className="btn-linear btn-linear-ghost shrink-0 whitespace-nowrap !px-2.5 !py-1 !text-xs text-[#8a8f98] hover:text-[#f7f8f8]"
               suppressHydrationWarning
             >
               Docs
             </Link>
-            <NavClock className="px-1.5 text-[#8a8f98]" />
+            <NavClock className="hidden px-1.5 text-[#8a8f98] sm:inline-flex" />
             <Link
               href="/sign-in"
-              className="btn-linear btn-linear-secondary !px-2.5 !py-1 !text-xs"
+              className="btn-linear btn-linear-secondary shrink-0 whitespace-nowrap !px-2.5 !py-1 !text-xs"
               suppressHydrationWarning
             >
               Sign in
             </Link>
             <Link
               href="/sign-up"
-              className="btn-linear btn-linear-primary !px-2.5 !py-1 !text-xs"
+              className="btn-linear btn-linear-primary shrink-0 whitespace-nowrap !px-2.5 !py-1 !text-xs"
               suppressHydrationWarning
             >
               Get started
@@ -113,12 +114,12 @@ export default function HomePage() {
 
           {/* Protagonist: High-Fidelity Product UI Screenshot Card (DESIGN.md: product-screenshot-card) */}
           <div className="mt-12 overflow-hidden rounded-[16px] border border-[#23252a] bg-[#0f1011] p-3 sm:p-6">
-            <div className="flex items-center justify-between border-b border-[#23252a] pb-3 text-xs text-[#8a8f98]">
-              <div className="flex items-center gap-2">
-                <span className="h-2.5 w-2.5 rounded-full bg-[#23252a]" />
-                <span className="h-2.5 w-2.5 rounded-full bg-[#23252a]" />
-                <span className="h-2.5 w-2.5 rounded-full bg-[#23252a]" />
-                <span className="ml-2 font-mono text-[11px] text-[#62666d]">app.webobserver.dev/monitors/mon_stripe_pricing</span>
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#23252a] pb-3 text-xs text-[#8a8f98]">
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#23252a]" />
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#23252a]" />
+                <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#23252a]" />
+                <span className="ml-2 truncate font-mono text-[11px] text-[#62666d]">app.webobserver.dev/monitors/mon_stripe_pricing</span>
               </div>
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#141516] px-2 py-0.5 text-[11px] font-medium text-[#d0d6e0] border border-[#23252a]">
@@ -219,7 +220,7 @@ export default function HomePage() {
             Serious infrastructure for web changes.
           </h2>
           <p className="mx-auto mt-3 max-w-xl text-sm leading-relaxed text-[#d0d6e0]">
-            Page content · Site links · Product price · List items · JSON field · RSS feed · GitHub README · Visual diffs · Security scans · AI impact triage
+            Page content · Site links · Product price · List items · JSON field · RSS feed · GitHub README · Visual diffs · Security scans · HTML / meta
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
             <Link href="/sign-up" className="btn-linear btn-linear-primary !px-4 !py-2.5">
@@ -248,19 +249,19 @@ export default function HomePage() {
             <span className="text-xs text-[#8a8f98]">© 2026 Web Observer. Crafted for high-signal web monitoring.</span>
           </div>
           <nav className="flex flex-wrap items-center gap-6 text-xs text-[#8a8f98]" aria-label="Footer">
-            <Link href="/docs" className="transition hover:text-[#f7f8f8]">
+            <Link href="/docs" className="text-[#8a8f98] transition hover:text-[#f7f8f8]">
               Docs
             </Link>
-            <Link href="/dashboard" className="transition hover:text-[#f7f8f8]">
+            <Link href="/dashboard" className="text-[#8a8f98] transition hover:text-[#f7f8f8]">
               Dashboard
             </Link>
-            <Link href="/monitors" className="transition hover:text-[#f7f8f8]">
+            <Link href="/monitors" className="text-[#8a8f98] transition hover:text-[#f7f8f8]">
               Monitors
             </Link>
-            <Link href="/alerts" className="transition hover:text-[#f7f8f8]">
+            <Link href="/alerts" className="text-[#8a8f98] transition hover:text-[#f7f8f8]">
               Alerts
             </Link>
-            <Link href="/sign-in" className="transition hover:text-[#f7f8f8]">
+            <Link href="/sign-in" className="text-[#8a8f98] transition hover:text-[#f7f8f8]">
               Sign in
             </Link>
           </nav>

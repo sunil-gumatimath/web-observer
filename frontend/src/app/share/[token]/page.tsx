@@ -6,10 +6,17 @@ import Link from "next/link";
 import { BrandLogo } from "@/components/brand-logo";
 import { BrandCoverImage, ExpandableDescription } from "@/components/brand-preview";
 import { Badge, Card, ModeBadge, SectionTitle } from "@/components/ui";
-import { api } from "@/lib/api";
+import { api, ApiError } from "@/lib/api";
 import { brandHeroUrl, brandHostname, livePreviewUrl } from "@/lib/brand";
 import { parseSummaryParts } from "@/lib/summary";
 import type { PublicShare } from "@/lib/types";
+
+function friendlyShareError(err: unknown): string {
+  if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+    return "This share link is invalid, expired, or has been revoked.";
+  }
+  return "Unable to load this share link right now. Please try again later.";
+}
 
 export default function PublicSharePage() {
   const params = useParams<{ token: string }>();
@@ -27,7 +34,7 @@ export default function PublicSharePage() {
       .then((d) => { if (!cancelled) setData(d); })
       .catch((e) => {
         if (!cancelled) {
-          setError(e instanceof Error ? e.message : "Share link is not available.");
+          setError(friendlyShareError(e));
         }
       });
     return () => {
@@ -37,19 +44,19 @@ export default function PublicSharePage() {
 
   if (error) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-16 text-center">
+      <main className="mx-auto max-w-2xl px-4 py-16 text-center">
         <h1 className="text-xl font-semibold text-[var(--ink)]">Link unavailable</h1>
         <p className="mt-2 text-sm text-[var(--ink-muted)]">{error}</p>
         <Link href="/" className="mt-6 inline-block text-sm text-[var(--primary)] hover:opacity-80">
           Web Observer
         </Link>
-      </div>
+      </main>
     );
   }
 
   if (!data) {
     return (
-      <div className="mx-auto max-w-2xl px-4 py-16 text-center text-sm text-[var(--ink-subtle)]">Loading…</div>
+      <main className="mx-auto max-w-2xl px-4 py-16 text-center text-sm text-[var(--ink-subtle)]">Loading…</main>
     );
   }
 
@@ -62,7 +69,7 @@ export default function PublicSharePage() {
   const hostname = brandHostname(data.monitor.url);
 
   return (
-    <div className="mx-auto max-w-3xl px-4 py-10">
+    <main className="mx-auto max-w-3xl px-4 py-10">
       <Link href="/" className="text-sm font-semibold tracking-tight text-[var(--primary)] hover:opacity-80">
         Web Observer
       </Link>
@@ -161,6 +168,6 @@ export default function PublicSharePage() {
           </div>
         )}
       </div>
-    </div>
+    </main>
   );
 }

@@ -301,9 +301,6 @@ export const api = {
 
   me: () => request<MeResponse>("/api/v1/me"),
 
-  listWorkspaces: () =>
-    request<Array<{ id: string; name: string; created_at: string }>>("/api/v1/workspaces"),
-
   createWorkspace: (name: string) =>
     request<{ id: string; name: string; created_at: string }>("/api/v1/workspaces", {
       method: "POST",

@@ -54,7 +54,6 @@ export default function RunLogDetailPage() {
 	usePageTitle("Run log");
 
 	const params = useParams<{ id: string }>();
-	const [workspaceId, setWorkspaceId] = useState<string | null>(null);
 	const [run, setRun] = useState<MonitorRunLog | null>(null);
 	const [monitor, setMonitor] = useState<Monitor | null>(null);
 	const [change, setChange] = useState<ChangeEventDetail | null>(null);
@@ -69,7 +68,6 @@ export default function RunLogDetailPage() {
 				const ws = await ensureWorkspace();
 				const detail = await api.getRunDetail(ws, params.id);
 				if (cancelled) return;
-				setWorkspaceId(ws);
 				setRun(detail);
 				// Fetch monitor context immediately alongside change details instead of
 				// waiting for a separate render cycle.

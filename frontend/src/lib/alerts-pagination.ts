@@ -4,7 +4,7 @@ import type { AlertsSummary } from "@/lib/types";
 
 export type AlertFilter = "all" | "unread" | "noise";
 
-export const ALERTS_PAGE_SIZE = 100;
+const ALERTS_PAGE_SIZE = 100;
 /** Backend `list_alerts` caps `limit` at 200 — never request past it. */
 export const ALERTS_MAX_LIMIT = 200;
 

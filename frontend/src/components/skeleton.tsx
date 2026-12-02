@@ -2,7 +2,7 @@
 
 import { cn } from "./ui";
 
-export function Skeleton({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
+function Skeleton({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
   return <div suppressHydrationWarning className={cn("animate-pulse rounded-[4px] bg-[var(--surface-2)]", className)} {...props} />;
 }
 
