@@ -13,14 +13,17 @@ deliberately scoped to the ``brand-assets/`` object-key prefix.
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import re
 import time
 import uuid
 from dataclasses import dataclass, field
-from urllib.parse import urljoin
+from urllib.parse import quote, urljoin
 
 from app.security.ssrf import SSRFError
+from app.services.crypto import derive_purpose_key
 from app.services.fetcher import FetchError, FetchResult, fetch_binary, fetch_url
 from app.services.storage import put_bytes
 
@@ -956,13 +959,82 @@ def brand_asset_keys(brand: dict | None) -> list[str]:
     return keys
 
 
-def brand_asset_allowed(object_key: str | None) -> bool:
-    if not object_key or not (
-        object_key.startswith("brand-assets/") or object_key.startswith("screenshots/")
-    ):
+_SCREENSHOT_ASSET_PURPOSE = b"web-observer:hmac:screenshot-assets:v1"
+
+
+def _safe_object_key(object_key: str | None) -> bool:
+    if not object_key or "\x00" in object_key:
         return False
     # Belt-and-braces alongside the storage-layer containment check: reject
-    # anything that could escape the object namespace (traversal / absolute).
-    if ".." in object_key.split("/") or "\\" in object_key or object_key.startswith("/"):
+    # anything that could escape the object namespace (traversal / absolute / empty segments).
+    if "\\" in object_key or object_key.startswith("/"):
+        return False
+    parts = object_key.split("/")
+    if any(part in ("", ".", "..") for part in parts):
         return False
     return True
+
+
+def brand_asset_allowed(object_key: str | None) -> bool:
+    return bool(
+        _safe_object_key(object_key)
+        and object_key
+        and object_key.startswith("brand-assets/")
+    )
+
+
+def is_screenshot_asset_key(object_key: str | None) -> bool:
+    return bool(
+        _safe_object_key(object_key)
+        and object_key
+        and object_key.startswith("screenshots/")
+        and len(object_key.split("/")) >= 2
+    )
+
+
+def _screenshot_hmac(object_key: str, expires_at: int) -> str:
+    msg = f"{object_key}\n{expires_at}".encode()
+    return hmac.new(
+        derive_purpose_key(_SCREENSHOT_ASSET_PURPOSE), msg, hashlib.sha256
+    ).hexdigest()
+
+
+def sign_screenshot_asset_url(object_key: str, *, expires_in: int = 3600) -> str:
+    """Return an expiring HMAC-signed API URL for a ``screenshots/`` object key."""
+    if not is_screenshot_asset_key(object_key):
+        raise ValueError(f"Invalid screenshot object key: {object_key!r}")
+    ttl = max(1, int(expires_in))
+    exp = int(time.time()) + ttl
+    sig = _screenshot_hmac(object_key, exp)
+    encoded_key = quote(object_key, safe="/")
+    return f"/api/v1/public/assets/{encoded_key}?exp={exp}&sig={sig}"
+
+
+def verify_screenshot_signature(
+    object_key: str | None,
+    *,
+    exp: str | int | None,
+    sig: str | None,
+    now: int | None = None,
+) -> bool:
+    """Verify an HMAC-signed screenshot URL's signature and expiration."""
+    if not is_screenshot_asset_key(object_key) or object_key is None:
+        return False
+    if exp is None or isinstance(exp, bool) or not sig or not isinstance(sig, str):
+        return False
+    if isinstance(exp, str):
+        stripped = exp.strip()
+        if not stripped.isdigit():
+            return False
+        exp_int = int(stripped)
+    elif isinstance(exp, int):
+        exp_int = exp
+    else:
+        return False
+    if exp_int <= 0:
+        return False
+    expected = _screenshot_hmac(object_key, exp_int)
+    if not hmac.compare_digest(sig, expected):
+        return False
+    current_ts = int(time.time()) if now is None else now
+    return exp_int >= current_ts

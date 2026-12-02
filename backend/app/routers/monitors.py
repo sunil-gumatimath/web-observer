@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import func, select, true
+from sqlalchemy import func, literal_column, select, true
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
@@ -65,7 +65,13 @@ from app.schemas import (
 )
 from app.security.ssrf import SSRFError, validate_url_for_fetch
 from app.services.audit import write_audit
-from app.services.branding import brand_asset_keys, fetch_brand_info, store_brand_assets
+from app.services.branding import (
+    brand_asset_keys,
+    fetch_brand_info,
+    is_screenshot_asset_key,
+    sign_screenshot_asset_url,
+    store_brand_assets,
+)
 from app.services.bulk_import import import_monitors
 from app.services.diffing import unified_diff
 from app.services.pipeline import SNAPSHOT_DB_PREVIEW_CHARS
@@ -1768,7 +1774,13 @@ def change_activity(
     start_day = today - timedelta(days=days - 1)
     start_dt = datetime(start_day.year, start_day.month, start_day.day, tzinfo=UTC)
 
-    day_expr = func.date(ChangeEvent.created_at)
+    get_bind = getattr(db, "get_bind", None)
+    bind = get_bind() if callable(get_bind) else None
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", None)
+    if dialect_name == "sqlite":
+        day_expr = func.date(ChangeEvent.created_at)
+    else:
+        day_expr = func.date(func.timezone(literal_column("'UTC'"), ChangeEvent.created_at))
     q = select(day_expr, ChangeEvent.change_category, func.count()).where(
         ChangeEvent.workspace_id == workspace_id,
         ChangeEvent.created_at >= start_dt,
@@ -1968,11 +1980,6 @@ def ask_change(
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
-    detail = get_change(workspace_id, change_id, db, workspace)
-    monitor = db.get(Monitor, detail.monitor_id)
-    if monitor is None or monitor.workspace_id != workspace_id:
-        raise HTTPException(status_code=404, detail="Monitor not found")
-
     try:
         llm_cfg = workspace_llm_config(workspace)
     except ValueError as exc:
@@ -1982,6 +1989,11 @@ def ask_change(
         ) from exc
     if llm_cfg is None and not settings.llm_api_key:
         raise HTTPException(status_code=409, detail="No LLM API key is configured")
+
+    detail = get_change(workspace_id, change_id, db, workspace)
+    monitor = db.get(Monitor, detail.monitor_id)
+    if monitor is None or monitor.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Monitor not found")
 
     try:
         text, tokens, model = ask_about_change(
@@ -2192,10 +2204,12 @@ def get_snapshot(
             raw_url = None
 
     if not raw_url and snap.raw_object_key:
-        if snap.raw_object_key.startswith("screenshots/"):
-            raw_url = f"/api/v1/public/assets/{snap.raw_object_key}"
+        if is_screenshot_asset_key(snap.raw_object_key):
+            raw_url = sign_screenshot_asset_url(snap.raw_object_key, expires_in=3600)
         elif snap.run_id and snap.content_type and "image" in snap.content_type:
-            raw_url = f"/api/v1/public/assets/screenshots/{snap.monitor_id}/{snap.run_id}.png"
+            raw_url = sign_screenshot_asset_url(
+                f"screenshots/{snap.monitor_id}/{snap.run_id}.png", expires_in=3600
+            )
         else:
             raw_url = f"/api/v1/workspaces/{workspace_id}/snapshots/{snapshot_id}/raw"
 
