@@ -1,0 +1,187 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import MonitorDetailPage from "./page";
+
+const mocks = vi.hoisted(() => ({
+	ensureWorkspace: vi.fn().mockResolvedValue("ws-1"),
+	getMonitor: vi.fn(),
+	listRuns: vi.fn().mockResolvedValue([]),
+	listChanges: vi.fn().mockResolvedValue([]),
+	listShareLinks: vi.fn().mockResolvedValue([]),
+	createShareLink: vi.fn(),
+	revokeShareLink: vi.fn().mockResolvedValue(undefined),
+	streamMonitorEvents: vi.fn().mockResolvedValue(undefined),
+	badgeUrl: vi.fn().mockReturnValue("/badge.svg"),
+	routerPush: vi.fn(),
+	routerReplace: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+	useParams: () => ({ id: "mon-1" }),
+	useRouter: () => ({ push: mocks.routerPush, replace: mocks.routerReplace }),
+	useSearchParams: () => new URLSearchParams(),
+}));
+
+vi.mock("@/lib/workspace", () => ({
+	ensureWorkspace: mocks.ensureWorkspace,
+}));
+
+vi.mock("@/lib/api", () => ({
+	ApiError: class ApiError extends Error {
+		status: number;
+		constructor(message: string, status: number) {
+			super(message);
+			this.status = status;
+		}
+	},
+	brandAssetUrl: (p?: string | null) => (p ? `/api/assets/${p}` : null),
+	screenshotUrl: (k: string) => `/api/assets/${k}`,
+	api: {
+		getMonitor: mocks.getMonitor,
+		listRuns: mocks.listRuns,
+		listChanges: mocks.listChanges,
+		listShareLinks: mocks.listShareLinks,
+		createShareLink: mocks.createShareLink,
+		revokeShareLink: mocks.revokeShareLink,
+		streamMonitorEvents: mocks.streamMonitorEvents,
+		badgeUrl: mocks.badgeUrl,
+	},
+}));
+
+const BASE_MONITOR = {
+	id: "mon-1",
+	workspace_id: "ws-1",
+	name: "Pricing monitor",
+	url: "https://example.com/pricing",
+	mode: "page_content" as const,
+	css_selector: null,
+	schedule_interval_minutes: 60,
+	timezone: "UTC",
+	next_run_at: "2026-12-03T01:00:00Z",
+	enabled: true,
+	config_version: 1,
+	screenshots_enabled: false,
+	created_at: "2026-12-01T00:00:00Z",
+	latest_change: null,
+};
+
+describe("MonitorDetailPage (#117, #118)", () => {
+	afterEach(() => {
+		cleanup();
+		vi.clearAllMocks();
+	});
+
+	it("lists share links with label, expiry, and status, and revokes them (#117)", async () => {
+		mocks.getMonitor.mockResolvedValue(BASE_MONITOR);
+		mocks.listShareLinks.mockResolvedValue([
+			{
+				id: "link-active",
+				monitor_id: "mon-1",
+				token_prefix: "shr_live",
+				enabled: true,
+				expires_at: "2099-01-01T00:00:00Z",
+				created_at: "2026-12-02T00:00:00Z",
+				note: "Board stakeholders",
+			},
+			{
+				id: "link-expired",
+				monitor_id: "mon-1",
+				token_prefix: "shr_old",
+				enabled: true,
+				expires_at: "2020-01-01T00:00:00Z",
+				created_at: "2020-01-01T00:00:00Z",
+				note: null,
+			},
+			{
+				id: "link-disabled",
+				monitor_id: "mon-1",
+				token_prefix: "shr_off",
+				enabled: false,
+				expires_at: null,
+				created_at: "2026-12-01T00:00:00Z",
+				note: "Disabled link",
+			},
+		]);
+
+		render(<MonitorDetailPage />);
+
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Share (1)" })).toBeTruthy();
+		});
+
+		fireEvent.click(screen.getByRole("button", { name: "Share (1)" }));
+
+		await waitFor(() => {
+			expect(screen.getByText("Board stakeholders")).toBeTruthy();
+		});
+		expect(screen.getByText("Link shr_old…")).toBeTruthy();
+		expect(screen.getByText("Disabled link")).toBeTruthy();
+		// Monitor status badge + status card + active share link badge all show "active"
+		expect(screen.getAllByText("active").length).toBeGreaterThanOrEqual(3);
+		expect(screen.getByText("expired")).toBeTruthy();
+		expect(screen.getByText("disabled")).toBeTruthy();
+		expect(screen.getByText(/No expiration/)).toBeTruthy();
+
+		const revokeButtons = screen.getAllByRole("button", { name: "Revoke" });
+		expect(revokeButtons).toHaveLength(3);
+		fireEvent.click(revokeButtons[0]);
+
+		await waitFor(() => {
+			expect(mocks.revokeShareLink).toHaveBeenCalledWith("ws-1", "mon-1", "link-active");
+		});
+		await waitFor(() => {
+			expect(screen.queryByText("Board stakeholders")).toBeNull();
+		});
+	});
+
+	it("creates a share link with selected expiration and shows the URL (#117)", async () => {
+		mocks.getMonitor.mockResolvedValue(BASE_MONITOR);
+		mocks.listShareLinks.mockResolvedValue([]);
+		mocks.createShareLink.mockResolvedValue({
+			id: "link-new",
+			monitor_id: "mon-1",
+			token: "secret-tok",
+			url: "/share/secret-tok",
+			enabled: true,
+			expires_at: "2027-01-02T00:00:00Z",
+			created_at: "2026-12-03T00:00:00Z",
+		});
+
+		render(<MonitorDetailPage />);
+
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Share" }));
+
+		fireEvent.change(screen.getByLabelText("Share link expiration"), {
+			target: { value: "30" },
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Create share link" }));
+
+		await waitFor(() => {
+			expect(mocks.createShareLink).toHaveBeenCalledWith("ws-1", "mon-1", 30);
+		});
+		await waitFor(() => {
+			expect(screen.getByText(/\/share\/secret-tok$/)).toBeTruthy();
+		});
+	});
+
+	it("shows Visual diff section for visual mode even when screenshots_enabled is false (#118)", async () => {
+		mocks.getMonitor.mockResolvedValue({
+			...BASE_MONITOR,
+			mode: "visual",
+			screenshots_enabled: false,
+		});
+
+		render(<MonitorDetailPage />);
+
+		await waitFor(() => {
+			expect(
+				screen.getByText(/Screenshots attach to detected changes — none recorded yet/),
+			).toBeTruthy();
+		});
+		expect(screen.getAllByText("Visual diff").length).toBeGreaterThanOrEqual(2);
+	});
+});

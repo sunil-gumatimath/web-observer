@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useParams, useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
@@ -11,9 +12,14 @@ import {
 	PageHeader,
 	Select,
 	Spinner,
-	Textarea,
 } from "@/components/ui";
 import { ThresholdEditor } from "@/components/threshold-editor";
+import {
+	IgnoreRulesFields,
+	ScreenshotsToggleField,
+	TagsField,
+	TimeoutSecondsField,
+} from "@/components/monitor-form-fields";
 import { BrandLogo } from "@/components/brand-logo";
 import { alertConfigPatch } from "@/lib/alert-config";
 import { api } from "@/lib/api";
@@ -29,37 +35,28 @@ import {
 	showsIgnore,
 	showsSelector,
 } from "@/lib/modes";
-import type { Monitor, MonitorMode } from "@/lib/types";
+import {
+	DEFAULT_MIN_INTERVAL_MIN,
+	formatTagsInput,
+	intervalError,
+	MAX_INTERVAL_MIN,
+	normalizeUrl,
+	parseInterval,
+	parseLinesInput,
+	parseTagsInput,
+	parseTimeout,
+	timeoutError,
+} from "@/lib/monitor-form";
+import type { Monitor, MonitorMode, Usage } from "@/lib/types";
 import { ensureWorkspace } from "@/lib/workspace";
-import { invalidateCachePrefix } from "@/lib/query-cache";
+import { fetchCached, invalidateCachePrefix } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
 
-function normalizeUrl(input: string, mode?: MonitorMode): string {
-	const trimmed = input.trim();
-	if (!trimmed) return "";
-	if (/^https?:\/\//i.test(trimmed)) return trimmed;
-	if (mode && isReadmeMode(mode) && /^[\w.\-]+\/[\w.\-]+$/.test(trimmed)) return trimmed;
-	return `https://${trimmed}`;
-}
-
-const MIN_INTERVAL_MIN = 15;
-const MAX_INTERVAL_MIN = 24 * 60; // once a day
-
-function parseInterval(raw: string): number | null {
-	const n = Number(raw);
-	if (!raw.trim() || !Number.isFinite(n)) return null;
-	return Math.round(n);
-}
-
-function intervalError(minutes: number | null): string | null {
-	if (minutes == null) return "Enter a check interval in minutes.";
-	if (minutes < MIN_INTERVAL_MIN)
-		return `Minimum interval is ${MIN_INTERVAL_MIN} minutes.`;
-	if (minutes > MAX_INTERVAL_MIN)
-		return `Maximum interval is ${MAX_INTERVAL_MIN} minutes (24h).`;
-	return null;
-}
+const SelectorPicker = dynamic(
+	() => import("@/components/selector-picker").then((m) => m.SelectorPicker),
+	{ ssr: false },
+);
 
 export default function EditMonitorPage() {
 	usePageTitle("Edit monitor");
@@ -68,18 +65,23 @@ export default function EditMonitorPage() {
 	const monitorId = params.id;
 
 	const [workspaceId, setWorkspaceId] = useState<string | null>(null);
+	const [usage, setUsage] = useState<Usage | null>(null);
 	const [monitor, setMonitor] = useState<Monitor | null>(null);
 	const [name, setName] = useState("");
 	const [url, setUrl] = useState("");
 	const [mode, setMode] = useState<MonitorMode>("page_content");
 	const [intervalRaw, setIntervalRaw] = useState("60");
 	const [timezone, setTimezone] = useState("UTC");
+	const [timeoutRaw, setTimeoutRaw] = useState("");
 	const [jsRequired, setJsRequired] = useState(false);
+	const [screenshotsEnabled, setScreenshotsEnabled] = useState(false);
+	const [tagsRaw, setTagsRaw] = useState("");
 	const [watchNote, setWatchNote] = useState("");
 	const [semanticTrigger, setSemanticTrigger] = useState("");
 	const [ignoreSelectors, setIgnoreSelectors] = useState("");
 	const [ignoreRegexes, setIgnoreRegexes] = useState("");
 	const [cssSelector, setCssSelector] = useState<string | null>(null);
+	const [pickerOpen, setPickerOpen] = useState(false);
 	const [alertConfig, setAlertConfig] = useState<Record<string, unknown> | null>(null);
 	const [brand, setBrand] = useState<{
 		title?: string | null;
@@ -94,6 +96,7 @@ export default function EditMonitorPage() {
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [saving, setSaving] = useState(false);
+	const minInterval = usage?.min_check_interval_minutes ?? DEFAULT_MIN_INTERVAL_MIN;
 	const nameRef = useRef(name);
 	useEffect(() => {
 		nameRef.current = name;
@@ -109,8 +112,12 @@ export default function EditMonitorPage() {
 				const ws = await ensureWorkspace();
 				if (cancelled) return;
 				setWorkspaceId(ws);
-				const m = await api.getMonitor(ws, monitorId);
+				const [m, u] = await Promise.all([
+					api.getMonitor(ws, monitorId),
+					fetchCached(cacheKeys.usage(ws), () => api.getUsage(ws)).catch(() => null),
+				]);
 				if (cancelled) return;
+				if (u) setUsage(u);
 				setMonitor(m);
 				setName(m.name);
 				const loadedMode = (m.mode as MonitorMode) || "page_content";
@@ -118,7 +125,11 @@ export default function EditMonitorPage() {
 				setMode(loadedMode);
 				setIntervalRaw(String(m.schedule_interval_minutes));
 				setTimezone(m.timezone);
+				const initialTimeout = (m as Monitor & { timeout_seconds?: number }).timeout_seconds;
+				setTimeoutRaw(initialTimeout != null ? String(initialTimeout) : "");
 				setJsRequired(Boolean(m.js_required));
+				setScreenshotsEnabled(Boolean(m.screenshots_enabled));
+				setTagsRaw(formatTagsInput(m.tags));
 				setWatchNote(m.watch_note ?? "");
 				setSemanticTrigger(m.semantic_trigger ?? "");
 				setIgnoreSelectors((m.ignore_selectors ?? []).join("\n"));
@@ -220,11 +231,17 @@ export default function EditMonitorPage() {
 		e.preventDefault();
 		if (!workspaceId) return;
 		const interval = parseInterval(intervalRaw);
-		const intervalProblem = intervalError(interval);
+		const intervalProblem = intervalError(interval, minInterval);
 		if (intervalProblem) {
 			setError(intervalProblem);
 			return;
 		}
+		const timeoutProblem = timeoutError(timeoutRaw, { allowEmpty: true });
+		if (timeoutProblem) {
+			setError(timeoutProblem);
+			return;
+		}
+		const timeout = timeoutRaw.trim() ? parseTimeout(timeoutRaw) : null;
 		const finalUrl = normalizeUrl(url, mode);
 		if (!finalUrl) {
 			setError("A valid URL is required.");
@@ -242,14 +259,8 @@ export default function EditMonitorPage() {
 		setSaving(true);
 		setError(null);
 		try {
-			const ignore = ignoreSelectors
-				.split("\n")
-				.map((s) => s.trim())
-				.filter(Boolean);
-			const ignoreRegex = ignoreRegexes
-				.split("\n")
-				.map((s) => s.trim())
-				.filter(Boolean);
+			const ignore = parseLinesInput(ignoreSelectors);
+			const ignoreRegex = parseLinesInput(ignoreRegexes);
 			await api.updateMonitor(workspaceId, monitorId, {
 				name,
 				url: finalUrl,
@@ -257,7 +268,10 @@ export default function EditMonitorPage() {
 				css_selector: cssSelector || null,
 				schedule_interval_minutes: interval!,
 				timezone,
+				...(timeout != null ? { timeout_seconds: timeout } : {}),
 				js_required: mode === "visual" ? true : needsJs(mode) ? jsRequired : false,
+				screenshots_enabled: mode === "visual" ? true : screenshotsEnabled,
+				tags: parseTagsInput(tagsRaw),
 				watch_note: watchNote.trim() || null,
 				semantic_trigger: semanticTrigger.trim() || null,
 				ignore_selectors: ignore,
@@ -380,7 +394,13 @@ export default function EditMonitorPage() {
 								const m = e.target.value as MonitorMode;
 								if (selectorLabel(m) !== selectorLabel(mode)) setCssSelector(null);
 								setMode(m);
-								if (m === "security_scan") setIntervalRaw("1440");
+								if (m === "security_scan") {
+									setIntervalRaw(String(Math.max(1440, minInterval)));
+								}
+								if (m === "visual") {
+									setJsRequired(true);
+									setScreenshotsEnabled(true);
+								}
 								if (!needsJs(m)) setJsRequired(false);
 							}}
 						>
@@ -396,21 +416,21 @@ export default function EditMonitorPage() {
 					</div>
 					<div>
 						<Label htmlFor="interval">
-							Check interval (minutes, {MIN_INTERVAL_MIN}–{MAX_INTERVAL_MIN})
+							Check interval (minutes, {minInterval}–{MAX_INTERVAL_MIN})
 						</Label>
 						<Input
 							id="interval"
 							type="number"
-							min={MIN_INTERVAL_MIN}
+							min={minInterval}
 							max={MAX_INTERVAL_MIN}
 							required
 							value={intervalRaw}
 							onChange={(e) => setIntervalRaw(e.target.value)}
 						/>
-						{intervalError(parseInterval(intervalRaw)) &&
+						{intervalError(parseInterval(intervalRaw), minInterval) &&
 						intervalRaw.trim() !== "" ? (
 							<p className="mt-1 text-xs text-[var(--warning)]">
-								{intervalError(parseInterval(intervalRaw))}
+								{intervalError(parseInterval(intervalRaw), minInterval)}
 							</p>
 						) : null}
 					</div>
@@ -461,6 +481,17 @@ export default function EditMonitorPage() {
 							RSS mode reads the feed over HTTP and watches for added or removed entries.
 						</p>
 					)}
+					<ScreenshotsToggleField
+						mode={mode}
+						checked={screenshotsEnabled}
+						onChange={setScreenshotsEnabled}
+					/>
+					<TagsField value={tagsRaw} onChange={setTagsRaw} />
+					<TimeoutSecondsField
+						value={timeoutRaw}
+						onChange={setTimeoutRaw}
+						allowEmpty
+					/>
 					<div>
 						<Label htmlFor="watch">Watch note (optional)</Label>
 						<Input
@@ -486,46 +517,37 @@ export default function EditMonitorPage() {
 						</p>
 					</div>
 					<ThresholdEditor mode={mode} value={alertConfig} onChange={setAlertConfig} />
-{showsSelector(mode) ? (
-					<div>
-						<Label htmlFor="listSelector">{selectorLabel(mode)}</Label>
-						<Input
-							id="listSelector"
-							required={requiresSelector(mode)}
-							value={cssSelector ?? ""}
-							onChange={(e) => setCssSelector(e.target.value || null)}
-							placeholder={selectorPlaceholder(mode)}
-						/>
-						<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-							{selectorHelp(mode)}
-						</p>
-					</div>
-				) : null}
-				{showsIgnore(mode) ? (
-					<>
+					{showsSelector(mode) ? (
 						<div>
-							<Label htmlFor="ignore">
-								Ignore CSS selectors (one per line)
-							</Label>
-							<Textarea
-									id="ignore"
-									rows={3}
-									value={ignoreSelectors}
-									onChange={(e) => setIgnoreSelectors(e.target.value)}
-								/>
-							</div>
-							<div className="mt-3">
-								<Label htmlFor="ignoreRegex">
-									Ignore text by regex (one per line)
-								</Label>
-								<Textarea
-									id="ignoreRegex"
-									rows={3}
-									value={ignoreRegexes}
-									onChange={(e) => setIgnoreRegexes(e.target.value)}
-								/>
-							</div>
-						</>
+							<Label htmlFor="listSelector">{selectorLabel(mode)}</Label>
+							<Input
+								id="listSelector"
+								required={requiresSelector(mode)}
+								value={cssSelector ?? ""}
+								onChange={(e) => setCssSelector(e.target.value || null)}
+								placeholder={selectorPlaceholder(mode)}
+							/>
+							{mode === "list_items" ? (
+								<button
+									type="button"
+									onClick={() => setPickerOpen(true)}
+									className="mt-1.5 text-xs font-medium text-[var(--primary)] underline-offset-2 hover:underline"
+								>
+									Pick element visually instead
+								</button>
+							) : null}
+							<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
+								{selectorHelp(mode)}
+							</p>
+						</div>
+					) : null}
+					{showsIgnore(mode) ? (
+						<IgnoreRulesFields
+							ignoreSelectors={ignoreSelectors}
+							onIgnoreSelectorsChange={setIgnoreSelectors}
+							ignoreRegexes={ignoreRegexes}
+							onIgnoreRegexesChange={setIgnoreRegexes}
+						/>
 					) : null}
 					<div className="flex gap-2 border-t border-[var(--hairline)] pt-5">
 						<Button type="submit" disabled={saving}>
@@ -540,6 +562,17 @@ export default function EditMonitorPage() {
 						</Button>
 					</div>
 				</form>
+				{pickerOpen ? (
+					<SelectorPicker
+						open={pickerOpen}
+						initialUrl={normalizeUrl(url, mode)}
+						onClose={() => setPickerOpen(false)}
+						onPick={(sel) => {
+							setCssSelector(sel);
+							setPickerOpen(false);
+						}}
+					/>
+				) : null}
 			</Card>
 		</div>
 	);
