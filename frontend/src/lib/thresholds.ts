@@ -17,7 +17,7 @@ export type ThresholdKey =
 	| "flap_window_minutes"
 	| "flap_max_alerts";
 
-export const ALL_THRESHOLD_KEYS: ThresholdKey[] = [
+const ALL_THRESHOLD_KEYS: ThresholdKey[] = [
 	"price_below",
 	"price_above",
 	"value_below",
@@ -91,7 +91,7 @@ export function isValidRegex(pattern: string): boolean {
 }
 
 /** Minimum accepted numeric values — mirrors backend/app/schemas.py. */
-export const NUMERIC_FIELD_MIN: Partial<Record<ThresholdKey, number>> = {
+const NUMERIC_FIELD_MIN: Partial<Record<ThresholdKey, number>> = {
 	percent_change: 0,
 	list_min_added: 0,
 	list_min_removed: 0,

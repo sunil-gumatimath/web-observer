@@ -518,7 +518,3 @@ export function parseImpact(summary: string | null | undefined): string | null {
 	const m = summary.match(/\(impact:\s*(low|medium|high|critical)\)/i);
 	return m ? m[1].toLowerCase() : null;
 }
-
-export function stripImpact(summary: string): string {
-	return summary.replace(/\s*\(impact:\s*(low|medium|high|critical)\)\s*$/i, "").trim();
-}

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui";
 import { resolveImageUrl } from "@/lib/image-md";
 
 /** Decode common HTML entities (named & numeric). */
-export function decodeHtmlEntities(str: string): string {
+function decodeHtmlEntities(str: string): string {
   if (!str) return "";
   return str
     .replace(/&amp;/g, "&")
@@ -22,7 +22,7 @@ export function decodeHtmlEntities(str: string): string {
 }
 
 /** Soft-clean extracted page text for human reading. */
-export function prepareReadableText(raw: string): string {
+function prepareReadableText(raw: string): string {
   if (!raw) return "";
   let t = raw
     .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
@@ -45,7 +45,7 @@ export function prepareReadableText(raw: string): string {
 }
 
 /** Render inline markdown tokens (links, bold, italic, code, images). */
-export function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[] {
+function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[] {
   if (!text) return [];
 
   // Match: ![alt](url "title"), [text](url "title"), `code`, **bold**, *italic*, __bold__, _italic_

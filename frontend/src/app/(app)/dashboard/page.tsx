@@ -35,7 +35,7 @@ import {
 } from "@/components/ui";
 import { composeHeadline, parseSummaryParts } from "@/lib/summary";
 import { ensureWorkspace } from "@/lib/workspace";
-import { fetchCached, readCache, updateCached, writeCache } from "@/lib/query-cache";
+import { fetchCached, readCache, updateCached } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
 import { useAutoRefresh } from "@/lib/use-auto-refresh";

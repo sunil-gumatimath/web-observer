@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import dramatiq
 
@@ -13,8 +14,12 @@ from app.models import ChangeEvent, Monitor, NotificationOutbox, Workspace
 from app.models.entities import OutboxStatus, RunStatus, needs_browser
 from app.services.browser_fetch import fetch_url_browser
 from app.services.domain_guard import _redis
+from app.services.fetcher import FetchResult
 from app.workers.broker import redis_broker  # noqa: F401
 from app.workers.run_guard import execute_monitored_run
+
+if TYPE_CHECKING:
+    from sqlalchemy.orm import Session
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -114,7 +119,7 @@ def run_browser_check(run_id: str) -> None:
             return True
         return False
 
-    def _fetch(monitor: Monitor, db):
+    def _fetch(monitor: Monitor, db: Session) -> FetchResult:
         if monitor.mode == "visual":
             from app.services.fetcher import FetchError, FetchResult
             from app.services.visual import (
@@ -169,7 +174,7 @@ def run_browser_check(run_id: str) -> None:
                 fetch_product_price_with_provider,
             )
 
-            def _browser_fetch() -> object:
+            def _browser_fetch() -> FetchResult:
                 return fetch_page_with_provider_fallback(
                     monitor.url,
                     monitor_mode=monitor.mode,

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import Link from "next/link";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useCallback, useEffect, useRef, useState } from "react";
@@ -14,13 +15,13 @@ import {
 	ModeBadge,
 	parseImpact,
 	SectionTitle,
+	Select,
 	Spinner,
 } from "@/components/ui";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { BrandLogo } from "@/components/brand-logo";
 import { BrandCoverImage, ExpandableDescription } from "@/components/brand-preview";
 import { SkeletonHero } from "@/components/skeleton";
-import { VisualDiff } from "@/components/visual-diff";
 import {
 	brandHeroUrl,
 	brandHostname,
@@ -37,7 +38,14 @@ import {
   runsSignature,
   TERMINAL_RUN_STATUSES as TERMINAL,
 } from "@/lib/monitor-runs";
-import type { ChangeEvent, Monitor, MonitorRun, SnapshotAccess, ValuePoint } from "@/lib/types";
+import type {
+	ChangeEvent,
+	Monitor,
+	MonitorRun,
+	ShareLinkRow,
+	SnapshotAccess,
+	ValuePoint,
+} from "@/lib/types";
 import { ValueChart } from "@/components/value-chart";
 import { ensureWorkspace } from "@/lib/workspace";
 import { invalidateCachePrefix } from "@/lib/query-cache";
@@ -45,6 +53,11 @@ import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
 import { CapturedContentPreview } from "@/components/captured-content-preview";
 import { parseSummaryParts, stripDecoration } from "@/lib/summary";
+
+const VisualDiff = dynamic(
+	() => import("@/components/visual-diff").then((m) => m.VisualDiff),
+	{ ssr: false },
+);
 
 // Polling budget: the first check can legitimately take a while (cold backend,
 // large pages, browser queue — backend workers allow 120-180s), so the budget
@@ -100,9 +113,16 @@ function MonitorDetailInner() {
 	const [busy, setBusy] = useState(false);
 	const [loading, setLoading] = useState(true);
 
+	const [shareOpen, setShareOpen] = useState(false);
+	const [shareLinks, setShareLinks] = useState<ShareLinkRow[]>([]);
+	const [shareLinksLoading, setShareLinksLoading] = useState(false);
+	const [shareError, setShareError] = useState<string | null>(null);
+	const [shareExpiresDays, setShareExpiresDays] = useState("");
 	const [shareUrl, setShareUrl] = useState<string | null>(null);
 	const [shareBusy, setShareBusy] = useState(false);
+	const [revokingLinkId, setRevokingLinkId] = useState<string | null>(null);
 	const [shareMsg, setShareMsg] = useState<string | null>(null);
+	const [shareNowMs, setShareNowMs] = useState<number>(() => Date.now());
 
 	const [pollSlow, setPollSlow] = useState(false);
 	const [pollTimedOut, setPollTimedOut] = useState(false);
@@ -180,6 +200,24 @@ function MonitorDetailInner() {
 	}, [monitorId]);
 
 	useEffect(() => {
+		if (!workspaceId || !monitorId) return;
+		let cancelled = false;
+		api.listShareLinks(workspaceId, monitorId)
+			.then((rows) => {
+				if (!cancelled) {
+					setShareNowMs(Date.now());
+					setShareLinks(rows);
+				}
+			})
+			.catch(() => {
+				// Silent initial prefetch; explicit panel open surfaces any error.
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [workspaceId, monitorId]);
+
+	useEffect(() => {
 		let cancelled = false;
 		(async () => {
 			try {
@@ -205,6 +243,26 @@ function MonitorDetailInner() {
 		return () => {
 			mountedRef.current = false;
 		};
+	}, []);
+
+	const loadShareLinks = useCallback(async (ws: string, id: string) => {
+		setShareLinksLoading(true);
+		setShareError(null);
+		try {
+			const rows = await api.listShareLinks(ws, id);
+			if (mountedRef.current && monitorIdRef.current === id) {
+				setShareNowMs(Date.now());
+				setShareLinks(rows);
+			}
+		} catch (e) {
+			if (mountedRef.current && monitorIdRef.current === id) {
+				setShareError(e instanceof Error ? e.message : "Failed to load share links");
+			}
+		} finally {
+			if (mountedRef.current && monitorIdRef.current === id) {
+				setShareLinksLoading(false);
+			}
+		}
 	}, []);
 
 	const waitForLivePreview = useCallback(
@@ -594,15 +652,40 @@ function MonitorDetailInner() {
 		if (!workspaceId || !monitor) return;
 		setShareBusy(true);
 		setShareMsg(null);
-		setError(null);
+		setShareError(null);
 		try {
-			const created = await api.createShareLink(workspaceId, monitor.id);
+			const days = shareExpiresDays ? Number(shareExpiresDays) : undefined;
+			const created = await api.createShareLink(workspaceId, monitor.id, days);
 			setShareUrl(`${window.location.origin}${created.url}`);
 			setShareMsg("Share link created — anyone with this URL can view changes (shown only once).");
+			setShareOpen(true);
+			await loadShareLinks(workspaceId, monitor.id);
 		} catch (e) {
-			setError(e instanceof Error ? e.message : "Failed to create share link");
+			setShareError(e instanceof Error ? e.message : "Failed to create share link");
 		} finally {
 			setShareBusy(false);
+		}
+	}
+
+	async function handleRevokeShareLink(linkId: string) {
+		if (!workspaceId || !monitor) return;
+		setRevokingLinkId(linkId);
+		setShareError(null);
+		try {
+			await api.revokeShareLink(workspaceId, monitor.id, linkId);
+			setShareLinks((prev) => prev.filter((item) => item.id !== linkId));
+		} catch (e) {
+			setShareError(e instanceof Error ? e.message : "Failed to revoke share link");
+		} finally {
+			setRevokingLinkId(null);
+		}
+	}
+
+	function toggleSharePanel() {
+		const next = !shareOpen;
+		setShareOpen(next);
+		if (next && workspaceId && monitor) {
+			void loadShareLinks(workspaceId, monitor.id);
 		}
 	}
 
@@ -673,6 +756,11 @@ function MonitorDetailInner() {
 				? "No recent unread (last 50)"
 				: "All clear";
 	const lastCheckedIso = latestTerminal?.finished_at ?? latestTerminal?.started_at ?? null;
+	const activeShareCount = shareLinks.filter(
+		(link) =>
+			link.enabled &&
+			!(link.expires_at && Date.parse(link.expires_at) <= shareNowMs),
+	).length;
 
 	return (
 		<div>
@@ -823,10 +911,11 @@ function MonitorDetailInner() {
 							<Button
 								size="sm"
 								variant="secondary"
-								disabled={busy || shareBusy}
-								onClick={handleShare}
+								disabled={busy}
+								onClick={toggleSharePanel}
+								aria-expanded={shareOpen}
 							>
-								{shareBusy ? "Creating…" : "Share"}
+								{activeShareCount > 0 ? `Share (${activeShareCount})` : "Share"}
 							</Button>
 							<Button
 								type="button"
@@ -888,6 +977,11 @@ function MonitorDetailInner() {
 							<span className="text-[var(--ink-subtle)]">
 								every {monitor.schedule_interval_minutes}m
 							</span>
+							{monitor.tags?.map((tag) => (
+								<Badge key={tag} tone="neutral">
+									#{tag}
+								</Badge>
+							))}
 						</div>
 					</div>
 				</div>
@@ -895,27 +989,140 @@ function MonitorDetailInner() {
 
 					{error ? <ErrorBox message={error} /> : null}
 
-			{shareUrl ? (
-				<Card className="mb-8 border-[color:color-mix(in_srgb,var(--semantic-success)_30%,transparent)] bg-[color:color-mix(in_srgb,var(--semantic-success)_5%,transparent)]">
+			{shareOpen || shareUrl ? (
+				<Card className="mb-8 space-y-4 border-[var(--hairline-strong)] bg-[var(--surface-1)]">
 					<div className="flex flex-wrap items-start justify-between gap-3">
-						<div className="min-w-0 flex-1">
-							<p className="section-label">Public share link</p>
-							<a
-								href={shareUrl}
-								target="_blank"
-								rel="noreferrer"
-								className="mt-1 block truncate text-sm text-[var(--primary)] hover:opacity-80"
-							>
-								{shareUrl}
-							</a>
+						<div>
+							<p className="section-label">Public share links</p>
+							<p className="mt-1 text-xs text-[var(--ink-subtle)]">
+								Anyone with an active link can view this monitor&apos;s public change log without signing in.
+							</p>
 						</div>
-						<Button type="button" size="sm" variant="secondary" onClick={copyShare}>
-							Copy
+						<Button
+							type="button"
+							size="sm"
+							variant="ghost"
+							aria-label="Close share panel"
+							onClick={() => {
+								setShareOpen(false);
+								setShareUrl(null);
+								setShareMsg(null);
+							}}
+						>
+							Close
 						</Button>
 					</div>
-					{shareMsg ? (
-						<p className="mt-3 text-xs text-[var(--ink-subtle)]">{shareMsg}</p>
+
+					<div className="flex flex-wrap items-center gap-2">
+						<Select
+							aria-label="Share link expiration"
+							value={shareExpiresDays}
+							onChange={(e) => setShareExpiresDays(e.target.value)}
+							className="w-44"
+						>
+							<option value="">Never expires</option>
+							<option value="7">Expires in 7 days</option>
+							<option value="30">Expires in 30 days</option>
+							<option value="90">Expires in 90 days</option>
+						</Select>
+						<Button
+							type="button"
+							size="sm"
+							disabled={busy || shareBusy}
+							onClick={handleShare}
+						>
+							{shareBusy ? "Creating…" : "Create share link"}
+						</Button>
+					</div>
+
+					{shareUrl ? (
+						<div className="rounded-[8px] border border-[color:color-mix(in_srgb,var(--semantic-success)_30%,transparent)] bg-[color:color-mix(in_srgb,var(--semantic-success)_5%,transparent)] p-3">
+							<div className="flex flex-wrap items-start justify-between gap-3">
+								<div className="min-w-0 flex-1">
+									<p className="text-xs font-medium text-[var(--fg)]">New share URL</p>
+									<a
+										href={shareUrl}
+										target="_blank"
+										rel="noreferrer"
+										className="mt-1 block truncate text-sm text-[var(--primary)] hover:opacity-80"
+									>
+										{shareUrl}
+									</a>
+								</div>
+								<Button type="button" size="sm" variant="secondary" onClick={copyShare}>
+									Copy
+								</Button>
+							</div>
+							{shareMsg ? (
+								<p className="mt-2 text-xs text-[var(--ink-subtle)]">{shareMsg}</p>
+							) : null}
+						</div>
 					) : null}
+
+					{shareError ? <ErrorBox message={shareError} /> : null}
+
+					<div className="space-y-2">
+						{shareLinksLoading && shareLinks.length === 0 ? (
+							<p className="text-xs text-[var(--ink-subtle)]">Loading share links…</p>
+						) : shareLinks.length === 0 ? (
+							<p className="rounded-[8px] border border-dashed border-[var(--hairline-strong)] px-3 py-4 text-center text-xs text-[var(--ink-subtle)]">
+								No share links created yet.
+							</p>
+						) : (
+							shareLinks.map((link) => {
+								const isExpired = Boolean(
+									link.expires_at && Date.parse(link.expires_at) <= shareNowMs,
+								);
+								const linkStatus = !link.enabled
+									? "disabled"
+									: isExpired
+									? "expired"
+									: "active";
+								const statusTone = !link.enabled
+									? "neutral"
+									: isExpired
+									? "warn"
+									: "success";
+								const label = link.note?.trim() || `Link ${link.token_prefix}…`;
+								return (
+									<div
+										key={link.id}
+										className="flex flex-wrap items-center justify-between gap-3 rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-2)] px-3.5 py-2.5"
+									>
+										<div className="min-w-0 flex-1 space-y-1">
+											<div className="flex flex-wrap items-center gap-2">
+												<span className="truncate text-sm font-medium text-[var(--fg)]">
+													{label}
+												</span>
+												{link.note?.trim() ? (
+													<span className="font-mono text-xs text-[var(--ink-subtle)]">
+														{link.token_prefix}…
+													</span>
+												) : null}
+												<Badge tone={statusTone}>{linkStatus}</Badge>
+											</div>
+											<p className="text-xs text-[var(--ink-subtle)]">
+												Created {new Date(link.created_at).toLocaleDateString()} (
+												{relativeTime(link.created_at)}) ·{" "}
+												{link.expires_at
+													? `${isExpired ? "Expired" : "Expires"} ${new Date(link.expires_at).toLocaleDateString()}`
+													: "No expiration"}
+											</p>
+										</div>
+										<Button
+											type="button"
+											size="sm"
+											variant="ghost"
+											disabled={revokingLinkId === link.id}
+											onClick={() => handleRevokeShareLink(link.id)}
+										>
+											{revokingLinkId === link.id ? "Revoking…" : "Revoke"}
+										</Button>
+									</div>
+								);
+							})
+						)}
+					</div>
 				</Card>
 			) : null}
 
@@ -1266,7 +1473,7 @@ function MonitorDetailInner() {
 				</section>
 			) : null}
 
-			{monitor.screenshots_enabled ? (
+			{monitor.screenshots_enabled || monitor.mode === "visual" ? (
 				<section className="mb-8">
 					<SectionTitle>Visual diff</SectionTitle>
 					{(() => {

@@ -105,3 +105,116 @@ def test_endpoint_applies_noise_filter_in_sql():
     change_activity(ws_id, db2, FakeWs(), days=14, include_noise=True)  # type: ignore[arg-type]
     assert "is_noise" not in db2.seen_query
     assert out.total == 1
+
+
+def test_change_activity_uses_utc_timezone_on_postgres_dialect():
+    from types import SimpleNamespace
+
+    from sqlalchemy.dialects import postgresql
+
+    ws_id = uuid4()
+
+    class _PgStubDb:
+        def __init__(self) -> None:
+            self.compiled_sql = ""
+
+        def get_bind(self):
+            return SimpleNamespace(dialect=SimpleNamespace(name="postgresql"))
+
+        def execute(self, q):
+            self.compiled_sql = str(q.compile(dialect=postgresql.dialect()))
+            return self
+
+        def all(self):
+            return []
+
+    db = _PgStubDb()
+    change_activity(ws_id, db, SimpleNamespace(id=ws_id), days=7)  # type: ignore[arg-type]
+    assert "timezone('UTC', change_events.created_at)" in db.compiled_sql
+
+
+def test_change_activity_buckets_utc_boundaries_on_sqlite(monkeypatch):
+    from types import SimpleNamespace
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import ChangeEvent, Monitor, Workspace
+    from app.routers import monitors as monitors_router
+
+    # Pin current UTC time to 2026-12-03T12:00:00Z so start_day for days=2 is 2026-12-02.
+    fixed_now = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
+
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now if tz is None else fixed_now.astimezone(tz)
+
+    monkeypatch.setattr(monitors_router, "datetime", _FixedDatetime)
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    try:
+        with factory() as db:
+            ws = Workspace(name="UTC WS")
+            db.add(ws)
+            db.flush()
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="UTC Monitor",
+                url="https://example.com",
+                mode="text",
+                schedule_interval_minutes=60,
+                timezone="UTC",
+                next_run_at=fixed_now,
+                enabled=True,
+                config_version=1,
+            )
+            db.add(mon)
+            db.flush()
+
+            # 2026-12-02 23:30 UTC (would shift to Dec 3 in +05:30 if local offset applied)
+            # 2026-12-03 00:30 UTC (would shift to Dec 2 in -05:00 if local offset applied)
+            db.add_all(
+                [
+                    ChangeEvent(
+                        workspace_id=ws.id,
+                        monitor_id=mon.id,
+                        run_id=uuid4(),
+                        new_snapshot_id=uuid4(),
+                        previous_hash="h0",
+                        new_hash="h1",
+                        change_category="content",
+                        is_noise=False,
+                        created_at=datetime(2026, 12, 2, 23, 30, tzinfo=UTC),
+                    ),
+                    ChangeEvent(
+                        workspace_id=ws.id,
+                        monitor_id=mon.id,
+                        run_id=uuid4(),
+                        new_snapshot_id=uuid4(),
+                        previous_hash="h1",
+                        new_hash="h2",
+                        change_category="pricing",
+                        is_noise=False,
+                        created_at=datetime(2026, 12, 3, 0, 30, tzinfo=UTC),
+                    ),
+                ]
+            )
+            db.commit()
+
+            out = change_activity(ws.id, db, SimpleNamespace(id=ws.id), days=2)  # type: ignore[arg-type]
+            assert out.start_date == "2026-12-02"
+            assert out.end_date == "2026-12-03"
+            assert out.counts == [1, 1]
+            assert out.buckets[0].by_category == {"content": 1}
+            assert out.buckets[1].by_category == {"pricing": 1}
+    finally:
+        engine.dispose()

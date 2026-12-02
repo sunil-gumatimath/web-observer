@@ -31,6 +31,7 @@
         "required_status_checks": [
           { "context": "Backend unit tests" },
           { "context": "Backend integration tests" },
+          { "context": "Alembic populated upgrade & downgrade round-trip" },
           { "context": "Frontend build" },
           { "context": "Cloudflare worker tests and config validation" },
           { "context": "Docker image and Compose validation" }

@@ -26,7 +26,7 @@ export function normalizeBrandLookupUrl(
 }
 
 /** A live preview older than this is re-captured when the monitor page opens. */
-export const LIVE_PREVIEW_MAX_AGE_MS = 60 * 60 * 1000;
+const LIVE_PREVIEW_MAX_AGE_MS = 60 * 60 * 1000;
 
 export type BrandPreviewKind = "hero" | "live";
 

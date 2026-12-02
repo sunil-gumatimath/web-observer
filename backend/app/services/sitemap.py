@@ -19,9 +19,6 @@ from app.services.fetcher import FetchError, fetch_url
 
 logger = logging.getLogger(__name__)
 
-# Sitemap XML namespaces we strip before matching local element names.
-_SITEMAP_NS = "http://www.sitemaps.org/schemas/sitemap/0.9"
-
 
 class SitemapError(Exception):
     """Raised when sitemap discovery fails for a user-visible reason."""

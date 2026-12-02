@@ -6,7 +6,6 @@ import logging
 from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
-from urllib.robotparser import RobotFileParser
 
 import httpx
 
@@ -91,98 +90,6 @@ class FetchResult:
     # Set only when a page was fetched by the optional Context.dev fallback.
     # The pipeline consumes it verbatim instead of re-converting Markdown.
     provider_markdown: str | None = None
-
-
-def _check_robots(url: str, user_agent: str, client: httpx.Client) -> None:
-    """Best-effort robots.txt respect (RFC 9309 style via urllib.robotparser)."""
-    parsed = urlparse(url)
-    robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
-    try:
-        # Validate robots URL itself (same host typically public)
-        validate_url_for_fetch(robots_url, resolve_dns=True)
-        resp = client.get(robots_url, timeout=5.0)
-        if resp.status_code != 200:
-            return
-        rp = RobotFileParser()
-        rp.parse(resp.text.splitlines())
-        if not rp.can_fetch(user_agent, url):
-            logger.debug(
-                "robots_disallowed_soft_skip url=%s robots disallows fetch, proceeding", url
-            )
-            return
-    # pi-lens-ignore: unreachable-except - sibling exceptions
-    except FetchError:
-        raise
-    except SSRFError:
-        # If robots host is blocked somehow, skip robots (do not open SSRF)
-        return
-    except Exception as exc:  # noqa: BLE001
-        logger.debug("robots_check_skipped url=%s error=%s", url, exc)
-
-
-def _check_robots_with_failover(
-    url: str, user_agent: str, *, timeout: httpx.Timeout, headers: dict[str, str]
-) -> None:
-    """Best-effort robots.txt check using IP-failover pinned fetch."""
-    from urllib.parse import urlparse as _urlparse
-
-    parsed = _urlparse(url)
-    robots_url = f"{parsed.scheme}://{parsed.netloc}/robots.txt"
-    try:
-        validate_url_for_fetch(robots_url, resolve_dns=True)
-    except SSRFError:
-        return
-    try:
-        resp = _pinned_get(robots_url, timeout=timeout, headers=headers)
-    except FetchError:
-        # Robots fetch failures are soft — never fail a monitor for robots.txt.
-        # _pinned_get already fanned out across all validated IPs.
-        logger.debug("robots_check_skipped url=%s", url)
-        return
-    if resp.status_code != 200:
-        return
-    rp = RobotFileParser()
-    rp.parse(resp.text.splitlines())
-    if not rp.can_fetch(user_agent, url):
-        logger.debug("robots_disallowed_soft_skip url=%s robots disallows fetch, proceeding", url)
-        return
-
-
-def _pinned_client(url: str, *, timeout: httpx.Timeout, headers: dict[str, str]) -> httpx.Client:
-    """Build an httpx.Client that connects to a validated, pinned IP for ``url``.
-
-    Resolution + SSRF validation happen exactly once here, and the resulting IP
-    is pinned into the transport so httpx cannot re-resolve the hostname
-    (defeating DNS-rebinding / TOCTOU). Raises SSRFError on any block/failure.
-
-    .. note::
-        Prefer :func:`_pinned_get` below, which tries *every* validated IP in
-        turn. A CDN hostname (e.g. ``raw.githubusercontent.com``) routinely
-        resolves to several A records and a single blackholed PoP must not
-        fail the whole fetch — plain httpx/curl fail over, a single pinned IP
-        does not.
-    """
-    ips = resolve_and_validate(url, resolve_dns=True)
-    hostname = urlparse(url).hostname or ""
-    transport = PinnedIPTransport(pinned_ip=ips[0], server_hostname=hostname)
-    return httpx.Client(
-        transport=transport,
-        timeout=timeout,
-        follow_redirects=False,
-        headers=headers,
-    )
-
-
-def _is_connect_failure(exc: BaseException) -> bool:
-    """True for TCP/TLS connect-level failures worth retrying on another IP.
-
-    Read/write timeouts happen *after* a connection is established, so they
-    are not IP-specific and must not trigger failover (that would just
-    multiply slow probes).
-    """
-    # httpx.ConnectTimeout subclasses TimeoutException; check it before the
-    # broader TimeoutException branch used by callers.
-    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
 
 
 @contextmanager

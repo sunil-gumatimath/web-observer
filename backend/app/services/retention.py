@@ -6,6 +6,7 @@ import logging
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import delete as sa_delete
 from sqlalchemy import select
@@ -14,9 +15,13 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import ChangeEvent, MonitorRun, Snapshot
+from app.services import storage as _storage
 from app.services.storage import delete_object, object_exists
 
 logger = logging.getLogger(__name__)
+
+_RETENTION_BATCH_SIZE = 1000
+_IN_CHUNK_SIZE = 500
 
 
 @dataclass
@@ -33,22 +38,112 @@ def _as_utc(dt: datetime | None) -> datetime | None:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
-def _delete_snapshot_objects(snap: Snapshot, *, clear_keys: bool = False) -> int:
-    """Delete storage objects associated with *snap* and return count deleted."""
-    deleted = 0
-    if snap.raw_object_key and delete_object(snap.raw_object_key) is not False:
-        deleted += 1
-        if clear_keys:
-            snap.raw_object_key = None
-    if snap.text_object_key and delete_object(snap.text_object_key) is not False:
-        deleted += 1
-        if clear_keys:
-            snap.text_object_key = None
-    if snap.run_id:
-        screenshot_key = f"screenshots/{snap.monitor_id}/{snap.run_id}.png"
-        if object_exists(screenshot_key) and delete_object(screenshot_key) is not False:
-            deleted += 1
+def _delete_objects_batch(keys: list[str]) -> set[str]:
+    """Delete storage objects for *keys*, batching S3 ``delete_objects`` calls where supported.
+
+    Returns the set of keys that were deleted (did not fail). Falls back to
+    sequential ``delete_object`` when local storage is active, when
+    ``retention.delete_object`` is monkeypatched in tests, or when the S3
+    client does not support ``delete_objects`` or raises an error.
+    """
+    unique_keys = list(dict.fromkeys(k for k in keys if k))
+    if not unique_keys:
+        return set()
+
+    if delete_object is not _storage.delete_object or _storage._use_local():
+        return {k for k in unique_keys if delete_object(k) is not False}
+
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    client = _storage._client()
+    delete_objects_fn = getattr(client, "delete_objects", None)
+    if not callable(delete_objects_fn):
+        return {k for k in unique_keys if delete_object(k) is not False}
+
+    by_bucket: dict[str, list[str]] = {}
+    for key in unique_keys:
+        by_bucket.setdefault(_storage._bucket_for(key), []).append(key)
+
+    deleted: set[str] = set()
+    for bucket, bucket_keys in by_bucket.items():
+        for i in range(0, len(bucket_keys), _RETENTION_BATCH_SIZE):
+            chunk = bucket_keys[i : i + _RETENTION_BATCH_SIZE]
+            try:
+                resp = delete_objects_fn(
+                    Bucket=bucket,
+                    Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": False},
+                )
+            except (BotoCoreError, ClientError, NotImplementedError, AttributeError) as exc:
+                logger.warning(
+                    "storage_batch_delete_failed bucket=%s count=%s error=%s",
+                    bucket,
+                    len(chunk),
+                    exc,
+                )
+                for key in chunk:
+                    if delete_object(key) is not False:
+                        deleted.add(key)
+                continue
+
+            failed: set[str] = set()
+            if isinstance(resp, dict):
+                for err in resp.get("Errors") or []:
+                    if isinstance(err, dict) and isinstance(err.get("Key"), str):
+                        failed.add(err["Key"])
+                        logger.warning(
+                            "storage_delete_failed key=%s code=%s message=%s",
+                            err["Key"],
+                            err.get("Code"),
+                            err.get("Message"),
+                        )
+            for key in chunk:
+                if key not in failed:
+                    deleted.add(key)
     return deleted
+
+
+def _delete_snapshots_orm(db: Any, batch_snaps: list[Snapshot]) -> None:
+    """ORM fallback for non-Session test doubles."""
+    for snap in batch_snaps:
+        for run in db.scalars(select(MonitorRun).where(MonitorRun.snapshot_id == snap.id)).all():
+            run.snapshot_id = None
+        for ce in db.scalars(
+            select(ChangeEvent).where(ChangeEvent.previous_snapshot_id == snap.id)
+        ).all():
+            ce.previous_snapshot_id = None
+        db.delete(snap)
+
+
+def _delete_runs_orm(
+    db: Any,
+    *,
+    run_cutoff: datetime,
+    workspace_id: uuid.UUID | None,
+) -> tuple[int, int]:
+    """ORM fallback for MonitorRun retention on non-Session test doubles."""
+    run_q = (
+        select(MonitorRun)
+        .where(
+            MonitorRun.created_at < run_cutoff,
+            MonitorRun.status.in_(["succeeded", "failed", "cancelled", "skipped"]),
+        )
+        .limit(_RETENTION_BATCH_SIZE)
+    )
+    if workspace_id is not None:
+        run_q = run_q.where(MonitorRun.workspace_id == workspace_id)
+    old_runs_orm = list(db.scalars(run_q).all())
+    screenshot_keys: list[str] = []
+    for run in old_runs_orm:
+        run_id = getattr(run, "id", None)
+        monitor_id = getattr(run, "monitor_id", None)
+        if run_id is not None and monitor_id is not None:
+            screenshot_key = f"screenshots/{monitor_id}/{run_id}.png"
+            if object_exists(screenshot_key):
+                screenshot_keys.append(screenshot_key)
+    deleted_ok = _delete_objects_batch(screenshot_keys)
+    for run in old_runs_orm:
+        db.delete(run)
+    return len(old_runs_orm), sum(1 for k in screenshot_keys if k in deleted_ok)
 
 
 def purge_expired_snapshots(
@@ -104,24 +199,44 @@ def purge_expired_snapshots(
         if events_deleted:
             logger.info("retention_change_events_deleted count=%s", events_deleted)
 
-    _BATCH_SIZE = 500
-
     skipped_referenced = 0
     objects_deleted = 0
     snapshots_deleted = 0
+    use_bulk = isinstance(db, Session)
 
-    snap_q = select(Snapshot).where(Snapshot.created_at < snapshot_cutoff)
-    if workspace_id is not None:
-        snap_q = snap_q.where(Snapshot.workspace_id == workspace_id)
+    # Paginate snapshots in bounded batches via keyset (created_at, id) so
+    # referenced snapshots that remain in the table never stall progress.
+    last_created_at: datetime | None = None
+    last_id: uuid.UUID | None = None
+    while True:
+        snap_q = (
+            select(Snapshot)
+            .where(Snapshot.created_at < snapshot_cutoff)
+            .order_by(Snapshot.created_at.asc(), Snapshot.id.asc())
+            .limit(_RETENTION_BATCH_SIZE)
+        )
+        if workspace_id is not None:
+            snap_q = snap_q.where(Snapshot.workspace_id == workspace_id)
+        if last_created_at is not None and last_id is not None:
+            snap_q = snap_q.where(
+                (Snapshot.created_at > last_created_at)
+                | ((Snapshot.created_at == last_created_at) & (Snapshot.id > last_id))
+            )
 
-    snapshots = list(db.scalars(snap_q).all())
-    # Snapshots referenced by a change event must survive: the event's
-    # new_snapshot_id cannot be nulled (NOT NULL) and the FK cascades, so
-    # purging them would silently delete inbox history.
-    referenced: set = set()
-    if snapshots:
-        for i in range(0, len(snapshots), _BATCH_SIZE):
-            batch_ids = [snap.id for snap in snapshots[i : i + _BATCH_SIZE]]
+        batch_snaps = list(db.scalars(snap_q).all())
+        if not batch_snaps:
+            break
+
+        last_snap = batch_snaps[-1]
+        last_created_at = getattr(last_snap, "created_at", None)
+        last_id = getattr(last_snap, "id", None)
+
+        # Snapshots referenced by a change event must survive: the event's
+        # new_snapshot_id cannot be nulled (NOT NULL) and the FK cascades, so
+        # purging them would silently delete inbox history.
+        referenced: set[Any] = set()
+        for i in range(0, len(batch_snaps), _IN_CHUNK_SIZE):
+            batch_ids = [snap.id for snap in batch_snaps[i : i + _IN_CHUNK_SIZE]]
             referenced.update(
                 db.scalars(
                     select(ChangeEvent.new_snapshot_id).where(
@@ -129,101 +244,138 @@ def purge_expired_snapshots(
                     )
                 ).all()
             )
-    purged: list[Snapshot] = []
-    for snap in snapshots:
-        if snap.id in referenced:
-            skipped_referenced += 1
-            created_at = _as_utc(getattr(snap, "created_at", None))
-            if created_at is not None and created_at < object_cutoff:
-                objects_deleted += _delete_snapshot_objects(snap, clear_keys=True)
+
+        purged: list[Snapshot] = []
+        referenced_cleared = False
+        candidate_keys: list[str] = []
+        snap_keys: list[tuple[Snapshot, str | None, str | None, str | None, bool]] = []
+        for snap in batch_snaps:
+            is_ref = snap.id in referenced
+            if is_ref:
+                skipped_referenced += 1
+                created_at = _as_utc(getattr(snap, "created_at", None))
+                if created_at is None or created_at >= object_cutoff:
+                    logger.info("retention_keep_referenced_snapshot snapshot_id=%s", snap.id)
+                    continue
+                referenced_cleared = True
             else:
-                logger.info("retention_keep_referenced_snapshot snapshot_id=%s", snap.id)
-            continue
-        purged.append(snap)
-    for snap in purged:
-        # Raw HTML snapshot, normalized-text object, and (when present) the
-        # screenshot for this run all live in object storage under different
-        # keys — purge all of them so retention actually frees space.
-        objects_deleted += _delete_snapshot_objects(snap)
+                purged.append(snap)
 
-    use_bulk = isinstance(db, Session)
-    for i in range(0, len(purged), _BATCH_SIZE):
-        batch_snaps = purged[i : i + _BATCH_SIZE]
-        purged_ids = [snap.id for snap in batch_snaps]
-        if use_bulk:
-            # Clear run FK and previous-snapshot refs in bulk before deleting snapshots.
-            db.execute(
-                sa_update(MonitorRun)
-                .where(MonitorRun.snapshot_id.in_(purged_ids))
-                .values(snapshot_id=None)
-                .execution_options(synchronize_session=False)
-            )
-            db.execute(
-                sa_update(ChangeEvent)
-                .where(ChangeEvent.previous_snapshot_id.in_(purged_ids))
-                .values(previous_snapshot_id=None)
-                .execution_options(synchronize_session=False)
-            )
-            db.execute(
-                sa_delete(Snapshot)
-                .where(Snapshot.id.in_(purged_ids))
-                .execution_options(synchronize_session=False)
-            )
-        else:
-            for snap in batch_snaps:
-                for run in db.scalars(
-                    select(MonitorRun).where(MonitorRun.snapshot_id == snap.id)
-                ).all():
-                    run.snapshot_id = None
-                for ce in db.scalars(
-                    select(ChangeEvent).where(ChangeEvent.previous_snapshot_id == snap.id)
-                ).all():
-                    ce.previous_snapshot_id = None
-                db.delete(snap)
-    snapshots_deleted = len(purged)
+            # Raw HTML snapshot, normalized-text object, and (when present) the
+            # screenshot for this run all live in object storage under different
+            # keys — purge all of them so retention actually frees space.
+            raw_key = snap.raw_object_key or None
+            text_key = snap.text_object_key or None
+            shot_key: str | None = None
+            if snap.run_id:
+                cand_shot = f"screenshots/{snap.monitor_id}/{snap.run_id}.png"
+                if object_exists(cand_shot):
+                    shot_key = cand_shot
+            for k in (raw_key, text_key, shot_key):
+                if k:
+                    candidate_keys.append(k)
+            snap_keys.append((snap, raw_key, text_key, shot_key, is_ref))
 
-    # Old runs (keep recent history)
+        deleted_ok = _delete_objects_batch(candidate_keys)
+        for snap, raw_key, text_key, shot_key, clear_keys in snap_keys:
+            if raw_key and raw_key in deleted_ok:
+                objects_deleted += 1
+                if clear_keys:
+                    snap.raw_object_key = None
+            if text_key and text_key in deleted_ok:
+                objects_deleted += 1
+                if clear_keys:
+                    snap.text_object_key = None
+            if shot_key and shot_key in deleted_ok:
+                objects_deleted += 1
+
+        if purged:
+            for i in range(0, len(purged), _IN_CHUNK_SIZE):
+                batch_purged = purged[i : i + _IN_CHUNK_SIZE]
+                purged_ids = [snap.id for snap in batch_purged]
+                if use_bulk:
+                    # Clear run FK and previous-snapshot refs in bulk before deleting snapshots.
+                    db.execute(
+                        sa_update(MonitorRun)
+                        .where(MonitorRun.snapshot_id.in_(purged_ids))
+                        .values(snapshot_id=None)
+                        .execution_options(synchronize_session=False)
+                    )
+                    db.execute(
+                        sa_update(ChangeEvent)
+                        .where(ChangeEvent.previous_snapshot_id.in_(purged_ids))
+                        .values(previous_snapshot_id=None)
+                        .execution_options(synchronize_session=False)
+                    )
+                    db.execute(
+                        sa_delete(Snapshot)
+                        .where(Snapshot.id.in_(purged_ids))
+                        .execution_options(synchronize_session=False)
+                    )
+                else:
+                    _delete_snapshots_orm(db, batch_purged)
+            snapshots_deleted += len(purged)
+
+        if use_bulk and (purged or referenced_cleared):
+            db.commit()
+
+        if len(batch_snaps) < _RETENTION_BATCH_SIZE:
+            break
+
+    # Old runs (keep recent history) in bounded batches
+    runs_deleted = 0
     if use_bulk:
-        run_q = select(MonitorRun.id, MonitorRun.monitor_id).where(
-            MonitorRun.created_at < run_cutoff,
-            MonitorRun.status.in_(["succeeded", "failed", "cancelled", "skipped"]),
-        )
-        if workspace_id is not None:
-            run_q = run_q.where(MonitorRun.workspace_id == workspace_id)
-        old_runs = list(db.execute(run_q).all())
-        old_run_ids: list[uuid.UUID] = []
-        for run_id, monitor_id in old_runs:
-            if run_id is not None and monitor_id is not None:
-                screenshot_key = f"screenshots/{monitor_id}/{run_id}.png"
-                if object_exists(screenshot_key) and delete_object(screenshot_key) is not False:
-                    objects_deleted += 1
-            old_run_ids.append(run_id)
-
-        for i in range(0, len(old_run_ids), _BATCH_SIZE):
-            batch_run_ids = old_run_ids[i : i + _BATCH_SIZE]
-            db.execute(
-                sa_delete(MonitorRun)
-                .where(MonitorRun.id.in_(batch_run_ids))
-                .execution_options(synchronize_session=False)
+        while True:
+            run_q = (
+                select(MonitorRun.id, MonitorRun.monitor_id)
+                .where(
+                    MonitorRun.created_at < run_cutoff,
+                    MonitorRun.status.in_(["succeeded", "failed", "cancelled", "skipped"]),
+                )
+                .order_by(MonitorRun.created_at.asc(), MonitorRun.id.asc())
+                .limit(_RETENTION_BATCH_SIZE)
             )
-        runs_deleted = len(old_run_ids)
+            if workspace_id is not None:
+                run_q = run_q.where(MonitorRun.workspace_id == workspace_id)
+            old_runs = list(db.execute(run_q).all())
+            if not old_runs:
+                break
+
+            old_run_ids: list[uuid.UUID] = []
+            run_screenshot_keys: list[str] = []
+            for run_id, monitor_id in old_runs:
+                if run_id is None:
+                    continue
+                if monitor_id is not None:
+                    screenshot_key = f"screenshots/{monitor_id}/{run_id}.png"
+                    if object_exists(screenshot_key):
+                        run_screenshot_keys.append(screenshot_key)
+                old_run_ids.append(run_id)
+
+            if run_screenshot_keys:
+                deleted_run_ok = _delete_objects_batch(run_screenshot_keys)
+                objects_deleted += sum(1 for k in run_screenshot_keys if k in deleted_run_ok)
+
+            if not old_run_ids:
+                break
+
+            for i in range(0, len(old_run_ids), _IN_CHUNK_SIZE):
+                batch_run_ids = old_run_ids[i : i + _IN_CHUNK_SIZE]
+                db.execute(
+                    sa_delete(MonitorRun)
+                    .where(MonitorRun.id.in_(batch_run_ids))
+                    .execution_options(synchronize_session=False)
+                )
+            runs_deleted += len(old_run_ids)
+            db.commit()
+
+            if len(old_runs) < _RETENTION_BATCH_SIZE:
+                break
     else:
-        run_q = select(MonitorRun).where(
-            MonitorRun.created_at < run_cutoff,
-            MonitorRun.status.in_(["succeeded", "failed", "cancelled", "skipped"]),
+        runs_deleted, run_objs_deleted = _delete_runs_orm(
+            db, run_cutoff=run_cutoff, workspace_id=workspace_id
         )
-        if workspace_id is not None:
-            run_q = run_q.where(MonitorRun.workspace_id == workspace_id)
-        old_runs_orm = list(db.scalars(run_q).all())
-        for run in old_runs_orm:
-            run_id = getattr(run, "id", None)
-            monitor_id = getattr(run, "monitor_id", None)
-            if run_id is not None and monitor_id is not None:
-                screenshot_key = f"screenshots/{monitor_id}/{run_id}.png"
-                if object_exists(screenshot_key) and delete_object(screenshot_key) is not False:
-                    objects_deleted += 1
-            db.delete(run)
-        runs_deleted = len(old_runs_orm)
+        objects_deleted += run_objs_deleted
 
     db.commit()
     result = RetentionResult(

@@ -47,7 +47,12 @@ from app.schemas import (
     WorkspaceInviteRedeemOut,
 )
 from app.services.audit import write_audit
-from app.services.branding import brand_asset_allowed, sniff_image_type
+from app.services.branding import (
+    brand_asset_allowed,
+    is_screenshot_asset_key,
+    sniff_image_type,
+    verify_screenshot_signature,
+)
 from app.services.storage import get_bytes
 from app.services.tokens import candidate_hashes, new_token
 
@@ -511,11 +516,59 @@ def redeem_invite(
 # ---------------------------------------------------------------------------
 
 
+def _share_token_allows_screenshot(
+    db: object,
+    object_key: str,
+    share_token: str | None,
+) -> bool:
+    if not share_token or not is_screenshot_asset_key(object_key):
+        return False
+    scalar_fn = getattr(db, "scalar", None)
+    if not callable(scalar_fn):
+        return False
+    parts = object_key.split("/")
+    if len(parts) < 3:
+        return False
+    try:
+        monitor_id = uuid.UUID(parts[1])
+    except ValueError:
+        return False
+    row = scalar_fn(
+        select(ShareLink).where(ShareLink.token_hash.in_(candidate_hashes(share_token)))
+    )
+    if row is None or not getattr(row, "enabled", False):
+        return False
+    expires_at = getattr(row, "expires_at", None)
+    if expires_at is not None:
+        if expires_at.tzinfo is None:
+            expires_at = expires_at.replace(tzinfo=UTC)
+        if expires_at < datetime.now(UTC):
+            return False
+    return getattr(row, "monitor_id", None) == monitor_id
+
+
 @router.get("/public/assets/{object_key:path}")
 @limiter.limit("60/minute")
-def get_public_brand_asset(request: Request, object_key: str) -> Response:
-    if not brand_asset_allowed(object_key):
+def get_public_brand_asset(
+    request: Request,
+    object_key: str,
+    db: Session = Depends(get_db),
+) -> Response:
+    is_brand = brand_asset_allowed(object_key)
+    is_screenshot = is_screenshot_asset_key(object_key)
+    if not is_brand and not is_screenshot:
         return Response(status_code=404)
+
+    if is_screenshot:
+        exp = request.query_params.get("exp")
+        sig = request.query_params.get("sig")
+        share_token = request.query_params.get("share_token")
+        authorized = verify_screenshot_signature(object_key, exp=exp, sig=sig) or (
+            _share_token_allows_screenshot(db, object_key, share_token)
+        )
+        if not authorized:
+            return Response(status_code=403)
+
     data = get_bytes(object_key)
     if not data:
         return Response(status_code=404)
@@ -528,11 +581,12 @@ def get_public_brand_asset(request: Request, object_key: str) -> Response:
     # under a locked-down CSP: a script smuggled into a re-hosted SVG cannot
     # execute in the application origin. Browsers ignore Content-Disposition
     # for <img src>, so dashboard/share-page rendering is unaffected.
+    cache_control = "private, no-store" if is_screenshot else "public, max-age=86400"
     return Response(
         content=data,
         media_type=media_type,
         headers={
-            "Cache-Control": "public, max-age=86400",
+            "Cache-Control": cache_control,
             "Content-Disposition": "attachment",
             "Content-Security-Policy": "sandbox; default-src 'none'; base-uri 'none'",
             "X-Content-Type-Options": "nosniff",

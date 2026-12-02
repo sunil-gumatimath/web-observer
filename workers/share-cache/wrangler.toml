@@ -7,11 +7,12 @@ compatibility_date = "2026-10-01"
 # set CACHE_HOST (a secret/plain-text binding) to that hostname:
 #   routes = ["app.example.com/share/*", "app.example.com/_next/static/*"]
 
-routes = [
-  { pattern = "app.sunilted.qzz.io/share/*", zone_id = "103bb95edfbca4f2d449af67c0a0b492" },
-  { pattern = "app.sunilted.qzz.io/_next/static/*", zone_id = "103bb95edfbca4f2d449af67c0a0b492" },
-]
+# routes = [
+#   { pattern = "app.example.com/share/*", zone_id = "YOUR_CLOUDFLARE_ZONE_ID" },
+#   { pattern = "app.example.com/_next/static/*", zone_id = "YOUR_CLOUDFLARE_ZONE_ID" },
+# ]
 
 [vars]
-# Active for the app's public hostname; requests for other hosts pass through.
-CACHE_HOST = "app.sunilted.qzz.io"
+# Set to the app's public hostname (e.g. "app.example.com") when routes above
+# are enabled. Empty fails closed and passes requests through untouched.
+CACHE_HOST = ""

@@ -45,8 +45,67 @@ def test_get_snapshot_screenshots_fallback():
         )
 
     assert res.run_id == run_id
-    assert res.raw_download_url == "/api/v1/public/assets/screenshots/test.png"
+    assert res.raw_download_url is not None
+    assert res.raw_download_url.startswith("/api/v1/public/assets/screenshots/test.png?")
+    from urllib.parse import parse_qs, urlparse
+
+    from app.services.branding import verify_screenshot_signature
+
+    parsed = urlparse(res.raw_download_url)
+    qs = parse_qs(parsed.query)
+    assert verify_screenshot_signature(
+        "screenshots/test.png",
+        exp=qs.get("exp", [None])[0],
+        sig=qs.get("sig", [None])[0],
+    )
     assert res.normalized_text == "ahash:0000\nsha256:1234"
+
+
+def test_get_snapshot_image_content_type_fallback_is_signed():
+    from urllib.parse import parse_qs, urlparse
+
+    from app.services.branding import verify_screenshot_signature
+
+    ws_id = uuid.uuid4()
+    snap_id = uuid.uuid4()
+    mon_id = uuid.uuid4()
+    run_id = uuid.uuid4()
+
+    mock_snap = Snapshot(
+        id=snap_id,
+        workspace_id=ws_id,
+        monitor_id=mon_id,
+        run_id=run_id,
+        content_hash="abcd",
+        normalized_text="ahash:0000",
+        raw_object_key="workspaces/raw.png",
+        content_type="image/png",
+        byte_size=512,
+        created_at=datetime.now(UTC),
+    )
+
+    db = MagicMock()
+    db.scalar.return_value = mock_snap
+
+    with patch(
+        "app.routers.monitors.presigned_get_url", side_effect=StorageError("local", "no s3")
+    ):
+        res = get_snapshot(
+            workspace_id=ws_id,
+            snapshot_id=snap_id,
+            db=db,
+            _workspace=MagicMock(),
+        )
+
+    expected_key = f"screenshots/{mon_id}/{run_id}.png"
+    assert res.raw_download_url is not None
+    assert res.raw_download_url.startswith(f"/api/v1/public/assets/{expected_key}?")
+    qs = parse_qs(urlparse(res.raw_download_url).query)
+    assert verify_screenshot_signature(
+        expected_key,
+        exp=qs.get("exp", [None])[0],
+        sig=qs.get("sig", [None])[0],
+    )
 
 
 def test_get_snapshot_raw_fallback():
@@ -217,3 +276,115 @@ def test_get_change_visual_diff_and_previous_run_id():
     assert res.mode == "visual"
     assert "previous phash:" in res.diff
     assert "distance:" in res.diff
+
+
+def test_ask_change_checks_llm_api_key_before_fetching_snapshot_blobs(monkeypatch):
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    from app.routers import monitors as monitors_router
+    from app.routers.monitors import AskChangeIn, ask_change
+
+    ws_id = uuid.uuid4()
+    change_id = uuid.uuid4()
+    ws = SimpleNamespace(
+        id=ws_id,
+        ai_summaries_enabled=True,
+        plan="pro",
+        llm_provider=None,
+        llm_api_key_encrypted=None,
+        llm_model=None,
+    )
+    settings = SimpleNamespace(
+        ai_summaries_enabled=True,
+        llm_api_key=None,
+    )
+
+    monkeypatch.setattr("app.config.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.usage.assert_can_use_ai", lambda db, workspace: None)
+    monkeypatch.setattr("app.services.ai_summary.workspace_llm_config", lambda workspace: None)
+    monkeypatch.setattr(
+        monitors_router,
+        "get_change",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("get_change must not fetch snapshot blobs before llm_api_key check")
+        ),
+    )
+
+    req = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": f"/api/v1/workspaces/{ws_id}/changes/{change_id}/ask-ai",
+            "headers": [],
+            "client": ("127.0.0.1", 1234),
+            "server": ("test", 80),
+            "scheme": "http",
+            "query_string": b"",
+        }
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        ask_change(
+            request=req,
+            workspace_id=ws_id,
+            change_id=change_id,
+            body=AskChangeIn(prompt="What changed?"),
+            db=MagicMock(),
+            workspace=ws,  # type: ignore[arg-type]
+        )
+    assert exc_info.value.status_code == 409
+    assert "No LLM API key is configured" in exc_info.value.detail
+
+
+def test_ask_change_validates_workspace_llm_config_before_fetching_blobs(monkeypatch):
+    from types import SimpleNamespace
+
+    from starlette.requests import Request
+
+    from app.routers import monitors as monitors_router
+    from app.routers.monitors import AskChangeIn, ask_change
+
+    ws_id = uuid.uuid4()
+    change_id = uuid.uuid4()
+    ws = SimpleNamespace(id=ws_id, ai_summaries_enabled=True, plan="pro")
+    settings = SimpleNamespace(ai_summaries_enabled=True, llm_api_key="sk-server")
+
+    monkeypatch.setattr("app.config.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.usage.assert_can_use_ai", lambda db, workspace: None)
+    monkeypatch.setattr(
+        "app.services.ai_summary.workspace_llm_config",
+        lambda workspace: (_ for _ in ()).throw(ValueError("bad provider")),
+    )
+    monkeypatch.setattr(
+        monitors_router,
+        "get_change",
+        lambda *args, **kwargs: (_ for _ in ()).throw(
+            AssertionError("get_change must not run when workspace LLM config is invalid")
+        ),
+    )
+
+    req = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": f"/api/v1/workspaces/{ws_id}/changes/{change_id}/ask-ai",
+            "headers": [],
+            "client": ("127.0.0.1", 1234),
+            "server": ("test", 80),
+            "scheme": "http",
+            "query_string": b"",
+        }
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        ask_change(
+            request=req,
+            workspace_id=ws_id,
+            change_id=change_id,
+            body=AskChangeIn(prompt="What changed?"),
+            db=MagicMock(),
+            workspace=ws,  # type: ignore[arg-type]
+        )
+    assert exc_info.value.status_code == 422

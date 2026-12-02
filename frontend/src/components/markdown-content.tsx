@@ -1,10 +1,36 @@
 "use client";
 
-import ReactMarkdown, { type Components } from "react-markdown";
-import remarkGfm from "remark-gfm";
+import dynamic from "next/dynamic";
+import type { Components } from "react-markdown";
 import { useMemo } from "react";
 import { readmeAssetBase, resolveMarkdownAssetUrl } from "@/lib/image-md";
 import { htmlToMarkdown } from "@/lib/markdown";
+
+const LazyMarkdown = dynamic(
+	async () => {
+		const [{ default: ReactMarkdown }, { default: remarkGfm }] = await Promise.all([
+			import("react-markdown"),
+			import("remark-gfm"),
+		]);
+		function MarkdownRenderer({
+			markdown,
+			components,
+		}: {
+			markdown: string;
+			components: Components;
+		}) {
+			return (
+				<ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+					{markdown}
+				</ReactMarkdown>
+			);
+		}
+		return MarkdownRenderer;
+	},
+	{
+		loading: () => <p className="text-xs text-[var(--ink-subtle)]">Rendering markdown…</p>,
+	},
+);
 
 /**
  * Faithful markdown renderer for README monitors.
@@ -145,9 +171,7 @@ export function MarkdownContent({
 
 	return (
 		<div className={`space-y-4 text-[14.5px] leading-relaxed text-[var(--fg)] ${className}`}>
-			<ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-				{markdown}
-			</ReactMarkdown>
+			<LazyMarkdown markdown={markdown} components={components} />
 		</div>
 	);
 }

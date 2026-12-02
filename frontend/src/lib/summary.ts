@@ -15,8 +15,8 @@
  * removes that legacy shape so both formats render the same way.
  */
 
-export const TRIAGE_MARKER = "[AI triage]";
-export const CONDITIONAL_MARKER = "[Conditional]";
+const TRIAGE_MARKER = "[AI triage]";
+const CONDITIONAL_MARKER = "[Conditional]";
 
 export type SummaryKind = "triage" | "conditional" | "plain";
 
@@ -65,15 +65,8 @@ export function stripDecoration(summary: string, title?: string | null): string 
 	return out;
 }
 
-/** Legacy helper kept for the dashboard/alert list: impact from the text. */
-export function parseImpact(summary: string | null | undefined): string | null {
-	if (!summary) return null;
-	const m = summary.match(/\(impact:\s*(low|medium|high|critical)\)/i);
-	return m ? m[1].toLowerCase() : null;
-}
-
-/** Legacy helper kept for the dashboard/alert list: drop the impact suffix. */
-export function stripImpact(summary: string): string {
+/** Legacy helper kept for composeHeadline: drop the impact suffix. */
+function stripImpact(summary: string): string {
 	return (summary ?? "").replace(/\s*\(impact:\s*(low|medium|high|critical)\)\s*$/i, "").trim();
 }
 

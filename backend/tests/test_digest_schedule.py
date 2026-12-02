@@ -85,3 +85,98 @@ def test_hour_zero_is_still_honoured() -> None:
     ws = _ws(hour=0)
     assert len(due_digest_workspaces(_db(ws), now=datetime(2026, 11, 25, 0, 5, tzinfo=UTC))) == 1
     assert due_digest_workspaces(_db(ws), now=datetime(2026, 11, 25, 14, 5, tzinfo=UTC)) == []
+
+
+def test_build_digest_body_batch_loads_monitors_without_n_plus_one(monkeypatch) -> None:
+    from sqlalchemy import create_engine, event
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import ChangeEvent, Monitor, Snapshot, Workspace
+    from app.services import digest
+
+    monkeypatch.setattr(digest, "generate_ai_digest_summary", lambda _ws, _bullets: None)
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    try:
+        now = datetime(2026, 11, 25, 14, 0, tzinfo=UTC)
+        with factory() as db:
+            ws = Workspace(name="Digest WS")
+            db.add(ws)
+            db.flush()
+            ws_id = ws.id
+
+            monitors = [
+                Monitor(
+                    workspace_id=ws.id,
+                    name=f"Monitor {i}",
+                    url=f"https://example.com/{i}",
+                    mode="page_content",
+                    schedule_interval_minutes=60,
+                    timezone="UTC",
+                    next_run_at=now,
+                    enabled=True,
+                    config_version=1,
+                )
+                for i in range(4)
+            ]
+            db.add_all(monitors)
+            db.flush()
+
+            # Create 6 events across the 4 monitors (2 monitors appear twice).
+            for idx in range(6):
+                mon = monitors[idx % len(monitors)]
+                snap = Snapshot(
+                    workspace_id=ws.id,
+                    monitor_id=mon.id,
+                    content_hash=f"h-{idx}",
+                )
+                db.add(snap)
+                db.flush()
+                db.add(
+                    ChangeEvent(
+                        workspace_id=ws.id,
+                        monitor_id=mon.id,
+                        new_snapshot_id=snap.id,
+                        new_hash=f"h-{idx}",
+                        diff_summary=f"change {idx}",
+                        change_category="pricing",
+                        is_noise=False,
+                        created_at=now - timedelta(minutes=idx),
+                    )
+                )
+            db.commit()
+
+        executed_sql: list[str] = []
+
+        def _track_sql(_conn, _cursor, statement, _params, _context, _executemany):
+            executed_sql.append(statement)
+
+        event.listen(engine, "before_cursor_execute", _track_sql)
+        try:
+            with factory() as db:
+                ws_row = db.get(Workspace, ws_id)
+                assert ws_row is not None
+                executed_sql.clear()
+                body, count = digest.build_digest_body(db, ws_row, since=now - timedelta(days=1))
+        finally:
+            event.remove(engine, "before_cursor_execute", _track_sql)
+
+        assert count == 6
+        for i in range(4):
+            assert f"Monitor {i}" in body
+        # Exactly 2 SELECT queries: 1 for ChangeEvent, 1 batched IN query for Monitor.
+        selects = [sql for sql in executed_sql if sql.lstrip().upper().startswith("SELECT")]
+        assert len(selects) == 2
+        assert "FROM change_events" in selects[0]
+        assert "FROM monitors" in selects[1]
+        assert " IN (" in selects[1]
+    finally:
+        engine.dispose()
