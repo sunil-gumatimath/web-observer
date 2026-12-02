@@ -92,9 +92,17 @@ def build_digest_body(db: Session, workspace: Workspace, *, since: datetime) -> 
     if not events:
         return "", 0
 
+    monitor_ids = {ev.monitor_id for ev in events if ev.monitor_id is not None}
+    monitors_by_id: dict[uuid.UUID, Monitor] = {}
+    if monitor_ids:
+        monitors_by_id = {
+            mon.id: mon
+            for mon in db.scalars(select(Monitor).where(Monitor.id.in_(monitor_ids))).all()
+        }
+
     bullet_lines: list[str] = []
     for ev in events:
-        mon = db.get(Monitor, ev.monitor_id)
+        mon = monitors_by_id.get(ev.monitor_id)
         name = mon.name if mon else str(ev.monitor_id)
         cat = ev.change_category or "other"
         summary = ev.ai_summary or ev.diff_summary or "change"

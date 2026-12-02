@@ -221,8 +221,8 @@ def _record_failure_outcome(
     monitor: Monitor,
     run: MonitorRun,
     *,
-    code: str,
-    message: str,
+    code: str | None,
+    message: str | None,
 ) -> list:
     """Account a failed run unless the reaper already FAILED/timeout_reaped it.
 
