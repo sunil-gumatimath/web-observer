@@ -18,7 +18,7 @@ Web Observer is a web change-detection and alerting platform. You create a monit
 - **Runs anywhere:** local processes against hosted Neon Postgres and local Redis, with opt-in $0 Cloudflare edge workers for failover fetching, share-page caching, and security verdicts.
 - **Built for teams:** workspaces, RBAC, audit log, API keys, invite links, public share pages, and per-workspace BYO keys.
 
-> **Status:** Phases 0 through 7 complete. Post-roadmap work added the alerts inbox, conditional thresholds, AI triage, Redis dedup caching, tags, run-log exports, brand enrichment, encrypted webhook secrets, and per-principal rate limits. Schema head: Alembic `023_reconcile_model_drift`. Test counts change as fixes land, so [CI](.github/workflows/ci.yml) is the source of truth.
+> **Status:** Phases 0 through 7 complete. Post-roadmap work added the alerts inbox, conditional thresholds, AI triage, Redis dedup caching, tags, run-log exports, brand enrichment, encrypted webhook secrets, and per-principal rate limits. Schema head: Alembic `025_fk_and_created_at_indexes`. Test counts change as fixes land, so [CI](.github/workflows/ci.yml) is the source of truth.
 
 ## Architecture
 
@@ -354,7 +354,7 @@ RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace sw
 
 ### Cloudflare free tier (optional)
 
-Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), Browser Rendering **failover** for `js_required` fetches (local Playwright stays primary), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). The `share-cache` Worker is not deployed for this project, and its configuration hard-codes a third-party hostname that must be replaced before use. Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
+Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), Browser Rendering **failover** for `js_required` fetches (local Playwright stays primary), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). The `share-cache` Worker is not deployed for this project, and its configuration leaves routes disabled and `CACHE_HOST` empty until configured for your domain. Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
 
 Monitor previews are snapshots from the last successful check, not live views. With `STORAGE_BACKEND=local` they live on the machine that ran the check; moving the database needs fresh runs (or S3 storage). Bot-protected, login-only, and private-network URLs can fail even if accepted. See [fetch reliability](docs/guides/monitoring-modes.md#fetch-reliability-and-previews).
 
@@ -366,7 +366,7 @@ Linux / macOS:
 
 ```bash
 cd backend && source .venv/bin/activate
-.venv/bin/ruff check app tests && .venv/bin/ruff format --check app tests
+.venv/bin/ruff check app tests && .venv/bin/ruff format --check app tests && npx pyright app
 .venv/bin/python -m pytest tests -q -m "not integration"
 # Integration tests need TEST_DATABASE_URL pointing at a real Postgres:
 # .venv/bin/python -m pytest tests -q -m "integration"
@@ -383,16 +383,17 @@ Windows (PowerShell):
 cd backend
 .\.venv\Scripts\ruff check app tests
 .\.venv\Scripts\ruff format --check app tests
+npx pyright app
 .\.venv\Scripts\python -m pytest tests -q -m "not integration"
 cd ..\frontend
 npm run lint; npm test; npm run build
 ```
 
-[CI](.github/workflows/ci.yml) has six jobs: backend, backend-integration, migrations, frontend, workers, and container. They cover backend unit and Postgres-backed integration tests, Alembic round-trip tests, frontend type-check, lint, test, build, Gitleaks, Cloudflare worker validation, and Docker image checks. The repository ruleset (`.github/rulesets/main.json`), not CI, is the source of truth for required checks. It lists five checks and omits the migrations job, so migration safety is not currently merge-blocking. CI remains the source of truth for job definitions and current test counts.
+[CI](.github/workflows/ci.yml) has six jobs: backend, backend-integration, migrations, frontend, workers, and container. They cover backend unit and Postgres-backed integration tests, Pyright type-checking, Alembic round-trip tests, frontend type-check, lint, test, build, Gitleaks, Cloudflare worker validation, and Docker image checks. The repository ruleset (`.github/rulesets/main.json`), not CI, is the source of truth for required checks; it lists all six checks, including the migrations job. CI remains the source of truth for job definitions and current test counts.
 
 ## Contributing
 
-`main` is protected by a repository ruleset (`.github/rulesets/main.json`): no force-push or branch deletion, and every change lands through a PR with the five ruleset-required checks green. No approving review is required, but CodeRabbit comments must be addressed or resolved before merging.
+`main` is protected by a repository ruleset (`.github/rulesets/main.json`): no force-push or branch deletion, and every change lands through a PR with the six ruleset-required checks green. No approving review is required, but CodeRabbit comments must be addressed or resolved before merging.
 
 ```bash
 git switch -c my-change
