@@ -310,6 +310,7 @@ class MonitorRun(Base):
         UniqueConstraint("idempotency_key", name="uq_monitor_run_idempotency"),
         Index("ix_monitor_runs_monitor_created", "monitor_id", "created_at"),
         Index("ix_monitor_runs_workspace_created", "workspace_id", "created_at"),
+        Index("ix_monitor_runs_created_at", "created_at"),
         Index("ix_monitor_runs_monitor_status", "monitor_id", "status"),
         Index("ix_monitor_runs_snapshot_id", "snapshot_id"),
         Index(
@@ -412,6 +413,7 @@ class ChangeEvent(Base):
         UniqueConstraint("run_id", name="uq_change_event_run"),
         Index("ix_change_events_monitor_created", "monitor_id", "created_at"),
         Index("ix_change_events_workspace_created", "workspace_id", "created_at"),
+        Index("ix_change_events_created_at", "created_at"),
         Index("ix_change_events_previous_snapshot_id", "previous_snapshot_id"),
         Index("ix_change_events_new_snapshot_id", "new_snapshot_id"),
     )
@@ -480,6 +482,8 @@ class NotificationOutbox(Base):
         # applies ON DELETE SET NULL to every outbox row pointing at it;
         # without this index that is a sequential scan of the outbox per event.
         Index("ix_notification_outbox_change_event_id", "change_event_id"),
+        Index("ix_notification_outbox_workspace_id", "workspace_id"),
+        Index("ix_notification_outbox_channel_id", "channel_id"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
@@ -515,6 +519,10 @@ class NotificationOutbox(Base):
 
 class NotificationDelivery(Base):
     __tablename__ = "notification_deliveries"
+    __table_args__ = (
+        Index("ix_notification_deliveries_outbox_id", "outbox_id"),
+        Index("ix_notification_deliveries_channel_id", "channel_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     outbox_id: Mapped[uuid.UUID] = mapped_column(
@@ -549,6 +557,7 @@ class UsageCounter(Base):
 
 class ApiKey(Base):
     __tablename__ = "api_keys"
+    __table_args__ = (Index("ix_api_keys_created_by_user_id", "created_by_user_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
@@ -574,7 +583,10 @@ class ApiKey(Base):
 
 class AuditLog(Base):
     __tablename__ = "audit_logs"
-    __table_args__ = (Index("ix_audit_workspace_created", "workspace_id", "created_at"),)
+    __table_args__ = (
+        Index("ix_audit_workspace_created", "workspace_id", "created_at"),
+        Index("ix_audit_logs_actor_user_id", "actor_user_id"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
@@ -598,6 +610,7 @@ class ShareLink(Base):
     """
 
     __tablename__ = "share_links"
+    __table_args__ = (Index("ix_share_links_created_by_user_id", "created_by_user_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
@@ -630,6 +643,7 @@ class WorkspaceInvite(Base):
     """
 
     __tablename__ = "workspace_invites"
+    __table_args__ = (Index("ix_workspace_invites_created_by_user_id", "created_by_user_id"),)
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     workspace_id: Mapped[uuid.UUID] = mapped_column(

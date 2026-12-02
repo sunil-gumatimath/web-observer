@@ -220,8 +220,9 @@ html.light,
   --inverse-ink: #f7f8f8;
 }
 
-/* Explicit .dark class preserves dark core tokens */
-.dark {
+/* Explicit .dark class or data-theme="dark" preserves dark core tokens */
+.dark,
+[data-theme="dark"] {
   color-scheme: dark;
 
   --canvas: #010102;
@@ -321,13 +322,15 @@ h1, h2, h3 {
   border-radius: var(--radius-pill);
 }
 
-a {
-  @apply transition-colors;
-  color: var(--fg);
-}
+@layer base {
+  a {
+    @apply transition-colors;
+    color: var(--fg);
+  }
 
-a:hover:not(.btn-linear):not([class*="btn"]) {
-  color: var(--accent-hover);
+  a:hover:not(.btn-linear):not([class*="btn"]) {
+    color: var(--accent-hover);
+  }
 }
 
 /* Form controls & shared surfaces — Linear rules */
@@ -372,14 +375,6 @@ a:hover:not(.btn-linear):not([class*="btn"]) {
     letter-spacing: 0.05em;
   }
 
-  .link-quiet {
-    color: var(--muted);
-  }
-
-  .link-quiet:hover {
-    color: var(--accent-hover);
-  }
-
   /* Linear top nav links */
   .nav-link {
     @apply px-2.5 py-1 text-sm font-medium transition;
@@ -412,12 +407,6 @@ a:hover:not(.btn-linear):not([class*="btn"]) {
     color: var(--muted);
     text-transform: uppercase;
     letter-spacing: 0.4px;
-  }
-
-  .lead {
-    font-size: var(--text-lg);
-    line-height: 1.5;
-    color: var(--ink-muted);
   }
 
   /* Linear buttons */
@@ -477,38 +466,6 @@ a:hover:not(.btn-linear):not([class*="btn"]) {
     color: var(--fg);
   }
 
-  .btn-linear-tertiary {
-    background: var(--canvas);
-    color: var(--ink);
-    border: 1px solid transparent;
-  }
-
-  .btn-linear-tertiary:hover {
-    background: var(--surface-1);
-    color: var(--ink);
-  }
-
-  .btn-linear-tertiary:active {
-    background: var(--surface-2);
-    color: var(--ink);
-  }
-
-  .btn-linear-inverse {
-    background: var(--inverse-canvas);
-    color: var(--inverse-ink);
-    border: 1px solid transparent;
-  }
-
-  .btn-linear-inverse:hover {
-    background: var(--inverse-surface-1);
-    color: var(--inverse-ink);
-  }
-
-  .btn-linear-inverse:active {
-    background: var(--inverse-surface-2);
-    color: var(--inverse-ink);
-  }
-
   .btn-linear-ghost {
     background: transparent;
     color: var(--fg);
@@ -523,19 +480,6 @@ a:hover:not(.btn-linear):not([class*="btn"]) {
   .btn-linear-ghost:active {
     background: var(--surface-3);
     color: var(--fg);
-  }
-
-  /* Back-compat aliases */
-  .btn-cohere {
-    @apply btn-linear;
-  }
-
-  .btn-cohere-primary {
-    @apply btn-linear-primary;
-  }
-
-  .btn-cohere-ghost {
-    @apply btn-linear-ghost;
   }
 }
 
@@ -554,22 +498,6 @@ pre.diff .add {
 
 pre.diff .del {
   color: var(--danger);
-}
-
-/* Word-level inline diff highlight marks (Before/After panels) */
-mark.hl-add {
-  background: rgba(39, 166, 68, 0.16);
-  color: var(--semantic-success);
-  border-radius: 3px;
-  padding: 0 2px;
-}
-
-mark.hl-del {
-  background: rgba(239, 68, 68, 0.14);
-  color: var(--danger);
-  text-decoration: line-through;
-  border-radius: 3px;
-  padding: 0 2px;
 }
 
 @keyframes fade-in-up {

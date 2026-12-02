@@ -31,7 +31,7 @@ export function readCache<T>(key: string): CacheEntry<T> | undefined {
 }
 
 /** True when an entry exists and is younger than `maxAgeMs`. */
-export function isCacheFresh(
+function isCacheFresh(
   entry: CacheEntry<unknown> | undefined,
   maxAgeMs: number,
 ): boolean {

@@ -1,5 +1,6 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import {
@@ -11,18 +12,24 @@ import {
 	PageHeader,
 	SegmentedControl,
 	Select,
-	Textarea,
 } from "@/components/ui";
 import { ThresholdEditor } from "@/components/threshold-editor";
-import { SelectorPicker } from "@/components/selector-picker";
+import {
+	IgnoreRulesFields,
+	ScreenshotsToggleField,
+	TagsField,
+	TimeoutSecondsField,
+} from "@/components/monitor-form-fields";
 import { BrandLogo } from "@/components/brand-logo";
 import { api } from "@/lib/api";
 import { normalizeBrandLookupUrl } from "@/lib/brand";
 import type {
 	BrandInfo,
+	MonitorCreateInput,
 	MonitorMode,
 	SitemapDiscovery as SitemapDiscoveryResult,
 	SitemapImportResult,
+	Usage,
 } from "@/lib/types";
 import {
 	isReadmeMode,
@@ -36,34 +43,27 @@ import {
 	showsIgnore,
 	showsSelector,
 } from "@/lib/modes";
+import {
+	DEFAULT_MIN_INTERVAL_MIN,
+	DEFAULT_TIMEOUT_SEC,
+	intervalError,
+	MAX_INTERVAL_MIN,
+	normalizeUrl,
+	parseInterval,
+	parseLinesInput,
+	parseTagsInput,
+	parseTimeout,
+	timeoutError,
+} from "@/lib/monitor-form";
 import { ensureWorkspace } from "@/lib/workspace";
-import { invalidateCachePrefix } from "@/lib/query-cache";
+import { fetchCached, invalidateCachePrefix } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
 
-function normalizeUrl(input: string, mode?: MonitorMode): string {
-	const trimmed = input.trim();
-	if (!trimmed) return "";
-	if (/^https?:\/\//i.test(trimmed)) return trimmed;
-	// readme shorthand like owner/repo must stay as-is
-	if (mode && isReadmeMode(mode) && /^[\w.\-]+\/[\w.\-]+$/.test(trimmed)) return trimmed;
-	return `https://${trimmed}`;
-}
-
-const IGNORE_PRESETS: Record<string, string[]> = {
-	cookies: [
-		".cookie-banner",
-		"#cookie-consent",
-		"[class*='cookie']",
-		"#onetrust-banner-sdk",
-	],
-	ads: [".ads", ".ad-slot", "[id*='google_ads']", "iframe[src*='doubleclick']"],
-	chat: [
-		".intercom-lightweight-app",
-		"#hubspot-messages-iframe-container",
-		"[class*='chat-widget']",
-	],
-};
+const SelectorPicker = dynamic(
+	() => import("@/components/selector-picker").then((m) => m.SelectorPicker),
+	{ ssr: false },
+);
 
 /** webdog.ai-parity starter templates — one-click monitor presets. */
 const STARTER_TEMPLATES: Array<{
@@ -81,35 +81,20 @@ const STARTER_TEMPLATES: Array<{
 	{ label: "README", name: "README", mode: "readme", interval: 1440 },
 ];
 
-const MIN_INTERVAL_MIN = 15;
-const MAX_INTERVAL_MIN = 24 * 60; // once a day
-
-/** Parse an interval input; returns null when the value is not usable yet. */
-function parseInterval(raw: string): number | null {
-	const n = Number(raw);
-	if (!raw.trim() || !Number.isFinite(n)) return null;
-	return Math.round(n);
-}
-
-function intervalError(minutes: number | null): string | null {
-	if (minutes == null) return "Enter a check interval in minutes.";
-	if (minutes < MIN_INTERVAL_MIN)
-		return `Minimum interval is ${MIN_INTERVAL_MIN} minutes.`;
-	if (minutes > MAX_INTERVAL_MIN)
-		return `Maximum interval is ${MAX_INTERVAL_MIN} minutes (24h).`;
-	return null;
-}
-
 export default function NewMonitorPage() {
 	usePageTitle("New monitor");
 	const router = useRouter();
 	const [createMode, setCreateMode] = useState<"single" | "sitemap">("single");
+	const [usage, setUsage] = useState<Usage | null>(null);
 	const [name, setName] = useState("");
 	const [url, setUrl] = useState("");
 	const [mode, setMode] = useState<MonitorMode>("page_content");
 	const [intervalRaw, setIntervalRaw] = useState("60");
+	const [timeoutRaw, setTimeoutRaw] = useState(String(DEFAULT_TIMEOUT_SEC));
 	const [email, setEmail] = useState("");
 	const [jsRequired, setJsRequired] = useState(false);
+	const [screenshotsEnabled, setScreenshotsEnabled] = useState(false);
+	const [tagsRaw, setTagsRaw] = useState("");
 	const [watchNote, setWatchNote] = useState("");
 	const [semanticTrigger, setSemanticTrigger] = useState("");
 	const [ignoreSelectors, setIgnoreSelectors] = useState("");
@@ -123,12 +108,29 @@ export default function NewMonitorPage() {
 	const [brandHeroIdx, setBrandHeroIdx] = useState(0);
 	const [error, setError] = useState<string | null>(null);
 	const [saving, setSaving] = useState(false);
+	const minInterval = usage?.min_check_interval_minutes ?? DEFAULT_MIN_INTERVAL_MIN;
 	const nameRef = useRef(name);
 	useEffect(() => {
 		nameRef.current = name;
 	}, [name]);
 	const lookupSeqRef = useRef(0);
 	const lookupAbortRef = useRef<AbortController | null>(null);
+
+	useEffect(() => {
+		let cancelled = false;
+		(async () => {
+			try {
+				const ws = await ensureWorkspace();
+				const u = await fetchCached(cacheKeys.usage(ws), () => api.getUsage(ws));
+				if (!cancelled) setUsage(u);
+			} catch {
+				// Usage is advisory for the min interval hint; keep default fallback.
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, []);
 
 	const lookupBrand = useCallback(async (rawUrl?: string) => {
 		const candidate = normalizeBrandLookupUrl(rawUrl ?? url, mode);
@@ -178,11 +180,17 @@ export default function NewMonitorPage() {
 	async function onSubmit(e: FormEvent) {
 		e.preventDefault();
 		const interval = parseInterval(intervalRaw);
-		const intervalProblem = intervalError(interval);
+		const intervalProblem = intervalError(interval, minInterval);
 		if (intervalProblem) {
 			setError(intervalProblem);
 			return;
 		}
+		const timeoutProblem = timeoutError(timeoutRaw);
+		if (timeoutProblem) {
+			setError(timeoutProblem);
+			return;
+		}
+		const timeout = parseTimeout(timeoutRaw);
 		const finalUrl = normalizeUrl(url, mode);
 		if (!finalUrl) {
 			setError("A valid URL is required.");
@@ -201,22 +209,19 @@ export default function NewMonitorPage() {
 		setError(null);
 		try {
 			const ws = await ensureWorkspace();
-			const ignore = ignoreSelectors
-				.split("\n")
-				.map((s) => s.trim())
-				.filter(Boolean);
-			const ignoreRegex = ignoreRegexes
-				.split("\n")
-				.map((s) => s.trim())
-				.filter(Boolean);
-			const monitor = await api.createMonitor(ws, {
+			const ignore = parseLinesInput(ignoreSelectors);
+			const ignoreRegex = parseLinesInput(ignoreRegexes);
+			const payload: MonitorCreateInput & { timeout_seconds?: number } = {
 				name: name.trim() || brand?.title || finalUrl.replace(/^https?:\/\//, ""),
 				url: finalUrl,
 				mode,
 				css_selector: cssSelector || null,
 				schedule_interval_minutes: interval!,
+				timeout_seconds: timeout!,
 				notification_email: email || undefined,
 				js_required: mode === "visual" ? true : needsJs(mode) ? jsRequired : false,
+				screenshots_enabled: mode === "visual" ? true : screenshotsEnabled,
+				tags: parseTagsInput(tagsRaw),
 				watch_note: watchNote.trim() || null,
 				semantic_trigger: semanticTrigger.trim() || null,
 				ignore_selectors: ignore.length ? ignore : null,
@@ -225,7 +230,8 @@ export default function NewMonitorPage() {
 					? { alert_config: alertConfig }
 					: {}),
 				run_now: runNow,
-			});
+			};
+			const monitor = await api.createMonitor(ws, payload);
 			invalidateCachePrefix(cacheKeys.monitors(ws));
 			invalidateCachePrefix(cacheKeys.usage(ws));
 			// run_now is handled server-side in the same POST to avoid a second
@@ -259,6 +265,7 @@ export default function NewMonitorPage() {
 
 			{createMode === "sitemap" ? (
 				<SitemapDiscovery
+					minInterval={minInterval}
 					onDone={() => router.push("/monitors")}
 					onCancel={() => setCreateMode("single")}
 				/>
@@ -404,8 +411,9 @@ export default function NewMonitorPage() {
 										onClick={() => {
 											if (!name.trim()) setName(t.name);
 											setMode(t.mode);
-											setIntervalRaw(String(t.interval));
+											setIntervalRaw(String(Math.max(t.interval, minInterval)));
 											setJsRequired(t.mode === "visual");
+											if (t.mode === "visual") setScreenshotsEnabled(true);
 										}}
 									>
 										{t.label}
@@ -423,110 +431,43 @@ export default function NewMonitorPage() {
 									const m = e.target.value as MonitorMode;
 									if (selectorLabel(m) !== selectorLabel(mode)) setCssSelector(null);
 									setMode(m);
-									if (m === "security_scan") setIntervalRaw("1440");
-									if (m === "visual") setJsRequired(true);
+									if (m === "security_scan") {
+										setIntervalRaw(String(Math.max(1440, minInterval)));
+									}
+									if (m === "visual") {
+										setJsRequired(true);
+										setScreenshotsEnabled(true);
+									}
 									if (!needsJs(m)) setJsRequired(false);
 								}}
 							>
-								<option value="page_content">
-									Page content (main page text)
-								</option>
-								<option value="site_links">
-									Site links (sitemap URL changes)
-								</option>
-								<option value="product_price">
-									Product price (price / currency)
-								</option>
-								<option value="list_items">
-									List items (e.g. blog/changelog entries)
-								</option>
-								<option value="json_field">
-									JSON field (API / JSON responses)
-								</option>
-								<option value="rss_feed">
-									RSS feed (added or removed entries)
-								</option>
-								<option value="readme">
-									GitHub README (repo documentation)
-								</option>
-								<option value="security_scan">
-									Security scan (Cloudflare URL Scanner)
-								</option>
-								<option value="visual">
-									Visual diff (screenshot comparison)
-								</option>
-								<option value="html_meta">
-									HTML / meta (tags, canonical, scripts)
-								</option>
+								{MONITOR_MODE_OPTIONS.map((o) => (
+									<option key={o.value} value={o.value}>
+										{o.optionLabel}
+									</option>
+								))}
 							</Select>
-								{mode === "page_content" ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-								Page content: watches the detected main content, falling back to the whole page, and reports line-level changes.
-								</p>
-								) : null}
-								{mode === "site_links" ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-								Site links: watches the site&apos;s sitemap and reports added or removed URLs.
-								</p>
-								) : null}
-								{mode === "list_items" ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-								List items: watches a list of elements (headlines, posts, entries) and reports what was added or removed as clickable links. Set the target CSS selector below.
-								</p>
-								) : null}
-								{mode === "json_field" ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-								JSON field: watches one value inside a JSON response and reports when it changes. Set the JSON path below.
-								</p>
-								) : null}
-								{mode === "readme" ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-								README: monitors <code>README.md</code> on the repo&apos;s default branch (main/master). Use <code>vercel/next.js</code> or the full GitHub URL.
-								</p>
-								) : null}
-								{mode === "rss_feed" ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-								RSS feed: watches an RSS/Atom feed and reports added or removed entries, matched on GUID/link. The feed is fetched over plain HTTP.
-								</p>
-								) : null}
-								{mode === "visual" ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-								Visual diff: renders the page in a real browser and compares screenshots perceptively. Set an optional CSS selector below to compare only part of the page.
-								</p>
-								) : null}
-								{mode === "product_price" ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-								Product price: watches the price on a product page. Set an optional CSS selector below to narrow the price search.
-								</p>
-								) : null}
-								{mode === "security_scan" ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-									Security scan: checks the Cloudflare URL Scanner verdict and detected technologies. Requires a Cloudflare account ID and URL Scanner token on the server; run daily or less often.
-								</p>
-								) : null}
-								{mode === "html_meta" ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-									HTML / meta: watches title, meta tags, canonical links, structured-data types and script URLs — code-level changes that page content ignores.
-								</p>
-								) : null}
+							<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
+								{MONITOR_MODE_OPTIONS.find((o) => o.value === mode)?.hint}
+							</p>
 						</div>
 						<div>
 							<Label htmlFor="interval">
-								Check interval (minutes, {MIN_INTERVAL_MIN}–{MAX_INTERVAL_MIN})
+								Check interval (minutes, {minInterval}–{MAX_INTERVAL_MIN})
 							</Label>
 							<Input
 								id="interval"
 								type="number"
-								min={MIN_INTERVAL_MIN}
+								min={minInterval}
 								max={MAX_INTERVAL_MIN}
 								required
 								value={intervalRaw}
 								onChange={(e) => setIntervalRaw(e.target.value)}
 							/>
-							{intervalError(parseInterval(intervalRaw)) &&
+							{intervalError(parseInterval(intervalRaw), minInterval) &&
 							intervalRaw.trim() !== "" ? (
 								<p className="mt-1 text-xs text-[var(--warning)]">
-									{intervalError(parseInterval(intervalRaw))}
+									{intervalError(parseInterval(intervalRaw), minInterval)}
 								</p>
 							) : null}
 						</div>
@@ -580,6 +521,12 @@ export default function NewMonitorPage() {
 							RSS mode reads the feed over HTTP and watches for added or removed entries.
 						</p>
 						)}
+						<ScreenshotsToggleField
+							mode={mode}
+							checked={screenshotsEnabled}
+							onChange={setScreenshotsEnabled}
+						/>
+						<TagsField value={tagsRaw} onChange={setTagsRaw} />
 						{showsSelector(mode) ? (
 							<div>
 								<Label htmlFor="listSelector">{selectorLabel(mode)}</Label>
@@ -636,61 +583,15 @@ export default function NewMonitorPage() {
 										Requires a configured LLM. Non-matching changes are filtered out; if AI evaluation is unavailable or fails, the change is allowed through (fail-open).
 									</p>
 								</div>
+								<TimeoutSecondsField value={timeoutRaw} onChange={setTimeoutRaw} />
 								<ThresholdEditor mode={mode} value={alertConfig} onChange={setAlertConfig} />
-				{showsIgnore(mode) ? (
-						<>
-							<div>
-								<Label htmlFor="ignore">
-									Ignore CSS selectors (one per line, optional)
-								</Label>
-									<div className="mb-2 flex flex-wrap gap-2">
-										{Object.entries(IGNORE_PRESETS).map(([key, sels]) => (
-											<button
-												key={key}
-												type="button"
-												className="rounded-md border border-[var(--hairline)] px-2 py-1 text-xs capitalize text-[var(--ink-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
-												onClick={() => {
-													const cur = new Set(
-														ignoreSelectors
-															.split("\n")
-															.map((s) => s.trim())
-															.filter(Boolean),
-													);
-													sels.forEach((s) => cur.add(s));
-													setIgnoreSelectors([...cur].join("\n"));
-												}}
-											>
-												+ {key}
-											</button>
-										))}
-									</div>
-									<Textarea
-										id="ignore"
-										rows={3}
-										value={ignoreSelectors}
-										onChange={(e) => setIgnoreSelectors(e.target.value)}
-										placeholder={".cookie-banner\n#ads"}
+								{showsIgnore(mode) ? (
+									<IgnoreRulesFields
+										ignoreSelectors={ignoreSelectors}
+										onIgnoreSelectorsChange={setIgnoreSelectors}
+										ignoreRegexes={ignoreRegexes}
+										onIgnoreRegexesChange={setIgnoreRegexes}
 									/>
-								</div>
-								<div className="mt-3">
-									<Label htmlFor="ignoreRegex">
-										Ignore text by regex (one per line, optional)
-									</Label>
-									<Textarea
-										id="ignoreRegex"
-										rows={3}
-										value={ignoreRegexes}
-										onChange={(e) => setIgnoreRegexes(e.target.value)}
-										placeholder={
-											"Price updated .* ago\nLast (login|visited): .*"
-										}
-									/>
-									<p className="mt-1 text-xs text-[var(--ink-subtle)]">
-										Matched text is stripped before diffing — useful for
-										timestamps or volatile counters.
-									</p>
-								</div>
-							</>
 								) : null}
 							</div>
 						</details>
@@ -716,15 +617,17 @@ export default function NewMonitorPage() {
 							</Button>
 						</div>
 					</form>
-					<SelectorPicker
-						open={pickerOpen}
-						initialUrl={normalizeUrl(url, mode)}
-						onClose={() => setPickerOpen(false)}
-						onPick={(sel) => {
-							setCssSelector(sel);
-							setPickerOpen(false);
-						}}
-					/>
+					{pickerOpen ? (
+						<SelectorPicker
+							open={pickerOpen}
+							initialUrl={normalizeUrl(url, mode)}
+							onClose={() => setPickerOpen(false)}
+							onPick={(sel) => {
+								setCssSelector(sel);
+								setPickerOpen(false);
+							}}
+						/>
+					) : null}
 				</Card>
 			)}
 		</div>
@@ -738,9 +641,11 @@ export default function NewMonitorPage() {
  * 3. Configure shared options, then create all selected monitors at once.
  */
 function SitemapDiscovery({
+	minInterval,
 	onDone,
 	onCancel,
 }: {
+	minInterval: number;
 	onDone: () => void;
 	onCancel: () => void;
 }) {
@@ -796,7 +701,7 @@ function SitemapDiscovery({
 	async function onCreate() {
 		if (!discovery || selected.size === 0) return;
 		const interval = parseInterval(intervalRaw);
-		const intervalProblem = intervalError(interval);
+		const intervalProblem = intervalError(interval, minInterval);
 		if (intervalProblem) {
 			setError(intervalProblem);
 			return;
@@ -817,14 +722,8 @@ function SitemapDiscovery({
 			const ws = await ensureWorkspace();
 			const urls = [...selected];
 			setSubmittedUrls(urls);
-			const ignore = ignoreSelectors
-				.split("\n")
-				.map((s) => s.trim())
-				.filter(Boolean);
-			const ignoreRegex = ignoreRegexes
-				.split("\n")
-				.map((s) => s.trim())
-				.filter(Boolean);
+			const ignore = parseLinesInput(ignoreSelectors);
+			const ignoreRegex = parseLinesInput(ignoreRegexes);
 			const res = await api.createMonitorsFromSitemap(ws, {
 				url: discovery.url,
 				urls,
@@ -981,22 +880,22 @@ function SitemapDiscovery({
 								</div>
 								<div>
 									<Label htmlFor="sm-interval">
-										Check interval (minutes, {MIN_INTERVAL_MIN}–
+										Check interval (minutes, {minInterval}–
 										{MAX_INTERVAL_MIN})
 									</Label>
 									<Input
 										id="sm-interval"
 										type="number"
-										min={MIN_INTERVAL_MIN}
+										min={minInterval}
 										max={MAX_INTERVAL_MIN}
 										required
 										value={intervalRaw}
 										onChange={(e) => setIntervalRaw(e.target.value)}
 									/>
-									{intervalError(parseInterval(intervalRaw)) &&
+									{intervalError(parseInterval(intervalRaw), minInterval) &&
 									intervalRaw.trim() !== "" ? (
 										<p className="mt-1 text-xs text-[var(--warning)]">
-											{intervalError(parseInterval(intervalRaw))}
+											{intervalError(parseInterval(intervalRaw), minInterval)}
 										</p>
 									) : null}
 								</div>
@@ -1036,57 +935,13 @@ function SitemapDiscovery({
 
 							{showsIgnore(mode) ? (
 								<div className="space-y-4">
-									<div>
-										<Label htmlFor="sm-ignore">
-											Ignore CSS selectors (one per line, optional)
-										</Label>
-										<div className="mb-2 flex flex-wrap gap-2">
-											{Object.entries(IGNORE_PRESETS).map(([key, sels]) => (
-												<button
-													key={key}
-													type="button"
-													className="rounded-md border border-[var(--hairline)] px-2 py-1 text-xs capitalize text-[var(--ink-muted)] hover:bg-[var(--surface-2)] hover:text-[var(--ink)]"
-													onClick={() => {
-														const cur = new Set(
-															ignoreSelectors
-																.split("\n")
-																.map((s) => s.trim())
-																.filter(Boolean),
-														);
-														sels.forEach((s) => cur.add(s));
-														setIgnoreSelectors([...cur].join("\n"));
-													}}
-												>
-													+ {key}
-												</button>
-											))}
-										</div>
-										<Textarea
-											id="sm-ignore"
-											rows={3}
-											value={ignoreSelectors}
-											onChange={(e) => setIgnoreSelectors(e.target.value)}
-											placeholder={".cookie-banner\n#ads"}
-										/>
-									</div>
-									<div>
-										<Label htmlFor="sm-ignoreRegex">
-											Ignore text by regex (one per line, optional)
-										</Label>
-										<Textarea
-											id="sm-ignoreRegex"
-											rows={3}
-											value={ignoreRegexes}
-											onChange={(e) => setIgnoreRegexes(e.target.value)}
-											placeholder={
-												"Price updated .* ago\nLast (login|visited): .*"
-											}
-										/>
-										<p className="mt-1 text-xs text-[var(--ink-subtle)]">
-											Matched text is stripped before diffing — useful for
-											timestamps or volatile counters.
-										</p>
-									</div>
+									<IgnoreRulesFields
+										idPrefix="sm-"
+										ignoreSelectors={ignoreSelectors}
+										onIgnoreSelectorsChange={setIgnoreSelectors}
+										ignoreRegexes={ignoreRegexes}
+										onIgnoreRegexesChange={setIgnoreRegexes}
+									/>
 								</div>
 							) : null}
 

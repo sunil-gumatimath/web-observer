@@ -90,7 +90,8 @@ def rate_limit_exceeded_handler(_request: Request, exc: Exception) -> Response:
         logger.error("rate_limit_internal_error ip=%s exc=%r", get_remote_address(_request), exc)
         return JSONResponse(status_code=500, content={"detail": "Rate limit error"})
     logger.warning("rate_limit_exceeded ip=%s detail=%s", get_remote_address(_request), str(exc))
+    detail = getattr(exc, "detail", str(exc))
     return JSONResponse(
         status_code=429,
-        content={"detail": f"Rate limit exceeded: {exc.detail}"},
+        content={"detail": f"Rate limit exceeded: {detail}"},
     )

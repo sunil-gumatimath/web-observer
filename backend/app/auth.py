@@ -40,6 +40,8 @@ class AuthPrincipal:
     email: str | None = None
     api_key_workspace_id: uuid.UUID | None = None
     role_hint: str | None = None  # from membership when scoped
+    api_key_id: uuid.UUID | None = None
+    api_key_user_id: uuid.UUID | None = None
 
     @property
     def user_id(self) -> uuid.UUID | None:
@@ -96,9 +98,13 @@ def verify_clerk_token(token: str, settings: Settings) -> dict[str, Any]:
         # present if any listed audience is non-empty (PyJWT returns a list).
         if expected_audience is None:
             aud = payload.get("aud")
-            if isinstance(aud, str):
-                aud = [aud]
-            if any(str(a).strip() for a in (aud or [])):
+            if isinstance(aud, (list, tuple, set)):
+                aud_items = aud
+            elif aud is None:
+                aud_items = []
+            else:
+                aud_items = [aud]
+            if any(str(a).strip() for a in aud_items):
                 raise HTTPException(
                     status_code=401,
                     detail="Token audience not allowed; set CLERK_AUDIENCE",
@@ -266,6 +272,8 @@ def get_current_principal(
     ``request.state.auth_principal`` for the rate limiter — which must only
     ever trust this value, never a self-parsed JWT claim.
     """
+    cached_principal = getattr(request.state, "auth_principal", None)
+
     # Prefer Bearer token when present (API key or Clerk JWT)
     if authorization and authorization.lower().startswith("bearer "):
         token = authorization.split(" ", 1)[1].strip()
@@ -274,6 +282,35 @@ def get_current_principal(
 
         # Workspace API keys: mtw_...
         if token.startswith("mtw_"):
+            if (
+                cached_principal is not None
+                and not cached_principal.is_internal
+                and cached_principal.api_key_workspace_id is not None
+            ):
+                user = cached_principal.user
+                if user is None and cached_principal.api_key_user_id is not None:
+                    user = db.scalar(
+                        select(User).where(User.id == cached_principal.api_key_user_id)
+                    )
+                if (
+                    cached_principal.api_key_id is not None
+                    and background_tasks is not None
+                    and not getattr(request.state, "_api_key_touched", False)
+                ):
+                    background_tasks.add_task(_touch_api_key_last_used, cached_principal.api_key_id)
+                    request.state._api_key_touched = True
+                principal = AuthPrincipal(
+                    user=user,
+                    is_internal=False,
+                    email=cached_principal.email,
+                    api_key_workspace_id=cached_principal.api_key_workspace_id,
+                    role_hint=cached_principal.role_hint,
+                    api_key_id=cached_principal.api_key_id,
+                    api_key_user_id=cached_principal.api_key_user_id,
+                )
+                request.state.auth_principal = principal
+                return principal
+
             from app.services.api_keys import lookup_api_key
 
             found = lookup_api_key(db, token)
@@ -288,8 +325,11 @@ def get_current_principal(
                 db.rollback()
             except Exception:  # noqa: BLE001 - rollback is best-effort cleanup
                 pass
-            if background_tasks is not None:
+            if background_tasks is not None and not getattr(
+                request.state, "_api_key_touched", False
+            ):
                 background_tasks.add_task(_touch_api_key_last_used, key_id)
+                request.state._api_key_touched = True
             principal = AuthPrincipal(
                 user=user,
                 is_internal=False,
@@ -298,11 +338,12 @@ def get_current_principal(
                 # Honor the key's stored role so keys can be least-privileged.
                 # Fail closed to "viewer" if the role is missing/unrecognized.
                 role_hint=_api_key_role(_key),
+                api_key_id=key_id,
+                api_key_user_id=user.id if user else None,
             )
             request.state.auth_principal = principal
             return principal
 
-        cached_principal = getattr(request.state, "auth_principal", None)
         if (
             cached_principal is not None
             and not cached_principal.is_internal
@@ -494,6 +535,8 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
                     email=user.email if user else f"apikey@{ws.id}",
                     api_key_workspace_id=ws.id,
                     role_hint=_api_key_role(_key),
+                    api_key_id=_key.id,
+                    api_key_user_id=user.id if user else None,
                 )
             except Exception:  # noqa: BLE001
                 return None

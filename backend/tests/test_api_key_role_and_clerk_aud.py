@@ -131,3 +131,20 @@ def test_real_audience_list_rejected_when_unset(monkeypatch) -> None:
 
     with pytest.raises(HTTPException):
         verify_clerk_token(token, settings)
+
+
+def test_whitespace_env_audience_does_not_break_login(monkeypatch) -> None:
+    token, client, settings = _rsa_and_token({})
+    settings.clerk_audience = "   "
+    monkeypatch.setattr("app.auth._get_jwks_client", lambda s: client)
+    assert verify_clerk_token(token, settings)["sub"] == "user_1"
+
+
+def test_non_list_aud_rejected_when_unset(monkeypatch) -> None:
+    token, client, settings = _rsa_and_token({"aud": 123})
+    monkeypatch.setattr("app.auth._get_jwks_client", lambda s: client)
+    from fastapi import HTTPException
+
+    with pytest.raises(HTTPException) as exc:
+        verify_clerk_token(token, settings)
+    assert exc.value.status_code == 401

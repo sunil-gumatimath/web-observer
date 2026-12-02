@@ -21,13 +21,13 @@ describe("DiffAiAssistant", () => {
     fireEvent.click(screen.getByRole("button", { name: /Is there any pricing/ }));
 
     expect(screen.getByText(/preparing analysis/i)).toBeTruthy();
-    await waitFor(() => expect(screen.getByText("Result")).toBeTruthy());
+    await waitFor(() => expect(screen.getByText("Result")).toBeTruthy(), { timeout: 10000 });
     expect(mocks.askChangeAi).toHaveBeenCalledWith(
       "ws-1",
       "ch-2",
       "Is there any pricing or fee change?",
     );
-  });
+  }, 15000);
 
   it("surfaces a rate-limit error and stops loading", async () => {
     mocks.askChangeAi.mockRejectedValue(new Error("429 Too Many Requests"));

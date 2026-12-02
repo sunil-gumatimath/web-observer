@@ -14,9 +14,28 @@
  * The caller enforces SSRF validation on `url` and on `final_url`, size caps,
  * and bot-challenge detection after the response arrives.
  */
+import { timingSafeEqual } from "node:crypto";
 import puppeteer from "@cloudflare/puppeteer";
 
 const SECRET_HEADER = "X-CF-Failover-Token";
+
+/**
+ * Compare two strings in constant time over fixed-length SHA-256 digests so
+ * differing lengths neither throw nor leak secret length.
+ */
+async function constantTimeEqual(a, b) {
+  const encoder = new TextEncoder();
+  const [digestA, digestB] = await Promise.all([
+    crypto.subtle.digest("SHA-256", encoder.encode(a)),
+    crypto.subtle.digest("SHA-256", encoder.encode(b)),
+  ]);
+  const bufA = new Uint8Array(digestA);
+  const bufB = new Uint8Array(digestB);
+  if (typeof crypto.subtle?.timingSafeEqual === "function") {
+    return crypto.subtle.timingSafeEqual(bufA, bufB);
+  }
+  return timingSafeEqual(bufA, bufB);
+}
 
 export default {
   async fetch(request, env) {
@@ -29,7 +48,8 @@ export default {
     if (request.method !== "POST") {
       return Response.json({ error: "method not allowed" }, { status: 405 });
     }
-    if ((request.headers.get(SECRET_HEADER) || "") !== (env.SHARED_TOKEN || "")) {
+    const providedToken = request.headers.get(SECRET_HEADER) || "";
+    if (!(await constantTimeEqual(providedToken, String(env.SHARED_TOKEN)))) {
       return Response.json({ error: "unauthorized" }, { status: 401 });
     }
     let body;

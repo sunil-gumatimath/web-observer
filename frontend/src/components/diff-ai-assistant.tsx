@@ -1,10 +1,89 @@
 "use client";
 
+import dynamic from "next/dynamic";
 import React, { useState } from "react";
-import ReactMarkdown from "react-markdown";
-import remarkGfm from "remark-gfm";
+import type { Components } from "react-markdown";
 import { Button } from "@/components/ui";
 import { api } from "@/lib/api";
+
+const AI_MARKDOWN_COMPONENTS: Components = {
+  h1: ({ children }) => (
+    <h1 className="text-sm font-semibold text-[var(--fg)] mt-2.5 mb-1.5 first:mt-0">
+      {children}
+    </h1>
+  ),
+  h2: ({ children }) => (
+    <h2 className="text-xs font-semibold text-[var(--fg)] mt-2 mb-1 border-b border-[var(--hairline)] pb-1">
+      {children}
+    </h2>
+  ),
+  h3: ({ children }) => (
+    <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--primary-hover)] mt-2 mb-0.5">
+      {children}
+    </h3>
+  ),
+  p: ({ children }) => <p className="mb-2 last:mb-0 leading-relaxed text-xs">{children}</p>,
+  ul: ({ children }) => <ul className="mb-2.5 ml-4 list-disc space-y-1 text-xs">{children}</ul>,
+  ol: ({ children }) => <ol className="mb-2.5 ml-4 list-decimal space-y-1 text-xs">{children}</ol>,
+  li: ({ children }) => <li className="leading-relaxed">{children}</li>,
+  strong: ({ children }) => (
+    <strong className="font-semibold text-[var(--fg)]">{children}</strong>
+  ),
+  table: ({ children }) => (
+    <div className="my-2 overflow-x-auto rounded-[6px] border border-[var(--hairline)]">
+      <table className="min-w-full divide-y divide-[var(--hairline)] text-xs">
+        {children}
+      </table>
+    </div>
+  ),
+  thead: ({ children }) => (
+    <thead className="bg-[var(--surface-2)] font-semibold text-[var(--fg)]">
+      {children}
+    </thead>
+  ),
+  tbody: ({ children }) => (
+    <tbody className="divide-y divide-[var(--hairline)] bg-[var(--surface-1)]">
+      {children}
+    </tbody>
+  ),
+  tr: ({ children }) => (
+    <tr className="hover:bg-[var(--surface-2)] transition-colors">
+      {children}
+    </tr>
+  ),
+  th: ({ children }) => <th className="px-3 py-1.5 text-left font-medium">{children}</th>,
+  td: ({ children }) => <td className="px-3 py-1.5 text-[var(--ink-muted)]">{children}</td>,
+  code: ({ children }) => (
+    <code className="rounded bg-[var(--surface-2)] border border-[var(--hairline)] px-1 py-0.2 font-mono text-[11px] text-[var(--primary-hover)]">
+      {children}
+    </code>
+  ),
+  blockquote: ({ children }) => (
+    <blockquote className="border-l-2 border-[var(--primary)] pl-2.5 my-1.5 text-[var(--muted)] italic">
+      {children}
+    </blockquote>
+  ),
+};
+
+const LazyAiMarkdown = dynamic(
+  async () => {
+    const [{ default: ReactMarkdown }, { default: remarkGfm }] = await Promise.all([
+      import("react-markdown"),
+      import("remark-gfm"),
+    ]);
+    function AiMarkdownRenderer({ children }: { children: string }) {
+      return (
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={AI_MARKDOWN_COMPONENTS}>
+          {children}
+        </ReactMarkdown>
+      );
+    }
+    return AiMarkdownRenderer;
+  },
+  {
+    loading: () => <p className="text-xs text-[var(--muted)]">Rendering analysis…</p>,
+  },
+);
 
 interface DiffAiAssistantProps {
   workspaceId: string;
@@ -142,69 +221,7 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
                 </div>
               </div>
               <div className="text-sm leading-relaxed text-[var(--fg)]">
-                <ReactMarkdown
-                  remarkPlugins={[remarkGfm]}
-                  components={{
-                    h1: ({ children }) => (
-                      <h1 className="text-sm font-semibold text-[var(--fg)] mt-2.5 mb-1.5 first:mt-0">
-                        {children}
-                      </h1>
-                    ),
-                    h2: ({ children }) => (
-                      <h2 className="text-xs font-semibold text-[var(--fg)] mt-2 mb-1 border-b border-[var(--hairline)] pb-1">
-                        {children}
-                      </h2>
-                    ),
-                    h3: ({ children }) => (
-                      <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--primary-hover)] mt-2 mb-0.5">
-                        {children}
-                      </h3>
-                    ),
-                    p: ({ children }) => <p className="mb-2 last:mb-0 leading-relaxed text-xs">{children}</p>,
-                    ul: ({ children }) => <ul className="mb-2.5 ml-4 list-disc space-y-1 text-xs">{children}</ul>,
-                    ol: ({ children }) => <ol className="mb-2.5 ml-4 list-decimal space-y-1 text-xs">{children}</ol>,
-                    li: ({ children }) => <li className="leading-relaxed">{children}</li>,
-                    strong: ({ children }) => (
-                      <strong className="font-semibold text-[var(--fg)]">{children}</strong>
-                    ),
-                    table: ({ children }) => (
-                      <div className="my-2 overflow-x-auto rounded-[6px] border border-[var(--hairline)]">
-                        <table className="min-w-full divide-y divide-[var(--hairline)] text-xs">
-                          {children}
-                        </table>
-                      </div>
-                    ),
-                    thead: ({ children }) => (
-                      <thead className="bg-[var(--surface-2)] font-semibold text-[var(--fg)]">
-                        {children}
-                      </thead>
-                    ),
-                    tbody: ({ children }) => (
-                      <tbody className="divide-y divide-[var(--hairline)] bg-[var(--surface-1)]">
-                        {children}
-                      </tbody>
-                    ),
-                    tr: ({ children }) => (
-                      <tr className="hover:bg-[var(--surface-2)] transition-colors">
-                        {children}
-                      </tr>
-                    ),
-                    th: ({ children }) => <th className="px-3 py-1.5 text-left font-medium">{children}</th>,
-                    td: ({ children }) => <td className="px-3 py-1.5 text-[var(--ink-muted)]">{children}</td>,
-                    code: ({ children }) => (
-                      <code className="rounded bg-[var(--surface-2)] border border-[var(--hairline)] px-1 py-0.2 font-mono text-[11px] text-[var(--primary-hover)]">
-                        {children}
-                      </code>
-                    ),
-                    blockquote: ({ children }) => (
-                      <blockquote className="border-l-2 border-[var(--primary)] pl-2.5 my-1.5 text-[var(--muted)] italic">
-                        {children}
-                      </blockquote>
-                    ),
-                  }}
-                >
-                  {completion}
-                </ReactMarkdown>
+                <LazyAiMarkdown>{completion}</LazyAiMarkdown>
               </div>
             </div>
           ) : isLoading ? (

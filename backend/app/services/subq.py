@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import SupportsFloat
 from urllib.parse import urlparse
 
 import httpx
@@ -98,12 +99,14 @@ def build_systemone_payload(
         f"MODE: {mode}",
         f"DETERMINISTIC SUMMARY: {escape_untrusted_text(deterministic_summary or 'Content changed')}",
     ]
-    has_watch = bool((watch_note or "").strip())
-    has_semantic = bool((semantic_trigger or "").strip())
-    if has_watch:
-        state_parts.append(f"WATCH NOTE: {escape_untrusted_text(watch_note.strip())}")
-    if has_semantic:
-        state_parts.append(f"SEMANTIC TRIGGER: {escape_untrusted_text(semantic_trigger.strip())}")
+    watch_text = (watch_note or "").strip()
+    semantic_text = (semantic_trigger or "").strip()
+    has_watch = bool(watch_text)
+    has_semantic = bool(semantic_text)
+    if watch_text:
+        state_parts.append(f"WATCH NOTE: {escape_untrusted_text(watch_text)}")
+    if semantic_text:
+        state_parts.append(f"SEMANTIC TRIGGER: {escape_untrusted_text(semantic_text)}")
 
     # Diff capped to avoid unnecessary token usage while preserving context
     capped_diff = (diff_text or "")[:4000]
@@ -147,11 +150,11 @@ def build_systemone_payload(
     if has_watch and has_semantic:
         # Both criteria are active: ask about each separately so a matching
         # watch note cannot be silently ignored in favour of the trigger.
-        questions["matches_watch"] = _match_question(watch_note or "")
-        questions["matches_semantic"] = _match_question(semantic_trigger or "")
+        questions["matches_watch"] = _match_question(watch_text)
+        questions["matches_semantic"] = _match_question(semantic_text)
     elif has_watch or has_semantic:
         questions["matches_criteria"] = _match_question(
-            (semantic_trigger if has_semantic else watch_note) or ""
+            semantic_text if has_semantic else watch_text
         )
 
     return {
@@ -164,6 +167,8 @@ def build_systemone_payload(
 def _probability(value: object) -> float | None:
     """Coerce a noul answer to [0, 1]; invalid/missing values mean 'unknown'."""
     if value is None or isinstance(value, bool):
+        return None
+    if not isinstance(value, (int, float, str, SupportsFloat)):
         return None
     try:
         number = float(value)

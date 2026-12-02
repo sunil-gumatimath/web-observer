@@ -45,10 +45,14 @@ def _request(
     client: httpx.Client | None = None,
 ) -> dict[str, Any]:
     owned = client is None
-    client = client or httpx.Client(timeout=max(5.0, min(float(timeout_seconds), 60.0)))
+    active_client = (
+        client
+        if client is not None
+        else httpx.Client(timeout=max(5.0, min(float(timeout_seconds), 60.0)))
+    )
     try:
         try:
-            response = client.request(
+            response = active_client.request(
                 method,
                 f"{API_BASE}{path}",
                 params=params,
@@ -71,7 +75,7 @@ def _request(
         return payload
     finally:
         if owned:
-            client.close()
+            active_client.close()
 
 
 def _output_data(payload: dict[str, Any], name: str) -> Any:

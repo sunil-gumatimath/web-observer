@@ -17,7 +17,6 @@ from pydantic import (
     model_validator,
 )
 
-from app.config import get_settings
 from app.models.entities import MONITOR_MODES, PLAIN_HTTP_MODES, MonitorMode
 
 # Why each plain-HTTP mode cannot be rendered in a browser. Describing the
@@ -336,16 +335,6 @@ class MonitorCreate(BaseModel):
     def validate_url_scheme(cls, v: str) -> str:
         return _validate_monitor_url_scheme(v)
 
-    @field_validator("schedule_interval_minutes")
-    @classmethod
-    def validate_interval(cls, v: int | None) -> int | None:
-        if v is None:
-            return v
-        minimum = get_settings().min_check_interval_minutes
-        if v < minimum:
-            raise ValueError(f"schedule_interval_minutes must be >= {minimum}")
-        return v
-
     @field_validator("timezone")
     @classmethod
     def validate_timezone(cls, v: str) -> str:
@@ -445,16 +434,6 @@ class MonitorUpdate(BaseModel):
             return v
         return _validate_monitor_url_scheme(v)
 
-    @field_validator("schedule_interval_minutes")
-    @classmethod
-    def validate_interval(cls, v: int | None) -> int | None:
-        if v is None:
-            return v
-        minimum = get_settings().min_check_interval_minutes
-        if v < minimum:
-            raise ValueError(f"schedule_interval_minutes must be >= {minimum}")
-        return v
-
     @field_validator("timezone")
     @classmethod
     def validate_timezone(cls, v: str | None) -> str | None:
@@ -531,6 +510,7 @@ class MonitorOut(BaseModel):
     next_run_at: datetime
     enabled: bool
     config_version: int
+    timeout_seconds: int = 30
     js_required: bool = False
     watch_note: str | None = None
     semantic_trigger: str | None = None
@@ -564,6 +544,7 @@ class MonitorRunOut(BaseModel):
     snapshot_id: uuid.UUID | None
     error_code: str | None
     error_message: str | None
+    screenshot_url: str | None = None
     created_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
@@ -610,7 +591,13 @@ class ChangeEventOut(BaseModel):
     confidence: float | None = None
     is_noise: bool = False
     is_read: bool = False
+    screenshot_url: str | None = None
     created_at: datetime
+
+    @field_validator("is_noise", "is_read", mode="before")
+    @classmethod
+    def _coerce_bool_flags(cls, v: object) -> bool:
+        return bool(v) if v is not None else False
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -621,6 +608,7 @@ class ChangeEventDetail(ChangeEventOut):
     new_text: str | None = None
     mode: str | None = None
     previous_run_id: uuid.UUID | None = None
+    previous_screenshot_url: str | None = None
 
 
 class AlertInboxItem(ChangeEventOut):

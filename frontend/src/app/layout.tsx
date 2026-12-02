@@ -66,10 +66,10 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <head>
-        {/* Strip attributes injected by browser extensions (e.g. Retriever `rtrvr-ls`) before React hydrates */}
+        {/* Strip attributes injected by browser extensions (e.g. Retriever `rtrvr-ls`) during initial hydration only */}
         <script
           dangerouslySetInnerHTML={{
-            __html: `(function(){function s(n){if(n.nodeType!==1)return;for(var i=n.attributes.length-1;i>=0;i--){var a=n.attributes[i].name;if(a.startsWith('rtrvr'))n.removeAttribute(a)}for(var c=n.firstChild;c;c=c.nextSibling)s(c)}s(document.documentElement);new MutationObserver(function(m){m.forEach(function(x){if(x.type==='attributes'&&x.attributeName&&x.attributeName.startsWith('rtrvr'))x.target.removeAttribute(x.attributeName);x.addedNodes&&x.addedNodes.forEach(function(n){s(n)})})}).observe(document.documentElement,{attributes:true,childList:true,subtree:true})})();`,
+            __html: `(function(){function s(n){if(n.nodeType!==1)return;for(var i=n.attributes.length-1;i>=0;i--){var a=n.attributes[i].name;if(a.startsWith('rtrvr'))n.removeAttribute(a)}for(var c=n.firstChild;c;c=c.nextSibling)s(c)}var r=document.documentElement;s(r);var o=new MutationObserver(function(m){for(var i=0;i<m.length;i++){var x=m[i];if(x.type==='attributes'&&x.attributeName&&x.attributeName.startsWith('rtrvr')){x.target.removeAttribute(x.attributeName)}else if(x.addedNodes){for(var j=0;j<x.addedNodes.length;j++)s(x.addedNodes[j])}}});o.observe(r,{attributes:true,childList:true,subtree:true});function stop(){o.disconnect()}if(document.readyState==='complete'){setTimeout(stop,1500)}else{window.addEventListener('load',function(){setTimeout(stop,1500)},{once:true});setTimeout(stop,8000)}})();`,
           }}
         />
       </head>

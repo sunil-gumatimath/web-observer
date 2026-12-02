@@ -19,6 +19,213 @@ interface SelectorPickerProps {
 	onPick: (selector: string) => void;
 }
 
+const DROP_SUBTREE_TAGS = new Set([
+	"script",
+	"style",
+	"iframe",
+	"frame",
+	"frameset",
+	"object",
+	"embed",
+	"applet",
+	"base",
+	"meta",
+	"link",
+	"noscript",
+	"template",
+	"portal",
+	"svg",
+	"math",
+	"head",
+	"title",
+	"xmp",
+	"plaintext",
+	"noembed",
+	"noframes",
+	"listing",
+]);
+
+const ALLOWED_TAGS = new Set([
+	"main",
+	"header",
+	"footer",
+	"nav",
+	"aside",
+	"section",
+	"article",
+	"div",
+	"span",
+	"figure",
+	"figcaption",
+	"details",
+	"summary",
+	"address",
+	"hgroup",
+	"h1",
+	"h2",
+	"h3",
+	"h4",
+	"h5",
+	"h6",
+	"p",
+	"br",
+	"hr",
+	"pre",
+	"code",
+	"blockquote",
+	"q",
+	"cite",
+	"em",
+	"strong",
+	"b",
+	"i",
+	"u",
+	"s",
+	"small",
+	"mark",
+	"del",
+	"ins",
+	"sub",
+	"sup",
+	"abbr",
+	"time",
+	"kbd",
+	"samp",
+	"var",
+	"ul",
+	"ol",
+	"li",
+	"dl",
+	"dt",
+	"dd",
+	"table",
+	"thead",
+	"tbody",
+	"tfoot",
+	"tr",
+	"th",
+	"td",
+	"caption",
+	"colgroup",
+	"col",
+	"a",
+	"button",
+	"label",
+	"input",
+	"select",
+	"option",
+	"optgroup",
+	"textarea",
+	"fieldset",
+	"legend",
+	"form",
+	"img",
+	"picture",
+	"source",
+]);
+
+const GLOBAL_ALLOWED_ATTRS = new Set([
+	"id",
+	"class",
+	"title",
+	"role",
+	"dir",
+	"lang",
+	"aria-label",
+	"aria-hidden",
+	"data-testid",
+	"data-cy",
+	"data-qa",
+	"data-test",
+]);
+
+const TAG_ALLOWED_ATTRS: Record<string, Set<string>> = {
+	a: new Set(["href"]),
+	img: new Set(["src", "alt", "width", "height"]),
+	input: new Set(["type", "name", "value", "placeholder", "checked", "disabled", "readonly", "alt"]),
+	button: new Set(["type", "name", "disabled"]),
+	select: new Set(["name", "disabled", "multiple"]),
+	option: new Set(["value", "selected", "disabled"]),
+	textarea: new Set(["name", "placeholder", "rows", "cols", "disabled", "readonly"]),
+	label: new Set(["for"]),
+	td: new Set(["colspan", "rowspan", "scope"]),
+	th: new Set(["colspan", "rowspan", "scope"]),
+	time: new Set(["datetime"]),
+	ol: new Set(["start", "type"]),
+};
+
+const URL_ATTRS = new Set(["href", "src"]);
+
+/** Allow only http(s) and relative URLs; strip javascript:, data:, vbscript:, etc. */
+export function isSafePreviewUrl(raw: string): boolean {
+	const cleaned = raw.replace(/[\u0000-\u0020\u007f]+/g, "").trim();
+	if (!cleaned) return false;
+	// Protocol-relative URLs (//...) resolve to http(s), whereas explicit schemes
+	// must be checked before the first path/query/fragment delimiter.
+	const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(cleaned);
+	if (!schemeMatch) {
+		const colonIdx = cleaned.indexOf(":");
+		const delimIdx = cleaned.search(/[/?#]/);
+		if (colonIdx !== -1 && (delimIdx === -1 || colonIdx < delimIdx)) {
+			return false;
+		}
+		return true;
+	}
+	const scheme = schemeMatch[1].toLowerCase();
+	return scheme === "http" || scheme === "https";
+}
+
+const CUSTOM_ELEMENT_TAG_RE = /^[a-z][a-z0-9._-]*-[a-z0-9._-]*$/;
+
+function appendSanitizedChildren(sourceParent: Node, targetParent: Node, doc: Document) {
+	for (const child of Array.from(sourceParent.childNodes)) {
+		if (child.nodeType === 3) {
+			targetParent.appendChild(doc.createTextNode(child.textContent ?? ""));
+			continue;
+		}
+		if (child.nodeType !== 1) continue;
+		const srcEl = child as Element;
+		const tag = srcEl.tagName.toLowerCase();
+		if (DROP_SUBTREE_TAGS.has(tag)) continue;
+
+		if (tag === "html" || tag === "body") {
+			appendSanitizedChildren(srcEl, targetParent, doc);
+			continue;
+		}
+
+		const isAllowed = ALLOWED_TAGS.has(tag);
+		const isCustomElement = !isAllowed && CUSTOM_ELEMENT_TAG_RE.test(tag);
+		const outTag = isAllowed ? tag : isCustomElement ? tag : "div";
+
+		const cleanEl = doc.createElement(outTag);
+		const tagAttrs = isAllowed ? TAG_ALLOWED_ATTRS[tag] : undefined;
+		for (const attr of Array.from(srcEl.attributes)) {
+			const name = attr.name.toLowerCase();
+			if (name.startsWith("on") || name === "style") continue;
+			if (!GLOBAL_ALLOWED_ATTRS.has(name) && !tagAttrs?.has(name)) continue;
+			if (URL_ATTRS.has(name) && !isSafePreviewUrl(attr.value)) continue;
+			cleanEl.setAttribute(name, attr.value);
+		}
+		appendSanitizedChildren(srcEl, cleanEl, doc);
+		targetParent.appendChild(cleanEl);
+	}
+}
+
+/**
+ * Parse third-party preview HTML in an inert DOMParser document and build a
+ * sanitized DocumentFragment using a strict tag/attribute allowlist (no raw
+ * innerHTML assignment, no scripts/styles/iframes/objects/svg, no on* handlers,
+ * and no javascript:/data: URLs).
+ */
+export function buildSanitizedPreviewFragment(html: string, doc: Document = document): DocumentFragment {
+	const parsed = new DOMParser().parseFromString(html, "text/html");
+	const fragment = doc.createDocumentFragment();
+	if (parsed.body) {
+		appendSanitizedChildren(parsed.body, fragment, doc);
+	}
+	return fragment;
+}
+
 /** Visual element picker: load a proxied page preview, click an element,
  *  get back a resilient CSS selector for list_items monitors. */
 export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPickerProps) {
@@ -33,6 +240,10 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 	const shadowRootRef = useRef<ShadowRoot | null>(null);
 	const panelRef = useRef<HTMLDivElement>(null);
 	const hoveredRef = useRef<HTMLElement | null>(null);
+	const onCloseRef = useRef(onClose);
+	useEffect(() => {
+		onCloseRef.current = onClose;
+	}, [onClose]);
 
 	// Reset the picker whenever it opens (or the source URL changes). Adjusting
 	// state during render avoids the cascading render an effect would cause.
@@ -58,7 +269,7 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 
 		const onKey = (e: KeyboardEvent) => {
 			if (e.key === "Escape") {
-				onClose();
+				onCloseRef.current();
 				return;
 			}
 			if (e.key !== "Tab" || !panel) return;
@@ -85,7 +296,7 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 			window.removeEventListener("keydown", onKey);
 			previousFocus?.focus();
 		};
-	}, [open, onClose]);
+	}, [open]);
 
 	useEffect(() => {
 		const host = previewRef.current;
@@ -95,12 +306,12 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 		}
 		const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
 		shadowRootRef.current = shadow;
-		// Defense-in-depth: strip active/document-level tags so third-party preview
-		// HTML cannot execute scripts, hijack <base>, or leak styles outside shadow DOM.
-		const safeHtml = html
-			.replace(/<(script|iframe|object|embed|base|meta)\b[^>]*>[\s\S]*?<\/\1>/gi, "")
-			.replace(/<(script|iframe|object|embed|base|meta)\b[^>]*\/?>/gi, "");
-		shadow.innerHTML = `<style>:host{display:block;all:initial;color:inherit;font:inherit;}</style>${safeHtml}`;
+		const styleEl = document.createElement("style");
+		styleEl.textContent = ":host{display:block;all:initial;color:inherit;font:inherit;}";
+		const fragment = buildSanitizedPreviewFragment(html, document);
+		shadow.textContent = "";
+		shadow.appendChild(styleEl);
+		shadow.appendChild(fragment);
 		return () => {
 			hoveredRef.current = null;
 			shadowRootRef.current = null;

@@ -22,6 +22,7 @@ export type Monitor = {
   next_run_at: string;
   enabled: boolean;
   config_version: number;
+  timeout_seconds?: number;
   js_required?: boolean;
   watch_note?: string | null;
   semantic_trigger?: string | null;
@@ -95,6 +96,7 @@ export type MonitorRun = {
   snapshot_id: string | null;
   error_code: string | null;
   error_message: string | null;
+  screenshot_url?: string | null;
   created_at: string;
 };
 
@@ -140,6 +142,7 @@ export type ChangeEvent = {
   confidence?: number | null;
   is_noise?: boolean;
   is_read?: boolean;
+  screenshot_url?: string | null;
   created_at: string;
 };
 
@@ -177,6 +180,7 @@ export type ChangeEventDetail = ChangeEvent & {
   new_text: string | null;
   mode: string | null;
   previous_run_id?: string | null;
+  previous_screenshot_url?: string | null;
 };
 
 export type ValuePoint = {

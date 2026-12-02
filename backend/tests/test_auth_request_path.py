@@ -50,6 +50,9 @@ class SpySession:
     def rollback(self) -> None:
         self.rollbacks += 1
 
+    def close(self) -> None:
+        pass
+
     def execute(self, stmt, *args, **kwargs):
         self.executes.append(stmt)
 
@@ -189,6 +192,128 @@ def test_clerk_auth_new_user_defers_provisioning(monkeypatch) -> None:
     assert principal.clerk_user_id == "clerk_new"
     assert len(tasks.tasks) == 1
     assert tasks.tasks[0][0].__name__ == "_sync_clerk_user_background"
+
+
+def test_api_key_lookup_runs_once_per_http_request(monkeypatch) -> None:
+    """Middleware resolves mtw_ API key once; get_current_principal reuses request.state."""
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient
+    from slowapi import Limiter
+    from slowapi.errors import RateLimitExceeded
+    from slowapi.middleware import SlowAPIMiddleware
+
+    from app import main, rate_limit
+    from app.db import get_db
+
+    ws_a = uuid.uuid4()
+    ws_b = uuid.uuid4()
+    key_a_id = uuid.uuid4()
+    key_b_id = uuid.uuid4()
+    user_id = uuid.uuid4()
+    fake_user = SimpleNamespace(id=user_id, email="key-owner@example.com")
+
+    lookup_calls = 0
+
+    def fake_lookup(db, raw):
+        nonlocal lookup_calls
+        lookup_calls += 1
+        if raw == "mtw_key_a":
+            return (
+                SimpleNamespace(id=key_a_id, role="member"),
+                SimpleNamespace(id=ws_a),
+                fake_user,
+            )
+        if raw == "mtw_key_b":
+            return (
+                SimpleNamespace(id=key_b_id, role="admin"),
+                SimpleNamespace(id=ws_b),
+                fake_user,
+            )
+        return None
+
+    touched_ids: list[uuid.UUID] = []
+    monkeypatch.setattr("app.services.api_keys.lookup_api_key", fake_lookup)
+    monkeypatch.setattr("app.db.SessionLocal", lambda: SpySession())
+    monkeypatch.setattr("app.auth._touch_api_key_last_used", lambda kid: touched_ids.append(kid))
+
+    req_db = SpySession(scalar_result=fake_user)
+
+    def _override_get_db():
+        yield req_db
+
+    test_app = FastAPI()
+    test_app.state.limiter = Limiter(key_func=rate_limit._key_func, default_limits=["1/minute"])
+    test_app.add_exception_handler(
+        RateLimitExceeded,
+        rate_limit.rate_limit_exceeded_handler,  # type: ignore[arg-type]
+    )
+    test_app.add_middleware(SlowAPIMiddleware)
+    test_app.middleware("http")(main._rate_limit_principal_middleware)
+    test_app.dependency_overrides[get_db] = _override_get_db
+
+    @test_app.get("/whoami")
+    def whoami(principal: AuthPrincipal = Depends(get_current_principal)):
+        return {
+            "ws": str(principal.api_key_workspace_id),
+            "user_id": str(principal.user_id),
+            "role": principal.role_hint,
+        }
+
+    with TestClient(test_app) as client:
+        r1 = client.get("/whoami", headers={"Authorization": "Bearer mtw_key_a"})
+        r2 = client.get("/whoami", headers={"Authorization": "Bearer mtw_key_a"})
+        r3 = client.get("/whoami", headers={"Authorization": "Bearer mtw_key_b"})
+
+    assert r1.status_code == 200
+    assert r1.json() == {"ws": str(ws_a), "user_id": str(user_id), "role": "member"}
+    # Same key hits per-workspace rate limit on second request (429), while a
+    # second workspace's key still succeeds — proving SlowAPI keyed on the
+    # principal resolved by middleware, and lookup_api_key ran once per request.
+    assert r2.status_code == 429
+    assert r3.status_code == 200
+    assert r3.json() == {"ws": str(ws_b), "user_id": str(user_id), "role": "admin"}
+    assert lookup_calls == 3
+    assert touched_ids == [key_a_id, key_b_id]
+    assert req_db.commits == 0
+    assert req_db.flushes == 0
+
+
+def test_invalid_api_key_returns_401_through_middleware(monkeypatch) -> None:
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient
+    from slowapi import Limiter
+    from slowapi.errors import RateLimitExceeded
+    from slowapi.middleware import SlowAPIMiddleware
+
+    from app import main, rate_limit
+    from app.db import get_db
+
+    monkeypatch.setattr("app.services.api_keys.lookup_api_key", lambda db, raw: None)
+    monkeypatch.setattr("app.db.SessionLocal", lambda: SpySession())
+
+    req_db = SpySession()
+
+    def _override_get_db():
+        yield req_db
+
+    test_app = FastAPI()
+    test_app.state.limiter = Limiter(key_func=rate_limit._key_func, default_limits=["5/minute"])
+    test_app.add_exception_handler(
+        RateLimitExceeded,
+        rate_limit.rate_limit_exceeded_handler,  # type: ignore[arg-type]
+    )
+    test_app.add_middleware(SlowAPIMiddleware)
+    test_app.middleware("http")(main._rate_limit_principal_middleware)
+    test_app.dependency_overrides[get_db] = _override_get_db
+
+    @test_app.get("/whoami")
+    def whoami(principal: AuthPrincipal = Depends(get_current_principal)):
+        return {"ok": True}
+
+    with TestClient(test_app) as client:
+        resp = client.get("/whoami", headers={"Authorization": "Bearer mtw_bad_key"})
+
+    assert resp.status_code == 401
 
 
 # ---------------------------------------------------------------------------

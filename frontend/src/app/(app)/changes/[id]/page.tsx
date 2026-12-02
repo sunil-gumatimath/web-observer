@@ -282,16 +282,22 @@ export default function ChangeDetailPage() {
 					<VisualDiff
 						before={
 							(change.previous_run_id || prevSnap?.run_id)
-								? screenshotUrl(`screenshots/${change.monitor_id}/${change.previous_run_id || prevSnap?.run_id}.png`)
-								: prevSnap?.raw_download_url
-								? brandAssetUrl(prevSnap.raw_download_url)
+								? screenshotUrl(
+										`screenshots/${change.monitor_id}/${change.previous_run_id || prevSnap?.run_id}.png`,
+										change.previous_screenshot_url || prevSnap?.raw_download_url,
+									)
+								: change.previous_screenshot_url || prevSnap?.raw_download_url
+								? brandAssetUrl(change.previous_screenshot_url || prevSnap?.raw_download_url)
 								: null
 						}
 						after={
 							change.run_id
-								? screenshotUrl(`screenshots/${change.monitor_id}/${change.run_id}.png`)
-								: newSnap?.raw_download_url
-								? brandAssetUrl(newSnap.raw_download_url)
+								? screenshotUrl(
+										`screenshots/${change.monitor_id}/${change.run_id}.png`,
+										change.screenshot_url || newSnap?.raw_download_url,
+									)
+								: change.screenshot_url || newSnap?.raw_download_url
+								? brandAssetUrl(change.screenshot_url || newSnap?.raw_download_url)
 								: null
 						}
 						beforeCaption={

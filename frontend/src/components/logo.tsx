@@ -5,7 +5,7 @@ type LogoIconProps = {
   className?: string;
 };
 
-export function LogoIcon({ size = 32, className = "" }: LogoIconProps) {
+function LogoIcon({ size = 32, className = "" }: LogoIconProps) {
   return (
     <span
       aria-hidden

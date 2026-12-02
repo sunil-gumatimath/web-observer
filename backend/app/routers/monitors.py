@@ -11,7 +11,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from fastapi.responses import Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import func, select, true
+from sqlalchemy import func, literal_column, select, true
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
@@ -65,7 +65,13 @@ from app.schemas import (
 )
 from app.security.ssrf import SSRFError, validate_url_for_fetch
 from app.services.audit import write_audit
-from app.services.branding import brand_asset_keys, fetch_brand_info, store_brand_assets
+from app.services.branding import (
+    brand_asset_keys,
+    fetch_brand_info,
+    is_screenshot_asset_key,
+    sign_screenshot_asset_url,
+    store_brand_assets,
+)
 from app.services.bulk_import import import_monitors
 from app.services.diffing import unified_diff
 from app.services.pipeline import SNAPSHOT_DB_PREVIEW_CHARS
@@ -1346,17 +1352,17 @@ def pause_all_monitors(
         .values(enabled=False)
     )
     db.commit()
+    updated = getattr(res, "rowcount", 0)
     write_audit(
         db,
         workspace_id=workspace_id,
         principal=principal,
         action="monitor.pause_all",
         resource_type="monitor",
-        meta={"updated": res.rowcount},
+        meta={"updated": updated},
     )
     db.commit()
-    # rowcount exists on CursorResult; the Result stub omits it.
-    return {"updated": res.rowcount}  # type: ignore[attr-defined]
+    return {"updated": updated}
 
 
 @router.post("/workspaces/{workspace_id}/monitors/resume-all")
@@ -1376,17 +1382,17 @@ def resume_all_monitors(
         .values(enabled=True, next_run_at=now)
     )
     db.commit()
+    updated = getattr(res, "rowcount", 0)
     write_audit(
         db,
         workspace_id=workspace_id,
         principal=principal,
         action="monitor.resume_all",
         resource_type="monitor",
-        meta={"updated": res.rowcount},
+        meta={"updated": updated},
     )
     db.commit()
-    # rowcount exists on CursorResult; the Result stub omits it.
-    return {"updated": res.rowcount}  # type: ignore[attr-defined]
+    return {"updated": updated}
 
 
 @router.post(
@@ -1502,6 +1508,28 @@ def manual_run(
     raise last_error
 
 
+def _resolve_screenshot_url(
+    monitor_id: UUID,
+    run_id: UUID | None,
+    raw_object_key: str | None = None,
+    *,
+    try_presign: bool = True,
+) -> str | None:
+    key: str | None = None
+    if raw_object_key and is_screenshot_asset_key(raw_object_key):
+        key = raw_object_key
+    elif run_id is not None:
+        key = f"screenshots/{monitor_id}/{run_id}.png"
+    if key is None:
+        return None
+    if try_presign:
+        try:
+            return presigned_get_url(key, expires_in=3600)
+        except StorageError:
+            pass
+    return sign_screenshot_asset_url(key, expires_in=3600)
+
+
 @router.get(
     "/workspaces/{workspace_id}/monitors/{monitor_id}/runs",
     response_model=list[MonitorRunOut],
@@ -1512,9 +1540,9 @@ def list_runs(
     db: Db,
     _workspace: AnyWs,
     limit: int = Query(default=50, ge=1, le=200),
-) -> list[MonitorRun]:
-    _get_monitor(db, workspace_id, monitor_id)
-    return list(
+) -> list[MonitorRunOut]:
+    monitor = _get_monitor(db, workspace_id, monitor_id)
+    rows = list(
         db.scalars(
             select(MonitorRun)
             .where(
@@ -1525,6 +1553,16 @@ def list_runs(
             .limit(limit)
         ).all()
     )
+    has_shots = monitor.mode == "visual" or bool(monitor.screenshots_enabled)
+    out: list[MonitorRunOut] = []
+    for r in rows:
+        item = MonitorRunOut.model_validate(r)
+        if has_shots and r.status == "succeeded":
+            item.screenshot_url = sign_screenshot_asset_url(
+                f"screenshots/{monitor_id}/{r.id}.png", expires_in=3600
+            )
+        out.append(item)
+    return out
 
 
 @router.get(
@@ -1613,9 +1651,9 @@ def list_changes(
     db: Db,
     _workspace: AnyWs,
     limit: int = Query(default=50, ge=1, le=200),
-) -> list[ChangeEvent]:
-    _get_monitor(db, workspace_id, monitor_id)
-    return list(
+) -> list[ChangeEventOut]:
+    monitor = _get_monitor(db, workspace_id, monitor_id)
+    rows = list(
         db.scalars(
             select(ChangeEvent)
             .where(
@@ -1626,6 +1664,16 @@ def list_changes(
             .limit(limit)
         ).all()
     )
+    has_shots = monitor.mode == "visual" or bool(monitor.screenshots_enabled)
+    out: list[ChangeEventOut] = []
+    for c in rows:
+        item = ChangeEventOut.model_validate(c)
+        if has_shots and c.run_id is not None:
+            item.screenshot_url = sign_screenshot_asset_url(
+                f"screenshots/{monitor_id}/{c.run_id}.png", expires_in=3600
+            )
+        out.append(item)
+    return out
 
 
 @router.get(
@@ -1768,7 +1816,13 @@ def change_activity(
     start_day = today - timedelta(days=days - 1)
     start_dt = datetime(start_day.year, start_day.month, start_day.day, tzinfo=UTC)
 
-    day_expr = func.date(ChangeEvent.created_at)
+    get_bind = getattr(db, "get_bind", None)
+    bind = get_bind() if callable(get_bind) else None
+    dialect_name = getattr(getattr(bind, "dialect", None), "name", None)
+    if dialect_name == "sqlite":
+        day_expr = func.date(ChangeEvent.created_at)
+    else:
+        day_expr = func.date(func.timezone(literal_column("'UTC'"), ChangeEvent.created_at))
     q = select(day_expr, ChangeEvent.change_category, func.count()).where(
         ChangeEvent.workspace_id == workspace_id,
         ChangeEvent.created_at >= start_dt,
@@ -1832,10 +1886,13 @@ def get_change(
     prev_text = None
     new_text = None
     prev_run_id = None
+    prev_raw_key: str | None = None
+    new_raw_key: str | None = None
     if change.previous_snapshot_id:
         prev = db.get(Snapshot, change.previous_snapshot_id)
         if prev and prev.workspace_id == workspace_id:
             prev_run_id = prev.run_id
+            prev_raw_key = getattr(prev, "raw_object_key", None)
             prev_key = getattr(prev, "text_object_key", None)
             if prev_key:
                 b = get_bytes(prev_key)
@@ -1858,6 +1915,7 @@ def get_change(
 
     new_snap = db.get(Snapshot, change.new_snapshot_id)
     if new_snap and new_snap.workspace_id == workspace_id:
+        new_raw_key = getattr(new_snap, "raw_object_key", None)
         new_key = getattr(new_snap, "text_object_key", None)
         if new_key:
             b = get_bytes(new_key)
@@ -1916,6 +1974,18 @@ def get_change(
     elif new_text is not None:
         diff = unified_diff("", new_text)
 
+    has_shots = mode == "visual" or (monitor is not None and bool(monitor.screenshots_enabled))
+    screenshot_url = (
+        _resolve_screenshot_url(change.monitor_id, change.run_id, new_raw_key)
+        if (has_shots or is_screenshot_asset_key(new_raw_key))
+        else None
+    )
+    previous_screenshot_url = (
+        _resolve_screenshot_url(change.monitor_id, prev_run_id, prev_raw_key)
+        if (has_shots or is_screenshot_asset_key(prev_raw_key))
+        else None
+    )
+
     return ChangeEventDetail(
         id=change.id,
         workspace_id=change.workspace_id,
@@ -1934,6 +2004,8 @@ def get_change(
         confidence=change.confidence,
         is_noise=bool(change.is_noise),
         is_read=bool(getattr(change, "is_read", False)),
+        screenshot_url=screenshot_url,
+        previous_screenshot_url=previous_screenshot_url,
         created_at=change.created_at,
         diff=diff,
         previous_text=prev_text,
@@ -1968,11 +2040,6 @@ def ask_change(
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
-    detail = get_change(workspace_id, change_id, db, workspace)
-    monitor = db.get(Monitor, detail.monitor_id)
-    if monitor is None or monitor.workspace_id != workspace_id:
-        raise HTTPException(status_code=404, detail="Monitor not found")
-
     try:
         llm_cfg = workspace_llm_config(workspace)
     except ValueError as exc:
@@ -1982,6 +2049,11 @@ def ask_change(
         ) from exc
     if llm_cfg is None and not settings.llm_api_key:
         raise HTTPException(status_code=409, detail="No LLM API key is configured")
+
+    detail = get_change(workspace_id, change_id, db, workspace)
+    monitor = db.get(Monitor, detail.monitor_id)
+    if monitor is None or monitor.workspace_id != workspace_id:
+        raise HTTPException(status_code=404, detail="Monitor not found")
 
     try:
         text, tokens, model = ask_about_change(
@@ -2192,10 +2264,12 @@ def get_snapshot(
             raw_url = None
 
     if not raw_url and snap.raw_object_key:
-        if snap.raw_object_key.startswith("screenshots/"):
-            raw_url = f"/api/v1/public/assets/{snap.raw_object_key}"
+        if is_screenshot_asset_key(snap.raw_object_key):
+            raw_url = sign_screenshot_asset_url(snap.raw_object_key, expires_in=3600)
         elif snap.run_id and snap.content_type and "image" in snap.content_type:
-            raw_url = f"/api/v1/public/assets/screenshots/{snap.monitor_id}/{snap.run_id}.png"
+            raw_url = sign_screenshot_asset_url(
+                f"screenshots/{snap.monitor_id}/{snap.run_id}.png", expires_in=3600
+            )
         else:
             raw_url = f"/api/v1/workspaces/{workspace_id}/snapshots/{snapshot_id}/raw"
 

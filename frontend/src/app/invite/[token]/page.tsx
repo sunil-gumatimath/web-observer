@@ -1,12 +1,63 @@
 "use client";
 
+import { useAuth } from "@clerk/nextjs";
 import { useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { Button, Card } from "@/components/ui";
-import { api, type MeResponse } from "@/lib/api";
+import { api, ApiError, type MeResponse } from "@/lib/api";
+import { config } from "@/lib/config";
 import { switchWorkspace } from "@/lib/workspace";
 import type { InvitePreview } from "@/lib/types";
+
+function friendlyInviteError(err: unknown): string {
+  if (err instanceof ApiError && (err.status === 404 || err.status === 410)) {
+    return "This invite link is invalid, expired, or has already been used.";
+  }
+  return "Unable to load this invite right now. Please try again later.";
+}
+
+function friendlyRedeemError(err: unknown): string {
+  if (err instanceof ApiError) {
+    if (err.status === 401) {
+      return "Please sign in to accept this invite.";
+    }
+    if (err.status === 404 || err.status === 410) {
+      return "This invite link is invalid, expired, or has already been used.";
+    }
+    if (
+      typeof err.body === "object" &&
+      err.body !== null &&
+      "detail" in err.body &&
+      typeof (err.body as { detail: unknown }).detail === "string"
+    ) {
+      return (err.body as { detail: string }).detail;
+    }
+  }
+  return "Could not accept invite. Please try again.";
+}
+
+function ClerkInviteSession({ onMe }: { onMe: (me: MeResponse | null) => void }) {
+  const { isLoaded, isSignedIn } = useAuth();
+
+  useEffect(() => {
+    if (!isLoaded) return;
+    if (!isSignedIn) {
+      onMe(null);
+      return;
+    }
+    let cancelled = false;
+    api
+      .me()
+      .then((m) => { if (!cancelled) onMe(m); })
+      .catch(() => { if (!cancelled) onMe(null); });
+    return () => {
+      cancelled = true;
+    };
+  }, [isLoaded, isSignedIn, onMe]);
+
+  return null;
+}
 
 export default function InvitePage() {
   const params = useParams<{ token: string }>();
@@ -34,12 +85,14 @@ export default function InvitePage() {
       .previewInvite(token)
       .then((p) => { if (!cancelled) setPreview(p); })
       .catch((e) => {
-        if (!cancelled) setError(e instanceof Error ? e.message : "Invite link is not available.");
+        if (!cancelled) setError(friendlyInviteError(e));
       });
-    api
-      .me()
-      .then((m) => { if (!cancelled) setMe(m); })
-      .catch(() => { if (!cancelled) setMe(null); });
+    if (!config.clerkEnabled && config.devModeEnabled) {
+      api
+        .me()
+        .then((m) => { if (!cancelled) setMe(m); })
+        .catch(() => { if (!cancelled) setMe(null); });
+    }
     return () => {
       cancelled = true;
     };
@@ -54,14 +107,15 @@ export default function InvitePage() {
       switchWorkspace(r.workspace_id);
       redirectTimerRef.current = window.setTimeout(() => router.push("/dashboard"), 900);
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Could not accept invite.");
+      setError(friendlyRedeemError(e));
     } finally {
       setWorking(false);
     }
   }
 
   return (
-    <div className="mx-auto mt-16 max-w-md px-4">
+    <main className="mx-auto mt-16 max-w-md px-4">
+      {config.clerkEnabled ? <ClerkInviteSession onMe={setMe} /> : null}
       <Link href="/" className="text-sm font-semibold tracking-tight text-[var(--primary)] hover:opacity-80">
         Web Observer
       </Link>
@@ -104,6 +158,6 @@ export default function InvitePage() {
           )}
         </Card>
       )}
-    </div>
+    </main>
   );
 }

@@ -391,23 +391,30 @@ def _capture_screenshot_inline(
                         ) from exc
                     png = loc.screenshot(type="png")
                 else:
-                    shot_kwargs: dict[str, object] = {"type": "png", "full_page": full_page}
+                    use_clip = False
                     if full_page and max_height_px is not None:
                         try:
                             scroll_h = page.evaluate(
                                 "document.documentElement ? document.documentElement.scrollHeight : 0"
                             )
                             if isinstance(scroll_h, (int, float)) and scroll_h > max_height_px:
-                                shot_kwargs["clip"] = {
+                                use_clip = True
+                        except Exception:  # noqa: BLE001 - height probe is best-effort
+                            pass
+                    try:
+                        if use_clip and max_height_px is not None:
+                            png = page.screenshot(
+                                type="png",
+                                full_page=full_page,
+                                clip={
                                     "x": 0,
                                     "y": 0,
                                     "width": 1280,
                                     "height": max_height_px,
-                                }
-                        except Exception:  # noqa: BLE001 - height probe is best-effort
-                            pass
-                    try:
-                        png = page.screenshot(**shot_kwargs)
+                                },
+                            )
+                        else:
+                            png = page.screenshot(type="png", full_page=full_page)
                     except Exception as shot_exc:  # noqa: BLE001
                         logger.warning(
                             "full_page_screenshot_failed error=%s; using viewport",

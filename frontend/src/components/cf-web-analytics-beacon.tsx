@@ -1,18 +1,36 @@
 "use client";
 
 import Script from "next/script";
+import { useSyncExternalStore } from "react";
+
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "[::1]", "::1"]);
+
+function subscribeNoop() {
+  return () => undefined;
+}
+
+function getShouldLoadBeacon() {
+  return !LOCAL_HOSTS.has(window.location.hostname.toLowerCase());
+}
+
+function getServerShouldLoadBeacon() {
+  return false;
+}
 
 /**
  * Cloudflare Web Analytics beacon — free, cookie-less, no individual-visitor
  * tracking (see docs/guides/cloudflare-free-features.md §3).
  *
- * Renders nothing when no beacon token is configured, so the app makes zero
- * analytics calls until the token is set. Loads after interaction to stay out
- * of the app's own critical path, matching the defer-first spirit of the
- * official snippet.
+ * Renders nothing when no beacon token is configured or when running on
+ * localhost/127.0.0.1, so local dev never emits CORS beacon errors.
  */
 export function CfWebAnalyticsBeacon({ token }: { token: string }) {
-  if (!token) return null;
+  const shouldLoad = useSyncExternalStore(
+    subscribeNoop,
+    getShouldLoadBeacon,
+    getServerShouldLoadBeacon,
+  );
+  if (!token || !shouldLoad) return null;
   return (
     <Script
       id="cf-web-analytics-beacon"

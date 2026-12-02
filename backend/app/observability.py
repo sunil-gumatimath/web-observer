@@ -9,6 +9,7 @@ installed package, the function is a no-op.
 from __future__ import annotations
 
 import logging
+from typing import Any
 
 from app.config import Settings
 
@@ -21,7 +22,7 @@ _SENSITIVE_HEADERS = frozenset(
 )
 
 
-def scrub_event(event: dict, _hint: object = None) -> dict:
+def scrub_event(event: Any, _hint: Any = None) -> Any:
     """Sentry ``before_send`` hook: drop credential headers and cookies."""
     request = event.get("request")
     if isinstance(request, dict):

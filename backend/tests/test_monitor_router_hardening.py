@@ -463,3 +463,80 @@ def test_slowapi_limit_registered_on_router() -> None:
     ):
         route = paths[path]
         assert hasattr(route.endpoint, "__wrapped__")
+
+
+def test_create_and_update_monitor_allow_5m_for_business_plan_and_enforce_free_floor(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from starlette.requests import Request
+
+    from app.services.plans import PLANS
+
+    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+    body = MonitorCreate(name="Fast", url="https://example.com", schedule_interval_minutes=5)
+
+    # Free plan: schema passes 5m, route enforces 15m floor.
+    monkeypatch.setattr("app.services.plans.assert_can_create_monitor", lambda db, ws: None)
+    monkeypatch.setattr("app.services.plans.get_plan", lambda ws: PLANS["free"])
+
+    class _CreateDB:
+        def __init__(self, ws):
+            self.ws = ws
+            self.added = []
+            self.commits = 0
+
+        def get(self, model, pk):
+            return self.ws
+
+        def scalar(self, stmt):
+            return None
+
+        def add(self, obj):
+            if getattr(obj, "id", None) is None:
+                obj.id = uuid4()
+            self.added.append(obj)
+
+        def flush(self):
+            pass
+
+        def commit(self):
+            self.commits += 1
+
+        def refresh(self, obj):
+            pass
+
+        def rollback(self):
+            pass
+
+    free_ws = SimpleNamespace(id=WS_ID, plan="free", plan_status="active")
+    with pytest.raises(HTTPException) as exc:
+        monitors.create_monitor.__wrapped__(
+            req, WS_ID, body, _CreateDB(free_ws), PRINCIPAL, free_ws
+        )
+    assert exc.value.status_code == 400
+    assert "Minimum interval for plan free is 15 minutes" == exc.value.detail
+
+    # Business plan: both create and update allow 5m.
+    biz_ws = SimpleNamespace(id=WS_ID, plan="business", plan_status="active")
+    monkeypatch.setattr("app.services.plans.get_plan", lambda ws: PLANS["business"])
+    monkeypatch.setattr(monitors, "validate_url_for_fetch", lambda *a, **k: None)
+    monkeypatch.setattr(monitors, "write_audit", lambda *a, **k: None)
+    monkeypatch.setattr(
+        monitors, "enqueue_brand_enrichment", SimpleNamespace(send=lambda *a, **k: None)
+    )
+    db_biz = _CreateDB(biz_ws)
+    created = monitors.create_monitor.__wrapped__(req, WS_ID, body, db_biz, PRINCIPAL, biz_ws)
+    assert created.schedule_interval_minutes == 5
+    assert db_biz.commits >= 1
+
+    mon = _monitor()
+    monkeypatch.setattr(monitors, "_get_monitor", lambda *a, **k: mon)
+    updated = monitors.update_monitor(
+        WS_ID,
+        mon.id,
+        MonitorUpdate(schedule_interval_minutes=5),
+        db_biz,
+        PRINCIPAL,
+        biz_ws,
+    )
+    assert updated.schedule_interval_minutes == 5

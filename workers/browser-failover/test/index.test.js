@@ -19,9 +19,19 @@ test("rejects unsupported methods before browser launch", async () => {
   assert.equal(response.status, 405);
 });
 
-test("rejects invalid tokens before browser launch", async () => {
-  const response = await worker.fetch(request("POST", "wrong"), { SHARED_TOKEN: "secret" }, {});
-  assert.equal(response.status, 401);
+test("rejects missing and invalid tokens before browser launch", async () => {
+  const env = { SHARED_TOKEN: "secret" };
+  const missing = await worker.fetch(
+    new Request("https://worker.example/", { method: "POST", body: "{}" }),
+    env,
+    {},
+  );
+  assert.equal(missing.status, 401);
+
+  for (const badToken of ["", "wrong", "secre", "secret-too-long", "secr3t"]) {
+    const response = await worker.fetch(request("POST", badToken), env, {});
+    assert.equal(response.status, 401);
+  }
 });
 
 test("rejects malformed JSON and non-HTTP URLs", async () => {

@@ -250,16 +250,23 @@ export function brandAssetUrl(path: string | null | undefined): string | null {
  * base falls back to the regular public-assets proxy, which works for local
  * storage and when no dedicated bucket exists.
  */
-export function screenshotUrl(path: string | null | undefined): string | null {
+export function screenshotUrl(
+  path: string | null | undefined,
+  signedUrl?: string | null,
+): string | null {
   const base = (process.env.NEXT_PUBLIC_SCREENSHOT_CDN_URL || "").replace(/\/+$/, "");
-  if (!base || !path) return brandAssetUrl(path);
-  if (path.startsWith("http://") || path.startsWith("https://")) return path;
-  if (path.startsWith("/")) return brandAssetUrl(path);
-  const encoded = path
-    .split("/")
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
-  return `${base}/${encoded}`;
+  if (base && path) {
+    if (path.startsWith("http://") || path.startsWith("https://")) return path;
+    if (!path.startsWith("/")) {
+      const encoded = path
+        .split("/")
+        .map((seg) => encodeURIComponent(seg))
+        .join("/");
+      return `${base}/${encoded}`;
+    }
+  }
+  if (signedUrl) return brandAssetUrl(signedUrl);
+  return brandAssetUrl(path);
 }
 
 /** GET helper for endpoints that must NOT attach API auth (public share/invite). */
@@ -300,9 +307,6 @@ export const api = {
   health: () => publicGet<{ status: string; version: string }>("/health"),
 
   me: () => request<MeResponse>("/api/v1/me"),
-
-  listWorkspaces: () =>
-    request<Array<{ id: string; name: string; created_at: string }>>("/api/v1/workspaces"),
 
   createWorkspace: (name: string) =>
     request<{ id: string; name: string; created_at: string }>("/api/v1/workspaces", {
