@@ -296,9 +296,7 @@ def create_checkout(
             timeout=10.0,
         )
     except httpx.HTTPError as exc:
-        logger.warning(
-            "stripe_checkout_request_failed workspace_id=%s error=%s", workspace_id, exc
-        )
+        logger.warning("stripe_checkout_request_failed workspace_id=%s error=%s", workspace_id, exc)
         raise HTTPException(status_code=502, detail="Failed to reach Stripe") from exc
 
     if resp.status_code >= 400:

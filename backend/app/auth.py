@@ -297,9 +297,7 @@ def get_current_principal(
                     and background_tasks is not None
                     and not getattr(request.state, "_api_key_touched", False)
                 ):
-                    background_tasks.add_task(
-                        _touch_api_key_last_used, cached_principal.api_key_id
-                    )
+                    background_tasks.add_task(_touch_api_key_last_used, cached_principal.api_key_id)
                     request.state._api_key_touched = True
                 principal = AuthPrincipal(
                     user=user,
