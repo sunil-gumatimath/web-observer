@@ -3,15 +3,21 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import hmac
 import io
 import json
 import logging
+import re
+import time
 import uuid
 from datetime import datetime
 from typing import Annotated, Any
+from urllib.parse import urlparse
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+import httpx
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -40,8 +46,12 @@ from app.services.webhooks import new_webhook_secret
 from app.workers.branding import enqueue_brand_enrichment_for
 
 router = APIRouter(prefix="/api/v1", tags=["enterprise"])
+logger = logging.getLogger(__name__)
 Db = Annotated[Session, Depends(get_db)]
 Principal = Annotated[AuthPrincipal, Depends(get_current_principal)]
+
+_STRIPE_CHECKOUT_URL = "https://api.stripe.com/v1/checkout/sessions"
+_STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300
 
 
 class BulkImportBody(BaseModel):
@@ -107,6 +117,82 @@ class PlanCheckoutBody(BaseModel):
     cancel_url: str = "http://localhost:3000/settings?billing=cancel"
 
 
+def _allowed_redirect_origins(settings: Any) -> set[str]:
+    """Explicit frontend origins allowed for Stripe Checkout redirects."""
+    raw = (getattr(settings, "cors_origins", "") or "").strip()
+    origins = [o.strip().rstrip("/").lower() for o in re.split(r"[,\s]+", raw) if o.strip()]
+    frontend = (getattr(settings, "frontend_url", None) or "").strip().rstrip("/").lower()
+    if frontend and frontend not in origins:
+        origins.append(frontend)
+    if not origins:
+        return {"http://localhost:3000", "http://127.0.0.1:3000"}
+    return set(origins)
+
+
+def _validate_checkout_url(url: str, *, field_name: str, allowed_origins: set[str]) -> str:
+    cleaned = url.strip()
+    parsed = urlparse(cleaned)
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        raise HTTPException(status_code=400, detail=f"Invalid {field_name}")
+    origin = f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
+    if origin not in allowed_origins:
+        raise HTTPException(status_code=400, detail=f"Invalid {field_name}: origin not allowed")
+    return cleaned
+
+
+def _verify_stripe_signature(
+    payload: bytes, sig_header: str | None, secret: str, *, now: int | None = None
+) -> None:
+    if not sig_header:
+        raise HTTPException(status_code=400, detail="Missing Stripe-Signature header")
+    timestamp_str: str | None = None
+    v1_sigs: list[str] = []
+    for item in sig_header.split(","):
+        k, sep, v = item.strip().partition("=")
+        if not sep:
+            continue
+        if k == "t":
+            timestamp_str = v.strip()
+        elif k == "v1":
+            v1_sigs.append(v.strip())
+    if not timestamp_str or not v1_sigs:
+        raise HTTPException(status_code=400, detail="Malformed Stripe-Signature header")
+    try:
+        timestamp = int(timestamp_str)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="Invalid Stripe-Signature timestamp") from exc
+
+    current_ts = int(time.time()) if now is None else now
+    if abs(current_ts - timestamp) > _STRIPE_WEBHOOK_TOLERANCE_SECONDS:
+        raise HTTPException(status_code=400, detail="Stripe webhook timestamp outside tolerance")
+
+    signed_payload = f"{timestamp}.".encode() + payload
+    expected = hmac.new(secret.encode("utf-8"), signed_payload, hashlib.sha256).hexdigest()
+    if not any(hmac.compare_digest(expected, sig) for sig in v1_sigs):
+        raise HTTPException(status_code=400, detail="Invalid Stripe signature")
+
+
+def _find_workspace_for_stripe_event(db: Session, obj: dict[str, Any]) -> Workspace | None:
+    metadata = obj.get("metadata") or {}
+    if isinstance(metadata, dict):
+        raw_ws_id = metadata.get("workspace_id") or obj.get("client_reference_id")
+    else:
+        raw_ws_id = obj.get("client_reference_id")
+    if raw_ws_id:
+        try:
+            ws_uuid = UUID(str(raw_ws_id))
+        except ValueError:
+            ws_uuid = None
+        if ws_uuid is not None:
+            ws = db.get(Workspace, ws_uuid)
+            if ws is not None:
+                return ws
+    sub_id = obj.get("subscription") or obj.get("id")
+    if isinstance(sub_id, str) and sub_id.startswith("sub_"):
+        return db.scalar(select(Workspace).where(Workspace.stripe_subscription_id == sub_id))
+    return None
+
+
 @router.get("/billing/plans")
 def list_plans() -> list[dict]:
     return plans_public()
@@ -123,19 +209,20 @@ def create_checkout(
     if body.plan not in PLANS or body.plan == "free":
         raise HTTPException(status_code=400, detail="Invalid plan")
     settings = get_settings()
-    write_audit(
-        db,
-        workspace_id=workspace_id,
-        principal=principal,
-        action="billing.checkout_started",
-        resource_type="workspace",
-        resource_id=str(workspace_id),
-        meta={"plan": body.plan},
-    )
-    if not getattr(settings, "stripe_secret_key", None):
+    stripe_secret = (getattr(settings, "stripe_secret_key", None) or "").strip()
+    if not stripe_secret:
         # Simulated upgrade for local/dev only (solo users skip real billing).
         if not settings.is_development:
             raise HTTPException(status_code=501, detail="Stripe is not configured")
+        write_audit(
+            db,
+            workspace_id=workspace_id,
+            principal=principal,
+            action="billing.checkout_started",
+            resource_type="workspace",
+            resource_id=str(workspace_id),
+            meta={"plan": body.plan, "mode": "simulated"},
+        )
         workspace.plan = body.plan
         workspace.plan_status = "active"
         db.commit()
@@ -144,12 +231,158 @@ def create_checkout(
             "message": f"Plan set to {body.plan} (no STRIPE_SECRET_KEY configured)",
             "checkout_url": body.success_url,
         }
-    # Stripe key is present but checkout is not implemented — be honest instead
-    # of returning a misleading success-shaped placeholder.
-    raise HTTPException(
-        status_code=501,
-        detail="Stripe checkout not implemented — billing is not wired up yet",
+
+    webhook_secret = (getattr(settings, "stripe_webhook_secret", None) or "").strip()
+    if not webhook_secret:
+        raise HTTPException(
+            status_code=501,
+            detail="Stripe webhook secret is not configured",
+        )
+
+    allowed_origins = _allowed_redirect_origins(settings)
+    success_url = _validate_checkout_url(
+        body.success_url, field_name="success_url", allowed_origins=allowed_origins
     )
+    cancel_url = _validate_checkout_url(
+        body.cancel_url, field_name="cancel_url", allowed_origins=allowed_origins
+    )
+
+    plan_limits = PLANS[body.plan]
+    price_id = (getattr(settings, f"stripe_price_{body.plan}", None) or "").strip() or None
+    if not price_id and plan_limits.price_monthly_usd <= 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Plan {body.plan} requires a configured Stripe price ID",
+        )
+
+    form_data: dict[str, str] = {
+        "mode": "subscription",
+        "success_url": success_url,
+        "cancel_url": cancel_url,
+        "client_reference_id": str(workspace_id),
+        "metadata[workspace_id]": str(workspace_id),
+        "metadata[plan]": body.plan,
+        "subscription_data[metadata][workspace_id]": str(workspace_id),
+        "subscription_data[metadata][plan]": body.plan,
+        "line_items[0][quantity]": "1",
+    }
+    if price_id:
+        form_data["line_items[0][price]"] = price_id
+    else:
+        form_data["line_items[0][price_data][currency]"] = "usd"
+        form_data["line_items[0][price_data][unit_amount]"] = str(
+            plan_limits.price_monthly_usd * 100
+        )
+        form_data["line_items[0][price_data][recurring][interval]"] = "month"
+        form_data["line_items[0][price_data][product_data][name]"] = (
+            f"Web Observer {plan_limits.name.title()} Plan"
+        )
+
+    if workspace.stripe_customer_id:
+        form_data["customer"] = workspace.stripe_customer_id
+    elif (
+        principal.email
+        and "@" in principal.email
+        and not principal.email.endswith(".local")
+        and not principal.email.startswith("apikey@")
+    ):
+        form_data["customer_email"] = principal.email
+
+    try:
+        resp = httpx.post(
+            _STRIPE_CHECKOUT_URL,
+            data=form_data,
+            headers={"Authorization": f"Bearer {stripe_secret}"},
+            timeout=10.0,
+        )
+    except httpx.HTTPError as exc:
+        logger.warning(
+            "stripe_checkout_request_failed workspace_id=%s error=%s", workspace_id, exc
+        )
+        raise HTTPException(status_code=502, detail="Failed to reach Stripe") from exc
+
+    if resp.status_code >= 400:
+        logger.warning(
+            "stripe_checkout_error workspace_id=%s status=%s", workspace_id, resp.status_code
+        )
+        raise HTTPException(status_code=502, detail="Stripe checkout session creation failed")
+
+    session_data = resp.json()
+    checkout_url = session_data.get("url")
+    session_id = session_data.get("id")
+    if not checkout_url or not session_id:
+        raise HTTPException(status_code=502, detail="Invalid response from Stripe")
+
+    write_audit(
+        db,
+        workspace_id=workspace_id,
+        principal=principal,
+        action="billing.checkout_started",
+        resource_type="workspace",
+        resource_id=str(workspace_id),
+        meta={"plan": body.plan, "mode": "stripe", "session_id": session_id},
+    )
+    db.commit()
+    return {
+        "mode": "stripe",
+        "session_id": session_id,
+        "checkout_url": checkout_url,
+    }
+
+
+@router.post("/billing/webhook")
+async def stripe_webhook(
+    request: Request,
+    db: Db,
+    stripe_signature: str | None = Header(default=None, alias="Stripe-Signature"),
+) -> dict:
+    settings = get_settings()
+    webhook_secret = (getattr(settings, "stripe_webhook_secret", None) or "").strip()
+    if not webhook_secret:
+        raise HTTPException(status_code=501, detail="Stripe webhook is not configured")
+
+    raw_body = await request.body()
+    _verify_stripe_signature(raw_body, stripe_signature, webhook_secret)
+
+    try:
+        event = json.loads(raw_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise HTTPException(status_code=400, detail="Invalid JSON payload") from exc
+
+    event_type = event.get("type")
+    obj = (event.get("data") or {}).get("object") or {}
+    if not isinstance(obj, dict):
+        raise HTTPException(status_code=400, detail="Invalid Stripe event payload")
+
+    ws = _find_workspace_for_stripe_event(db, obj)
+    if ws is not None:
+        metadata = obj.get("metadata") or {}
+        plan = metadata.get("plan") if isinstance(metadata, dict) else None
+        if event_type == "checkout.session.completed":
+            if isinstance(plan, str) and plan in PLANS and plan != "free":
+                ws.plan = plan
+            ws.plan_status = "active"
+            if isinstance(obj.get("customer"), str) and obj["customer"]:
+                ws.stripe_customer_id = obj["customer"]
+            if isinstance(obj.get("subscription"), str) and obj["subscription"]:
+                ws.stripe_subscription_id = obj["subscription"]
+            db.commit()
+        elif event_type == "customer.subscription.updated":
+            if isinstance(plan, str) and plan in PLANS and plan != "free":
+                ws.plan = plan
+            status_val = obj.get("status")
+            if isinstance(status_val, str) and status_val:
+                ws.plan_status = status_val[:32]
+            if isinstance(obj.get("id"), str) and obj["id"].startswith("sub_"):
+                ws.stripe_subscription_id = obj["id"]
+            db.commit()
+        elif event_type == "customer.subscription.deleted":
+            ws.plan = "free"
+            ws.plan_status = "canceled"
+            ws.stripe_subscription_id = None
+            db.commit()
+
+    return {"received": True}
 
 
 @router.post("/workspaces/{workspace_id}/monitors/import")

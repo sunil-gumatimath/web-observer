@@ -156,7 +156,6 @@ class Settings(BaseSettings):
 
     clerk_jwks_url: str | None = None
     clerk_issuer: str | None = None
-    clerk_secret_key: str | None = None  # optional; for email lookup / admin
     # Expected `aud` for Clerk session tokens. Optional: Clerk session tokens
     # often omit `aud`, so verification is enforced only when this is set (or
     # when the token itself carries an `aud` claim). See verify_clerk_token.
@@ -199,6 +198,9 @@ class Settings(BaseSettings):
     # Billing (optional)
     stripe_secret_key: str | None = None
     stripe_webhook_secret: str | None = None
+    stripe_price_pro: str | None = None
+    stripe_price_business: str | None = None
+    stripe_price_enterprise: str | None = None
 
     # Cloudflare Browser Rendering failover (optional, Phase 7). Local
     # Playwright stays primary: when a browser fetch fails locally AND a
