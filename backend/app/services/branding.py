@@ -977,9 +977,7 @@ def _safe_object_key(object_key: str | None) -> bool:
 
 def brand_asset_allowed(object_key: str | None) -> bool:
     return bool(
-        _safe_object_key(object_key)
-        and object_key
-        and object_key.startswith("brand-assets/")
+        _safe_object_key(object_key) and object_key and object_key.startswith("brand-assets/")
     )
 
 
@@ -994,9 +992,7 @@ def is_screenshot_asset_key(object_key: str | None) -> bool:
 
 def _screenshot_hmac(object_key: str, expires_at: int) -> str:
     msg = f"{object_key}\n{expires_at}".encode()
-    return hmac.new(
-        derive_purpose_key(_SCREENSHOT_ASSET_PURPOSE), msg, hashlib.sha256
-    ).hexdigest()
+    return hmac.new(derive_purpose_key(_SCREENSHOT_ASSET_PURPOSE), msg, hashlib.sha256).hexdigest()
 
 
 def sign_screenshot_asset_url(object_key: str, *, expires_in: int = 3600) -> str:
