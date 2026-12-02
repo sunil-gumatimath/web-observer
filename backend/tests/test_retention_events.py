@@ -253,7 +253,9 @@ def test_retention_batches_s3_delete_objects_and_handles_partial_errors(monkeypa
         def delete_objects(self, *, Bucket: str, Delete: dict) -> dict:
             keys = [obj["Key"] for obj in Delete["Objects"]]
             self.calls.append((Bucket, keys))
-            errors = [{"Key": k, "Code": "AccessDenied", "Message": "denied"} for k in keys if "fail" in k]
+            errors = [
+                {"Key": k, "Code": "AccessDenied", "Message": "denied"} for k in keys if "fail" in k
+            ]
             deleted = [{"Key": k} for k in keys if "fail" not in k]
             return {"Deleted": deleted, "Errors": errors}
 
@@ -286,7 +288,9 @@ def test_retention_batches_s3_delete_objects_and_handles_partial_errors(monkeypa
     # Fallback to delete_object when S3 delete_objects raises ClientError.
     class FailingBatchClient:
         def delete_objects(self, **_kwargs):
-            raise ClientError({"Error": {"Code": "NotImplemented", "Message": "no"}}, "DeleteObjects")
+            raise ClientError(
+                {"Error": {"Code": "NotImplemented", "Message": "no"}}, "DeleteObjects"
+            )
 
     monkeypatch.setattr(storage, "_client", lambda: FailingBatchClient())
     fallback_calls: list[str] = []
