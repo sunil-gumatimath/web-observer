@@ -1352,17 +1352,17 @@ def pause_all_monitors(
         .values(enabled=False)
     )
     db.commit()
+    updated = getattr(res, "rowcount", 0)
     write_audit(
         db,
         workspace_id=workspace_id,
         principal=principal,
         action="monitor.pause_all",
         resource_type="monitor",
-        meta={"updated": res.rowcount},
+        meta={"updated": updated},
     )
     db.commit()
-    # rowcount exists on CursorResult; the Result stub omits it.
-    return {"updated": res.rowcount}  # type: ignore[attr-defined]
+    return {"updated": updated}
 
 
 @router.post("/workspaces/{workspace_id}/monitors/resume-all")
@@ -1382,17 +1382,17 @@ def resume_all_monitors(
         .values(enabled=True, next_run_at=now)
     )
     db.commit()
+    updated = getattr(res, "rowcount", 0)
     write_audit(
         db,
         workspace_id=workspace_id,
         principal=principal,
         action="monitor.resume_all",
         resource_type="monitor",
-        meta={"updated": res.rowcount},
+        meta={"updated": updated},
     )
     db.commit()
-    # rowcount exists on CursorResult; the Result stub omits it.
-    return {"updated": res.rowcount}  # type: ignore[attr-defined]
+    return {"updated": updated}
 
 
 @router.post(
