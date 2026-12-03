@@ -401,7 +401,9 @@ def preview_invite(request: Request, token: str, db: Db) -> dict:
 
 
 @router.post("/invites/{token}/redeem", response_model=WorkspaceInviteRedeemOut)
+@limiter.limit("10/minute")
 def redeem_invite(
+    request: Request,
     token: str,
     db: Db,
     principal: Principal,

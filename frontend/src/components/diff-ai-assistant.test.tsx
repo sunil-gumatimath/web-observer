@@ -11,6 +11,7 @@ vi.mock("@/lib/api", () => ({ api: { askChangeAi: mocks.askChangeAi } }));
 describe("DiffAiAssistant", () => {
   afterEach(() => {
     cleanup();
+    vi.unstubAllGlobals();
     mocks.askChangeAi.mockReset();
   });
 
@@ -49,4 +50,18 @@ describe("DiffAiAssistant", () => {
     const input = screen.getByPlaceholderText(/Ask anything about this diff/);
     expect(input.getAttribute("maxlength")).toBe("2000");
   });
+
+  it("shows Copy failed when clipboard write rejects", async () => {
+    mocks.askChangeAi.mockResolvedValue({ text: "Summary result" });
+    vi.stubGlobal("navigator", {
+      clipboard: { writeText: vi.fn().mockRejectedValue(new Error("denied")) },
+    });
+
+    render(<DiffAiAssistant workspaceId="ws-1" changeId="ch-2" />);
+    fireEvent.click(screen.getByRole("button", { name: /Is there any pricing/ }));
+    await waitFor(() => expect(screen.getByText("Summary result")).toBeTruthy(), { timeout: 10000 });
+
+    fireEvent.click(screen.getByRole("button", { name: "Copy" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Copy failed" })).toBeTruthy());
+  }, 15000);
 });

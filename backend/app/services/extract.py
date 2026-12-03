@@ -8,6 +8,7 @@ import logging
 import re
 import unicodedata
 
+import regex
 from selectolax.parser import HTMLParser
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,7 @@ def extract_text(
 _MAX_IGNORE_REGEX_PATTERNS = 20
 _MAX_IGNORE_REGEX_PATTERN_LEN = 256
 _MAX_IGNORE_REGEX_TEXT_CHARS = 1_000_000
+_IGNORE_REGEX_TIMEOUT_SECONDS = 0.25
 
 
 def apply_ignore_regexes(text: str, patterns: list[str], *, preserve_markdown: bool = False) -> str:
@@ -98,13 +100,19 @@ def apply_ignore_regexes(text: str, patterns: list[str], *, preserve_markdown: b
                 f"Ignore regex longer than {_MAX_IGNORE_REGEX_PATTERN_LEN} characters",
             )
         try:
-            # pi-lens-ignore: python-unsafe-regex - validated, auth-scoped
-            rx = re.compile(pattern, flags=re.MULTILINE)
-        except re.error as exc:
+            # pi-lens-ignore: python-unsafe-regex - validated, time-bounded, auth-scoped
+            rx = regex.compile(pattern, flags=regex.MULTILINE)
+        except (regex.error, re.error) as exc:
             raise ExtractionError(
                 "normalization_failed", f"Invalid ignore regex: {pattern}"
             ) from exc
-        text = rx.sub("", text)
+        try:
+            text = rx.sub("", text, timeout=_IGNORE_REGEX_TIMEOUT_SECONDS)
+        except TimeoutError as exc:
+            logger.warning("ignore_regex_timeout pattern=%r len=%d", pattern, len(text))
+            raise ExtractionError(
+                "normalization_failed", f"Ignore regex timed out: {pattern}"
+            ) from exc
     return normalize_markdown_text(text) if preserve_markdown else normalize_text(text)
 
 

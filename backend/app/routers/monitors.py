@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -15,6 +16,7 @@ from sqlalchemy import func, literal_column, select, true
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
+from starlette.background import BackgroundTask
 
 from app.auth import (
     AuthPrincipal,
@@ -40,7 +42,7 @@ from app.models.entities import (
     RunStatus,
 )
 from app.models.entities import needs_browser as monitor_needs_browser
-from app.rate_limit import limiter
+from app.rate_limit import _key_func, limiter
 from app.schemas import (
     AlertInboxItem,
     AlertsSummary,
@@ -127,6 +129,29 @@ SSE_HEARTBEAT_SECONDS = 15.0
 # Long-lived but not immortal. The client reconnects on `done`; the cap bounds
 # how long a half-open connection can hold a slot.
 SSE_MAX_LIFETIME_SECONDS = 3600.0
+# Per-API-worker process concurrent SSE stream cap per principal/IP key.
+SSE_MAX_CONCURRENT_STREAMS = 5
+
+_sse_streams_lock = threading.Lock()
+_sse_active_streams: dict[str, int] = {}
+
+
+def _acquire_sse_slot(key: str) -> bool:
+    with _sse_streams_lock:
+        current = _sse_active_streams.get(key, 0)
+        if current >= SSE_MAX_CONCURRENT_STREAMS:
+            return False
+        _sse_active_streams[key] = current + 1
+        return True
+
+
+def _release_sse_slot(key: str) -> None:
+    with _sse_streams_lock:
+        current = _sse_active_streams.get(key, 0)
+        if current <= 1:
+            _sse_active_streams.pop(key, None)
+        else:
+            _sse_active_streams[key] = current - 1
 
 
 class AskChangeIn(BaseModel):
@@ -157,6 +182,7 @@ def _get_monitor(db: Session, workspace_id: UUID, monitor_id: UUID) -> Monitor:
 
 
 @router.get("/workspaces/{workspace_id}/monitors/{monitor_id}/events")
+@limiter.limit("20/minute")
 def monitor_events(
     request: Request,
     workspace_id: UUID,
@@ -194,18 +220,37 @@ def monitor_events(
     db.rollback()
     db.close()
 
+    stream_key = _key_func(request)
+    if not _acquire_sse_slot(stream_key):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many concurrent live-event streams open",
+        )
+
+    release_lock = threading.Lock()
+    released = False
+
+    def release_once() -> None:
+        nonlocal released
+        with release_lock:
+            if released:
+                return
+            released = True
+        _release_sse_slot(stream_key)
+
     async def gen():
         from app.db import SessionLocal
 
-        waiter = MonitorEventWaiter(monitor_id)
+        waiter = None
         last_run_key: tuple[str, str] | None = None
         last_change_id: str | None = None
         started = _time.monotonic()
         last_beat = started
         disconnected = False
 
-        yield 'event: connected\ndata: {"ok": true}\n\n'
         try:
+            waiter = MonitorEventWaiter(monitor_id)
+            yield 'event: connected\ndata: {"ok": true}\n\n'
             while _time.monotonic() - started < SSE_MAX_LIFETIME_SECONDS:
                 if await request.is_disconnected():
                     disconnected = True
@@ -280,11 +325,16 @@ def monitor_events(
             if not disconnected:
                 yield 'event: error\ndata: {"error": "stream error"}\n\n'
         finally:
-            await waiter.aclose()
+            try:
+                if waiter is not None:
+                    await waiter.aclose()
+            finally:
+                release_once()
 
     return StreamingResponse(
         gen(),
         media_type="text/event-stream",
+        background=BackgroundTask(release_once),
         headers={
             "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",
@@ -635,7 +685,9 @@ class SitemapCreateIn(BaseModel):
 
 
 @router.post("/workspaces/{workspace_id}/monitors/discover-sitemap")
+@limiter.limit("10/minute")
 def discover_sitemap(
+    request: Request,
     workspace_id: UUID,
     body: SitemapDiscoverIn,
     db: Db,
@@ -667,7 +719,9 @@ def discover_sitemap(
 
 
 @router.post("/workspaces/{workspace_id}/monitors/from-sitemap")
+@limiter.limit("10/minute")
 def create_from_sitemap(
+    request: Request,
     workspace_id: UUID,
     body: SitemapCreateIn,
     db: Db,

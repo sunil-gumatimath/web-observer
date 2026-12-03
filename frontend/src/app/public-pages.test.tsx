@@ -74,6 +74,7 @@ vi.mock("@/lib/api", () => {
   return {
     ApiError,
     api: apiMocks,
+    brandAssetUrl: () => null,
   };
 });
 
@@ -158,5 +159,26 @@ describe("Public pages & shell regressions (#114, #116, #126)", () => {
     expect(screen.getByTestId("cf-web-analytics-beacon").getAttribute("data-src")).toBe(
       "https://static.cloudflareinsights.com/beacon.min.js",
     );
+  });
+
+  it("does not render non-http(s) monitor.url as an anchor on share page (#135)", async () => {
+    apiMocks.getPublicShare.mockResolvedValueOnce({
+      monitor: {
+        id: "m-1",
+        name: "Unsafe Link",
+        url: "javascript:alert(1)",
+        mode: "page_content",
+        brand: null,
+        watch_note: null,
+      },
+      total: 0,
+      alerts: [],
+    });
+    render(<PublicSharePage />);
+    await waitFor(() => {
+      expect(screen.getByText("javascript:alert(1)")).toBeTruthy();
+    });
+    const el = screen.getByText("javascript:alert(1)");
+    expect(el.tagName).toBe("SPAN");
   });
 });

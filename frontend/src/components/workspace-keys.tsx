@@ -179,7 +179,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
           <div className="flex items-center justify-between">
-            <Label>LLM API key</Label>
+            <Label htmlFor="wk-llm-api-key">LLM API key</Label>
             {settings.as_llm_api_key && !llmKey.trim() ? (
               <button
                 type="button"
@@ -191,6 +191,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
             ) : null}
           </div>
           <Input
+            id="wk-llm-api-key"
             type="password"
             placeholder={
               clearLlmKey
@@ -209,7 +210,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
         </div>
         <div>
           <div className="flex items-center justify-between">
-            <Label>Resend API key (email)</Label>
+            <Label htmlFor="wk-resend-api-key">Resend API key (email)</Label>
             {settings.as_resend_api_key && !resendKey.trim() ? (
               <button
                 type="button"
@@ -221,6 +222,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
             ) : null}
           </div>
           <Input
+            id="wk-resend-api-key"
             type="password"
             placeholder={
               clearResendKey
@@ -238,8 +240,9 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           />
         </div>
         <div>
-          <Label>LLM base URL</Label>
+          <Label htmlFor="wk-llm-api-base">LLM base URL</Label>
           <Select
+            id="wk-llm-api-base"
             value={baseSelectValue}
             onChange={(e) => {
               const v = e.target.value;
@@ -279,6 +282,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           </Select>
           {isCustomBase ? (
             <Input
+              aria-label="Custom LLM base URL"
               className="mt-2"
               placeholder="https://your-gateway.example.com/v1"
               value={llmBase}
@@ -293,8 +297,9 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           </p>
         </div>
         <div>
-          <Label>LLM model</Label>
+          <Label htmlFor="wk-llm-model">LLM model</Label>
           <Select
+            id="wk-llm-model"
             value={modelSelectValue}
             onChange={(e) => {
               const v = e.target.value;
@@ -318,6 +323,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           </Select>
           {isCustomModel ? (
             <Input
+              aria-label="Custom LLM model"
               className="mt-2"
               placeholder="custom/model-name  e.g. openai/gpt-4o-mini"
               value={llmModel}
@@ -360,8 +366,9 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           ) : null}
         </div>
         <div className="sm:col-span-2">
-          <Label>Email from (sender)</Label>
+          <Label htmlFor="wk-email-from">Email from (sender)</Label>
           <Input
+            id="wk-email-from"
             placeholder="alerts@yourdomain.com"
             value={emailFrom}
             onChange={(e) => {

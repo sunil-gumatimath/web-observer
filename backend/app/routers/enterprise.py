@@ -38,6 +38,7 @@ from app.models import (
     Workspace,
     WorkspaceMember,
 )
+from app.rate_limit import limiter
 from app.security.ssrf import SSRFError, validate_url_for_fetch
 from app.services.api_keys import create_api_key, revoke_api_key
 from app.services.audit import write_audit
@@ -444,7 +445,7 @@ async def stripe_webhook(
         plan = metadata.get("plan") if isinstance(metadata, dict) else None
         if event_type == "checkout.session.completed":
             raw_sub = obj.get("subscription")
-            sub_id = raw_sub if isinstance(raw_sub, str) and raw_sub else None
+            sub_id = raw_sub if isinstance(raw_sub, str) and raw_sub.startswith("sub_") else None
             existing_sub = getattr(ws, "stripe_subscription_id", None)
             existing_status = (getattr(ws, "plan_status", None) or "active").lower()
             if (
@@ -540,7 +541,9 @@ async def stripe_webhook(
 
 
 @router.post("/workspaces/{workspace_id}/monitors/import")
+@limiter.limit("10/minute")
 def bulk_import_monitors(
+    request: Request,
     workspace_id: UUID,
     body: BulkImportBody,
     db: Db,

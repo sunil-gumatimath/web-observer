@@ -392,7 +392,7 @@ export const api = {
     ),
 
   getRun: (workspaceId: string, runId: string) =>
-    request<MonitorRun>(`/api/v1/workspaces/${workspaceId}/runs/${runId}`),
+    request<MonitorRunLog>(`/api/v1/workspaces/${workspaceId}/runs/${runId}`),
 
   getRunDetail: (workspaceId: string, runId: string) =>
     request<MonitorRunLog>(`/api/v1/workspaces/${workspaceId}/runs/${runId}`),

@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import logging
 from typing import Annotated
 from uuid import UUID
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import ValidationError
 from sqlalchemy import select
@@ -28,6 +30,8 @@ from app.schemas import (
 )
 from app.security.ssrf import SSRFError, validate_url_for_fetch
 from app.services.audit import write_audit
+
+logger = logging.getLogger(__name__)
 
 Principal = Annotated[AuthPrincipal, Depends(get_current_principal)]
 Db = Annotated[Session, Depends(get_db)]
@@ -100,6 +104,15 @@ def create_notification_channel(
     )
     if existing is not None:
         existing.enabled = body.enabled
+        write_audit(
+            db,
+            workspace_id=workspace_id,
+            principal=principal,
+            action="notification_channel.updated",
+            resource_type="notification_channel",
+            resource_id=str(existing.id),
+            meta={"type": body.type, "enabled": body.enabled},
+        )
         db.commit()
         db.refresh(existing)
         return existing
@@ -249,8 +262,25 @@ def test_notification_channel(
             _send_discord(channel.address, title, body)
         else:
             send_email(to=channel.address, subject=title, text=body)
+    except (SSRFError, ValueError) as exc:
+        logger.warning("notification_test_rejected channel_id=%s error=%s", channel_id, exc)
+        return {"ok": False, "detail": "Invalid or blocked notification channel destination"}
+    except httpx.HTTPStatusError as exc:
+        logger.warning(
+            "notification_test_http_error channel_id=%s status=%s",
+            channel_id,
+            exc.response.status_code,
+        )
+        return {
+            "ok": False,
+            "detail": f"Upstream webhook returned HTTP {exc.response.status_code}",
+        }
+    except httpx.TimeoutException:
+        logger.warning("notification_test_timeout channel_id=%s", channel_id)
+        return {"ok": False, "detail": "Notification delivery timed out"}
     except Exception as exc:  # noqa: BLE001
-        return {"ok": False, "detail": str(exc)[:500]}
+        logger.warning("notification_test_failed channel_id=%s exc=%r", channel_id, exc)
+        return {"ok": False, "detail": f"Notification delivery failed ({type(exc).__name__})"}
 
     try:
         increment_notifications(db, workspace_id)

@@ -4,6 +4,14 @@ import React, { useMemo, useState } from "react";
 import { Button } from "@/components/ui";
 import { resolveImageUrl } from "@/lib/image-md";
 
+function codePointEntity(raw: string, radix: number, fallback: string): string {
+  const cp = parseInt(raw, radix);
+  if (!Number.isFinite(cp) || cp < 0 || cp > 0x10ffff || (cp >= 0xd800 && cp <= 0xdfff)) {
+    return fallback;
+  }
+  return String.fromCodePoint(cp);
+}
+
 /** Decode common HTML entities (named & numeric). */
 function decodeHtmlEntities(str: string): string {
   if (!str) return "";
@@ -17,8 +25,8 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&nbsp;/g, " ")
     .replace(/&mdash;/g, "—")
     .replace(/&ndash;/g, "–")
-    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(parseInt(dec, 10)))
-    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    .replace(/&#(\d+);/g, (full, dec) => codePointEntity(dec, 10, full))
+    .replace(/&#x([0-9a-fA-F]+);/g, (full, hex) => codePointEntity(hex, 16, full));
 }
 
 /** Soft-clean extracted page text for human reading. */
@@ -317,7 +325,7 @@ export function ReadableContent({
   baseUrl?: string;
 }) {
   const [expanded, setExpanded] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"idle" | "copied" | "error">("idle");
   const [viewMode, setViewMode] = useState<"formatted" | "raw">("formatted");
 
   const rawText = text || "";
@@ -331,10 +339,21 @@ export function ReadableContent({
   function handleCopy() {
     const toCopy = viewMode === "raw" ? rawText : prepared;
     if (!toCopy) return;
-    navigator.clipboard?.writeText(toCopy).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+    if (!navigator.clipboard?.writeText) {
+      setCopied("error");
+      setTimeout(() => setCopied("idle"), 2000);
+      return;
+    }
+    navigator.clipboard
+      .writeText(toCopy)
+      .then(() => {
+        setCopied("copied");
+        setTimeout(() => setCopied("idle"), 2000);
+      })
+      .catch(() => {
+        setCopied("error");
+        setTimeout(() => setCopied("idle"), 2000);
+      });
   }
 
   if (!prepared && !rawText) {
@@ -385,7 +404,7 @@ export function ReadableContent({
           </div>
 
           <Button type="button" variant="ghost" size="sm" onClick={handleCopy}>
-            {copied ? "✓ Copied" : "Copy"}
+            {copied === "copied" ? "✓ Copied" : copied === "error" ? "Copy failed" : "Copy"}
           </Button>
           {needsTruncate ? (
             <Button type="button" variant="ghost" size="sm" onClick={() => setExpanded((v) => !v)}>

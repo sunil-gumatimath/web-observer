@@ -72,7 +72,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Chromium plus the OS libraries it needs. Versions always match the
 # `playwright` wheel installed above, so no separate pinning is required.
-RUN python -m playwright install --with-deps chromium
+# Install into a shared path readable by the unprivileged runtime user.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+RUN python -m playwright install --with-deps chromium \
+    && chmod -R a+rX /opt/pw-browsers
 
 # Node.js 22 runtime for the Next.js server. Copied from the official image so
 # the version matches the one that produced the build above.
@@ -82,16 +85,23 @@ ENV NEXT_TELEMETRY_DISABLED=1 \
     NODE_ENV=production \
     REDIS_URL=redis://127.0.0.1:6379/0
 
+# Create the unprivileged runtime user before copying application files so
+# COPY --chown avoids duplicating the /app layer.
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --create-home --home-dir /home/app app \
+    && mkdir -p /data /app/backend/data/snapshots \
+    && chown app:app /app /data /app/backend/data /app/backend/data/snapshots
+
 # Backend source
-COPY backend/ ./backend/
+COPY --chown=app:app backend/ ./backend/
 
 # Frontend runtime
 WORKDIR /app/frontend
-COPY --from=frontend-deps /app/node_modules ./node_modules
-COPY --from=frontend-build /app/.next ./.next
-COPY --from=frontend-build /app/public ./public
-COPY --from=frontend-build /app/package.json ./package.json
-COPY --from=frontend-build /app/next.config.ts ./next.config.ts
+COPY --chown=app:app --from=frontend-deps /app/node_modules ./node_modules
+COPY --chown=app:app --from=frontend-build /app/.next ./.next
+COPY --chown=app:app --from=frontend-build /app/public ./public
+COPY --chown=app:app --from=frontend-build /app/package.json ./package.json
+COPY --chown=app:app --from=frontend-build /app/next.config.ts ./next.config.ts
 
 # Supervision
 COPY docker/supervisord.conf /etc/supervisor/conf.d/web-observer.conf
@@ -103,6 +113,8 @@ RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/wait-for-redis.sh
 VOLUME ["/data"]
 
 EXPOSE 3000 8002
+
+USER app
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8002/health >/dev/null \

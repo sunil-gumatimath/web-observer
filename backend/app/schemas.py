@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+import regex
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -148,8 +149,64 @@ _INT_ALERT_MIN = {
 }
 
 
+def _is_unbounded_quantifier(pat: str, idx: int) -> bool:
+    """Return True if pat[idx:] starts with +, *, or an open-ended {m,} quantifier."""
+    if idx >= len(pat):
+        return False
+    ch = pat[idx]
+    if ch in ("+", "*"):
+        return True
+    if ch == "{":
+        close = pat.find("}", idx + 1)
+        if close != -1:
+            body = pat[idx + 1 : close]
+            if "," in body:
+                _, hi = body.split(",", 1)
+                return hi.strip() == ""
+    return False
+
+
+def _has_nested_unbounded_quantifier(pat: str) -> bool:
+    """Detect unbounded quantifiers nested inside another unbounded group quantifier."""
+    group_has_unbounded: list[bool] = []
+    in_char_class = False
+    i = 0
+    n = len(pat)
+    while i < n:
+        ch = pat[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if in_char_class:
+            if ch == "]":
+                in_char_class = False
+            i += 1
+            continue
+        if ch == "[":
+            in_char_class = True
+            i += 1
+            continue
+        if ch == "(":
+            group_has_unbounded.append(False)
+            i += 1
+            continue
+        if ch == ")" and group_has_unbounded:
+            inner_unbounded = group_has_unbounded.pop()
+            is_outer_unbounded = _is_unbounded_quantifier(pat, i + 1)
+            if inner_unbounded and is_outer_unbounded:
+                return True
+            if (inner_unbounded or is_outer_unbounded) and group_has_unbounded:
+                group_has_unbounded[-1] = True
+            i += 1
+            continue
+        if _is_unbounded_quantifier(pat, i) and group_has_unbounded:
+            group_has_unbounded[-1] = True
+        i += 1
+    return False
+
+
 def _validate_regex_patterns(patterns: list[str] | None) -> list[str] | None:
-    """Validate user-supplied regex patterns: count, length, and compilability."""
+    """Validate user-supplied regex patterns: count, length, compilability, and ReDoS safety."""
     if patterns is None:
         return None
     if len(patterns) > _MAX_IGNORE_REGEX_PATTERNS:
@@ -162,9 +219,20 @@ def _validate_regex_patterns(patterns: list[str] | None) -> list[str] | None:
         if len(pat) > _MAX_REGEX_PATTERN_LEN:
             raise ValueError(f"regex pattern longer than {_MAX_REGEX_PATTERN_LEN} characters")
         try:
-            re.compile(pat)
-        except re.error as exc:
+            rx = regex.compile(pat)
+        except (regex.error, re.error) as exc:
             raise ValueError(f"invalid regex {pat!r}: {exc}") from exc
+        if _has_nested_unbounded_quantifier(pat):
+            raise ValueError(f"unsafe regex {pat!r}: nested unbounded quantifiers are not allowed")
+        # Quick probe with engine timeout catches non-nested exponential patterns (e.g. (a|aa)+b).
+        lits = "".join(dict.fromkeys(c for c in pat if c.isalnum() or c in " _-./:"))[:4] or "a"
+        for probe in ("a" * 32 + "!", (lits[0] * 32) + "!"):
+            try:
+                rx.search(probe, timeout=0.02)
+            except TimeoutError as exc:
+                raise ValueError(
+                    f"unsafe regex {pat!r}: pattern triggers excessive backtracking"
+                ) from exc
         cleaned.append(pat)
     return cleaned or None
 

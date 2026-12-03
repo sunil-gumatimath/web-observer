@@ -158,4 +158,50 @@ describe("workspace cache invalidation", () => {
     await expect(ensureWorkspace()).resolves.toBe("ws-b1");
     expect(meMock).toHaveBeenCalledTimes(2);
   });
+
+  it("never returns an old workspace ID on a stale generation even when non-empty (#135)", async () => {
+    let resolveOldMe!: (v: unknown) => void;
+    meMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOldMe = resolve;
+        }),
+    );
+
+    const oldPromise = ensureWorkspace();
+    invalidateWorkspace();
+
+    resolveOldMe({
+      clerk_user_id: "user-a",
+      workspaces: [{ id: "ws-old", name: "Old", created_at: "" }],
+    });
+    await expect(oldPromise).rejects.toThrow(/stale|unavailable/i);
+  });
+
+  it("adopts a newer in-flight resolution when an older /me resolves stale", async () => {
+    let resolveOldMe!: (v: unknown) => void;
+    meMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOldMe = resolve;
+        }),
+    );
+
+    const oldPromise = ensureWorkspace();
+    invalidateWorkspace();
+
+    getClerkUserIdMock.mockReturnValue("user-b");
+    meMock.mockResolvedValueOnce({
+      clerk_user_id: "user-b",
+      workspaces: [{ id: "ws-new", name: "New", created_at: "" }],
+    });
+    const newPromise = ensureWorkspace();
+
+    resolveOldMe({
+      clerk_user_id: "user-a",
+      workspaces: [{ id: "ws-old", name: "Old", created_at: "" }],
+    });
+    await expect(oldPromise).resolves.toBe("ws-new");
+    await expect(newPromise).resolves.toBe("ws-new");
+  });
 });

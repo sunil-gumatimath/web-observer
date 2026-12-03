@@ -16,6 +16,7 @@ from pathlib import Path
 
 from app.security.ssrf import (
     browser_host_resolver_arg,
+    chromium_sandbox_enabled,
     is_same_browser_host,
     validate_url_for_fetch,
 )
@@ -199,7 +200,6 @@ _DEFAULT_BROWSER_UA = (
 _LAUNCH_ARGS = [
     "--disable-blink-features=AutomationControlled",
     "--disable-dev-shm-usage",
-    "--no-sandbox",
     "--disable-gpu",
     "--disable-software-rasterizer",
     "--disable-extensions",
@@ -211,7 +211,11 @@ def _launch_chromium(p, validated):  # type: ignore[no-untyped-def]
     try:
         return p.chromium.launch(
             headless=True,
-            args=[*_LAUNCH_ARGS, browser_host_resolver_arg(validated)],
+            chromium_sandbox=chromium_sandbox_enabled(),
+            args=[
+                *_LAUNCH_ARGS,
+                browser_host_resolver_arg(validated),
+            ],
         )
     except Exception as exc:  # noqa: BLE001
         msg = str(exc)

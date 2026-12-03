@@ -348,9 +348,12 @@ def test_redeem_invite_existing_member_does_not_consume_use() -> None:
         def commit(self):
             self.committed += 1
 
+    from starlette.requests import Request
+
+    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     db = _DB()
     principal = SimpleNamespace(user=SimpleNamespace(id=uid))
-    out = redeem_invite("tok", db, principal)
+    out = redeem_invite(req, "tok", db, principal)
     assert out.workspace_id == ws_id
     assert db.executed == 0
     assert db.committed == 0

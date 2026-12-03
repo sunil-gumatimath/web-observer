@@ -83,12 +83,29 @@ export function CapturedContentPreview({
     return urls.filter((u) => u.toLowerCase().includes(q));
   }, [urls, filterQuery]);
 
+  function copyLabel(label: string, idleText: string, copiedText: string = "✓ Copied") {
+    if (copied === label) return copiedText;
+    if (copied === `error:${label}`) return "Copy failed";
+    return idleText;
+  }
+
   function copyToClipboard(text: string, label: string = "default") {
     if (!text) return;
-    navigator.clipboard?.writeText(text).then(() => {
-      setCopied(label);
+    if (!navigator.clipboard?.writeText) {
+      setCopied(`error:${label}`);
       setTimeout(() => setCopied(null), 2000);
-    });
+      return;
+    }
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopied(label);
+        setTimeout(() => setCopied(null), 2000);
+      })
+      .catch(() => {
+        setCopied(`error:${label}`);
+        setTimeout(() => setCopied(null), 2000);
+      });
   }
 
   if (loading && !snapshot) {
@@ -138,7 +155,15 @@ export function CapturedContentPreview({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
-              <svg className="size-4 text-[var(--primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg
+                className="size-4 text-[var(--primary)]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+                focusable="false"
+              >
                 <rect x="3" y="3" width="18" height="18" rx="2" ry="2" />
                 <circle cx="8.5" cy="8.5" r="1.5" />
                 <polyline points="21 15 16 10 5 21" />
@@ -173,7 +198,7 @@ export function CapturedContentPreview({
                 onClick={() => copyToClipboard(phash, "phash")}
                 className="text-xs"
               >
-                {copied === "phash" ? "✓ Copied pHash" : "Copy pHash"}
+                {copyLabel("phash", "Copy pHash", "✓ Copied pHash")}
               </Button>
             ) : ahash ? (
               <Button
@@ -182,7 +207,7 @@ export function CapturedContentPreview({
                 onClick={() => copyToClipboard(ahash, "ahash")}
                 className="text-xs"
               >
-                {copied === "ahash" ? "✓ Copied aHash" : "Copy aHash"}
+                {copyLabel("ahash", "Copy aHash", "✓ Copied aHash")}
               </Button>
             ) : null}
           </div>
@@ -221,7 +246,9 @@ export function CapturedContentPreview({
             {sha256 ? <span>sha256: <span className="text-[var(--fg)]">{sha256.slice(0, 16)}…</span></span> : null}
           </div>
           {snapshot.created_at ? (
-            <span>Captured {new Date(snapshot.created_at).toLocaleTimeString()}</span>
+            <span suppressHydrationWarning>
+              Captured {new Date(snapshot.created_at).toLocaleTimeString()}
+            </span>
           ) : null}
         </div>
       </div>
@@ -243,7 +270,15 @@ export function CapturedContentPreview({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
-              <svg className="size-4 text-[var(--semantic-success)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg
+                className="size-4 text-[var(--semantic-success)]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+                focusable="false"
+              >
                 <line x1="12" y1="1" x2="12" y2="23" />
                 <path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6" />
               </svg>
@@ -264,7 +299,7 @@ export function CapturedContentPreview({
               onClick={() => copyToClipboard(rawText, "price")}
               className="text-xs"
             >
-              {copied === "price" ? "✓ Copied" : "Copy price"}
+              {copyLabel("price", "Copy price")}
             </Button>
           ) : null}
         </div>
@@ -306,7 +341,10 @@ export function CapturedContentPreview({
               </div>
 
               {snapshot.created_at ? (
-                <div className="text-right sm:self-end text-xs text-[var(--ink-subtle)]">
+                <div
+                  className="text-right sm:self-end text-xs text-[var(--ink-subtle)]"
+                  suppressHydrationWarning
+                >
                   Updated {new Date(snapshot.created_at).toLocaleString()}
                 </div>
               ) : null}
@@ -343,7 +381,15 @@ export function CapturedContentPreview({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
-              <svg className="size-4 text-[var(--primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg
+                className="size-4 text-[var(--primary)]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+                focusable="false"
+              >
                 <polyline points="16 18 22 12 16 6" />
                 <polyline points="8 6 2 12 8 18" />
               </svg>
@@ -363,7 +409,7 @@ export function CapturedContentPreview({
             onClick={() => copyToClipboard(formattedJson || rawText, "json")}
             className="text-xs"
           >
-            {copied === "json" ? "✓ Copied" : "Copy value"}
+            {copyLabel("json", "Copy value")}
           </Button>
         </div>
 
@@ -408,7 +454,15 @@ export function CapturedContentPreview({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
-              <svg className="size-4 text-[var(--primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg
+                className="size-4 text-[var(--primary)]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+                focusable="false"
+              >
                 <path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71" />
                 <path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71" />
               </svg>
@@ -424,7 +478,7 @@ export function CapturedContentPreview({
               onClick={() => copyToClipboard(urls.join("\n"), "all_urls")}
               className="text-xs"
             >
-              {copied === "all_urls" ? "✓ Copied all" : `Copy all (${urls.length})`}
+              {copyLabel("all_urls", `Copy all (${urls.length})`, "✓ Copied all")}
             </Button>
           </div>
         </div>
@@ -502,7 +556,15 @@ export function CapturedContentPreview({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
-              <svg className="size-4 text-[var(--primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg
+                className="size-4 text-[var(--primary)]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+                focusable="false"
+              >
                 <line x1="8" y1="6" x2="21" y2="6" />
                 <line x1="8" y1="12" x2="21" y2="12" />
                 <line x1="8" y1="18" x2="21" y2="18" />
@@ -526,7 +588,7 @@ export function CapturedContentPreview({
             onClick={() => copyToClipboard(rawItems.join("\n"), "list")}
             className="text-xs"
           >
-            {copied === "list" ? "✓ Copied" : "Copy items"}
+            {copyLabel("list", "Copy items")}
           </Button>
         </div>
 
@@ -560,7 +622,15 @@ export function CapturedContentPreview({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
-              <svg className="size-4 text-[var(--warning)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg
+                className="size-4 text-[var(--warning)]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+                focusable="false"
+              >
                 <path d="M4 11a9 9 0 0 1 9 9" />
                 <path d="M4 4a16 16 0 0 1 16 16" />
                 <circle cx="5" cy="19" r="1" />
@@ -576,7 +646,7 @@ export function CapturedContentPreview({
             onClick={() => copyToClipboard(rawItemsToString(feedItems), "rss")}
             className="text-xs"
           >
-            {copied === "rss" ? "✓ Copied" : "Copy feed"}
+            {copyLabel("rss", "Copy feed")}
           </Button>
         </div>
 
@@ -600,7 +670,15 @@ export function CapturedContentPreview({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
           <div className="flex items-center gap-2">
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
-              <svg className="size-4 text-[var(--ink)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg
+                className="size-4 text-[var(--ink)]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+                focusable="false"
+              >
                 <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22" />
               </svg>
               GitHub README.md
@@ -622,7 +700,7 @@ export function CapturedContentPreview({
               onClick={() => copyToClipboard(rawText, "readme")}
               className="text-xs"
             >
-              {copied === "readme" ? "✓ Copied" : "Copy markdown"}
+              {copyLabel("readme", "Copy markdown")}
             </Button>
           </div>
         </div>
@@ -672,7 +750,15 @@ export function CapturedContentPreview({
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
-              <svg className="size-4 text-[var(--primary)]" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+              <svg
+                className="size-4 text-[var(--primary)]"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                aria-hidden="true"
+                focusable="false"
+              >
                 <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
               </svg>
               Cloudflare Security Scan
@@ -689,7 +775,7 @@ export function CapturedContentPreview({
             onClick={() => copyToClipboard(rawText, "security_scan")}
             className="text-xs"
           >
-            {copied === "security_scan" ? "✓ Copied" : "Copy scan facts"}
+            {copyLabel("security_scan", "Copy scan facts")}
           </Button>
         </div>
 
@@ -776,7 +862,7 @@ export function CapturedContentPreview({
             onClick={() => copyToClipboard(lineItems.join("\n"), "html-meta")}
             className="text-xs"
           >
-            {copied === "html-meta" ? "✓ Copied" : "Copy facts"}
+            {copyLabel("html-meta", "Copy facts")}
           </Button>
         </div>
         <div className="p-4">

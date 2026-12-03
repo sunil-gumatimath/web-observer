@@ -139,9 +139,8 @@ class Settings(BaseSettings):
     storage_backend: str = "local"
     local_storage_path: str = "./data/snapshots"
     s3_endpoint_url: str | None = None
-    s3_access_key: str = "minioadmin"
-    # MinIO's documented dev default; override via env in production.
-    s3_secret_key: str = Field(default_factory=lambda: "minioadmin")
+    s3_access_key: str | None = None
+    s3_secret_key: str | None = None
     s3_bucket: str = "monitor-snapshots"
     # Optional dedicated bucket for screenshot objects (public CDN via an R2
     # custom domain — see docs/guides/cloudflare-free-features.md §2). None =
@@ -327,4 +326,19 @@ def get_settings() -> Settings:
         raise RuntimeError(
             "INTERNAL_API_TOKEN must be set to a non-default value outside development"
         )
+    backend = (settings.storage_backend or "local").lower()
+    # Match storage._use_local(): any non-"local" backend routes to S3 when an
+    # endpoint is configured (or unconditionally when backend == "s3").
+    uses_s3 = backend != "local" and (backend == "s3" or bool(settings.s3_endpoint_url))
+    if uses_s3:
+        if settings.s3_access_key == "minioadmin" or settings.s3_secret_key == "minioadmin":
+            raise RuntimeError(
+                "S3 credentials must not use the minioadmin dev default outside development"
+            )
+        if settings.s3_endpoint_url and (
+            not (settings.s3_access_key or "").strip() or not (settings.s3_secret_key or "").strip()
+        ):
+            raise RuntimeError(
+                "S3_ACCESS_KEY and S3_SECRET_KEY must be set when S3_ENDPOINT_URL is configured outside development"
+            )
     return settings
