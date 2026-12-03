@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Card } from "@/components/ui";
 import { api } from "@/lib/api";
 import { fetchCached, readCache } from "@/lib/query-cache";
@@ -23,12 +23,12 @@ const CATEGORY_STYLES: Record<string, string> = {
 	pricing: "bg-[var(--semantic-success)]",
 	availability: "bg-[var(--primary)]",
 	legal: "bg-[var(--warning)]",
-	content: "bg-[var(--primary)]",
+	content: "bg-purple-400",
 	design: "bg-pink-500",
 	api: "bg-indigo-500",
 	security: "bg-[var(--danger)]",
 	other: "bg-[var(--ink-subtle)]",
-	uncategorized: "bg-[var(--surface-3)]",
+	uncategorized: "bg-[var(--hairline-tertiary)]",
 };
 
 function categoryClass(cat: string): string {
@@ -49,9 +49,11 @@ function tooltipFor(dayLabel: string, total: number, byCategory: Record<string, 
 export function ActivityCard({
 	workspaceId,
 	monitors,
+	refreshKey = 0,
 }: {
 	workspaceId: string;
 	monitors: Monitor[];
+	refreshKey?: number;
 }) {
 	const [range, setRange] = useState<Range>(14);
 	const activeKey = workspaceId ? cacheKeys.activity(workspaceId, range) : "";
@@ -60,8 +62,11 @@ export function ActivityCard({
 		initialEntry ? { key: activeKey, data: initialEntry.data } : null,
 	);
 	const [loading, setLoading] = useState(Boolean(workspaceId && !initialEntry));
+	const prevRefreshKeyRef = useRef(refreshKey);
 
 	useEffect(() => {
+		const isRefresh = prevRefreshKeyRef.current !== refreshKey;
+		prevRefreshKeyRef.current = refreshKey;
 		if (!workspaceId || !activeKey) return;
 		let cancelled = false;
 		const cached = readCache<ChangeActivity>(activeKey);
@@ -69,7 +74,7 @@ export function ActivityCard({
 		fetchCached(
 			activeKey,
 			() => api.getChangeActivity(workspaceId, { days: range * 2 }),
-			{ maxAgeMs: 4_000 },
+			isRefresh ? { force: true, maxAgeMs: 0 } : { maxAgeMs: 4_000 },
 		)
 			.then((r) => {
 				if (!cancelled) setRespState({ key: activeKey, data: r });
@@ -85,7 +90,7 @@ export function ActivityCard({
 		return () => {
 			cancelled = true;
 		};
-	}, [workspaceId, range, activeKey]);
+	}, [workspaceId, range, activeKey, refreshKey]);
 
 	const cachedForActive = activeKey ? readCache<ChangeActivity>(activeKey)?.data ?? null : null;
 	const resp = respState?.key === activeKey ? respState.data : cachedForActive;
@@ -142,8 +147,12 @@ export function ActivityCard({
 							type="button"
 							aria-pressed={range === r}
 							onClick={() => {
+								if (r === range) return;
 								setRange(r);
-								setLoading(true);
+								const nextKey = workspaceId ? cacheKeys.activity(workspaceId, r) : "";
+								if (nextKey && !readCache<ChangeActivity>(nextKey)) {
+									setLoading(true);
+								}
 							}}
 							className={`rounded-[4px] px-2 py-0.5 text-xs font-medium transition-colors ${
 								range === r
