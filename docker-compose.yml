@@ -34,6 +34,9 @@ services:
     environment:
       # Redis runs inside this same container.
       REDIS_URL: redis://127.0.0.1:6379/0
+      # Docker Desktop forbids user namespaces for Chromium's OS sandbox;
+      # override to "false" on container runtimes that allow them.
+      WEB_OBSERVER_CHROMIUM_NO_SANDBOX: ${WEB_OBSERVER_CHROMIUM_NO_SANDBOX:-true}
     ports:
       - "127.0.0.1:3000:3000"
       - "127.0.0.1:8002:8002"
