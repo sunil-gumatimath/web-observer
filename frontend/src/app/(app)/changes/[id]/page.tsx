@@ -27,6 +27,8 @@ import type {
 } from "@/lib/types";
 import { LIST_DIFF_MODES } from "@/lib/modes";
 import { ensureWorkspace } from "@/lib/workspace";
+import { invalidateCachePrefix } from "@/lib/query-cache";
+import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
 import { composeHeadline, parseSummaryParts } from "@/lib/summary";
 
@@ -79,7 +81,12 @@ export default function ChangeDetailPage() {
 				}
 				// Opening a change directly (e.g. from an email link) marks it read.
 				if (!c.is_read) {
-					api.markChangeRead(ws, c.id, true).catch(() => {});
+					api.markChangeRead(ws, c.id, true)
+						.then(() => {
+							invalidateCachePrefix(`alerts:${ws}:`);
+							invalidateCachePrefix(cacheKeys.alertsSummary(ws));
+						})
+						.catch(() => {});
 				}
 			} catch (e) {
 				if (!cancelled)
@@ -103,6 +110,9 @@ export default function ChangeDetailPage() {
 				change.id,
 				!change.is_noise,
 			);
+			invalidateCachePrefix(`alerts:${workspaceId}:`);
+			invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
+			invalidateCachePrefix(`activity:${workspaceId}:`);
 			setChange({ ...change, is_noise: updated.is_noise });
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "Failed to update noise flag");

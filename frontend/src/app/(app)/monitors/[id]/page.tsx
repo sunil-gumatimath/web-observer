@@ -468,13 +468,19 @@ function MonitorDetailInner() {
 
 	// One refresh path shared by the SSE stream and the fallback poller.
 	const refresh = useCallback(async () => {
-		const { runs: next } = await load();
+		const { ws, runs: next } = await load();
 		noteProgress(next);
 
 		const stillActive = next.some(isActiveRun);
 		const hasTerminal = next.some((r) => TERMINAL.has(r.status));
 
 		if (!stillActive && hasTerminal) {
+			if (ws) {
+				invalidateCachePrefix(`activity:${ws}:`);
+				invalidateCachePrefix(`alerts:${ws}:`);
+				invalidateCachePrefix(cacheKeys.alertsSummary(ws));
+				invalidateCachePrefix(cacheKeys.monitors(ws));
+			}
 			// Settled. Clear the wait budget but KEEP the stream open: a
 			// scheduled run can start at any moment and must appear without a
 			// reload. This used to abort the connection for good.

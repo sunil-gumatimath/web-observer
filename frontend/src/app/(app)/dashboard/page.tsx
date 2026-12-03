@@ -47,6 +47,7 @@ const CHANGE_COLORS: Record<string, string> = {
   content: "bg-purple-400",
   design: "bg-pink-400",
   api: "bg-indigo-400",
+  security: "bg-[var(--danger)]",
   other: "bg-neutral-500",
 };
 
@@ -132,12 +133,15 @@ export default function DashboardPage() {
     (async () => {
       try {
         const ws = await ensureWorkspace();
-        // Warm change activity in parallel without blocking the four core dashboard requests.
-        void fetchCached(
-          cacheKeys.activity(ws, 14),
-          () => api.getChangeActivity(ws, { days: 28 }),
-          opts,
-        ).catch(() => null);
+        // Warm default 14D change activity in parallel on initial load; subsequent
+        // refreshes are driven by ActivityCard for whichever range is active.
+        if (!force) {
+          void fetchCached(
+            cacheKeys.activity(ws, 14),
+            () => api.getChangeActivity(ws, { days: 28 }),
+            opts,
+          ).catch(() => null);
+        }
 
         const [m, u, a, c] = await Promise.all([
           fetchCached(cacheKeys.monitors(ws), () => api.listMonitors(ws), opts),
@@ -342,7 +346,7 @@ export default function DashboardPage() {
         />
       </div>
 
-      <ActivityCard workspaceId={workspaceId} monitors={monitors} />
+      <ActivityCard workspaceId={workspaceId} monitors={monitors} refreshKey={refreshTick} />
 
       {showChecklist ? (
         <OnboardingChecklist

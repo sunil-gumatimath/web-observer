@@ -280,6 +280,7 @@ export default function AlertsPage() {
 			const sum = await api.markAllAlertsRead(workspaceId);
 			setSummary(sum);
 			invalidateCachePrefix(`alerts:${workspaceId}:`);
+			invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
 			await load(workspaceId, filter, limit, true);
 			toast.success("Inbox cleared", "All alerts marked as read.");
 		} catch (e) {
@@ -303,6 +304,8 @@ export default function AlertsPage() {
 			await api.markChangeNoise(workspaceId, alert.id, nextNoise);
 			toast.success(nextNoise ? "Moved to noise" : "Restored to signal", alert.monitor_name);
 			invalidateCachePrefix(`alerts:${workspaceId}:`);
+			invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
+			invalidateCachePrefix(`activity:${workspaceId}:`);
 			await load(workspaceId, filter, limit, true);
 		} catch (e) {
 			setAlerts(prev);
