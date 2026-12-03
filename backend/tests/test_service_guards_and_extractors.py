@@ -34,6 +34,7 @@ from app.services import (
     usage,
 )
 from app.services.extract import (
+    ExtractionError,
     _normalize_amount,
     apply_ignore_regexes,
     extract_price,
@@ -327,6 +328,31 @@ def test_oversized_ignore_regex_text_logs_warning(caplog) -> None:
         result = apply_ignore_regexes("x" * 1_000_001, ["secret"])
     assert len(result) == 1_000_001
     assert "ignore_regexes_skipped" in caplog.text
+
+
+def test_ignore_regexes_still_remove_matches() -> None:
+    result = apply_ignore_regexes("price 10\nupdated 12:30\nend", [r"^updated .*$", r"\d+"])
+    assert "updated" not in result
+    assert "10" not in result
+    assert "price" in result and "end" in result
+
+
+def test_nested_quantifier_ignore_regex_finishes_quickly() -> None:
+    # (a+)+b backtracked exponentially with ``re`` (issue #129); a 29-char
+    # input already took ~18 s there.
+    start = time.monotonic()
+    result = apply_ignore_regexes("a" * 60 + "!", [r"(a+)+b"])
+    assert time.monotonic() - start < 5
+    assert result == "a" * 60 + "!"
+
+
+def test_catastrophic_ignore_regex_is_time_bounded() -> None:
+    # (a|aa)+b is exponential even for the ``regex`` engine; the shared
+    # wall-clock budget must stop it instead of pinning the worker.
+    start = time.monotonic()
+    with pytest.raises(ExtractionError, match="took too long"):
+        apply_ignore_regexes("a" * 60 + "!", [r"(a|aa)+b"])
+    assert time.monotonic() - start < 10
 
 
 def test_flap_gate_counts_the_change_being_evaluated(db) -> None:

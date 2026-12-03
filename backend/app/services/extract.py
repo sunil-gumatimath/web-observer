@@ -6,8 +6,10 @@ import hashlib
 import html
 import logging
 import re
+import time
 import unicodedata
 
+import regex
 from selectolax.parser import HTMLParser
 
 logger = logging.getLogger(__name__)
@@ -70,6 +72,10 @@ def extract_text(
 _MAX_IGNORE_REGEX_PATTERNS = 20
 _MAX_IGNORE_REGEX_PATTERN_LEN = 256
 _MAX_IGNORE_REGEX_TEXT_CHARS = 1_000_000
+# Wall-clock budget shared by all ignore regexes of one extraction. Python's
+# ``re`` cannot be interrupted, so a catastrophically backtracking pattern such
+# as ``(a+)+b`` could otherwise pin a shared check worker for hours.
+_IGNORE_REGEX_TIMEOUT = 2.0
 
 
 def apply_ignore_regexes(text: str, patterns: list[str], *, preserve_markdown: bool = False) -> str:
@@ -89,6 +95,7 @@ def apply_ignore_regexes(text: str, patterns: list[str], *, preserve_markdown: b
             len(patterns),
         )
         return normalize_markdown_text(text) if preserve_markdown else normalize_text(text)
+    deadline = time.monotonic() + _IGNORE_REGEX_TIMEOUT
     for pattern in patterns:
         if not pattern:
             continue
@@ -98,13 +105,19 @@ def apply_ignore_regexes(text: str, patterns: list[str], *, preserve_markdown: b
                 f"Ignore regex longer than {_MAX_IGNORE_REGEX_PATTERN_LEN} characters",
             )
         try:
-            # pi-lens-ignore: python-unsafe-regex - validated, auth-scoped
-            rx = re.compile(pattern, flags=re.MULTILINE)
-        except re.error as exc:
+            # pi-lens-ignore: python-unsafe-regex - validated, auth-scoped, time-bounded
+            rx = regex.compile(pattern, flags=regex.MULTILINE)
+        except regex.error as exc:
             raise ExtractionError(
                 "normalization_failed", f"Invalid ignore regex: {pattern}"
             ) from exc
-        text = rx.sub("", text)
+        try:
+            text = rx.sub("", text, timeout=max(deadline - time.monotonic(), 0.001))
+        except TimeoutError as exc:
+            raise ExtractionError(
+                "normalization_failed",
+                f"Ignore regex took too long to evaluate: {pattern}",
+            ) from exc
     return normalize_markdown_text(text) if preserve_markdown else normalize_text(text)
 
 
