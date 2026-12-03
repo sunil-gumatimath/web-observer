@@ -69,10 +69,13 @@ def test_redeem_invite_rejects_when_workspace_at_seat_capacity() -> None:
         def rollback(self):
             self.rolled_back += 1
 
+    from starlette.requests import Request
+
+    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     db = _DB()
     principal = SimpleNamespace(user=SimpleNamespace(id=uid))
     with pytest.raises(HTTPException) as exc:
-        redeem_invite("tok", db, principal)
+        redeem_invite(req, "tok", db, principal)
     assert exc.value.status_code == 409
     assert db.rolled_back == 1
 

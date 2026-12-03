@@ -30,7 +30,13 @@ _BLOCKED_NETWORKS = [
     ipaddress.ip_network("192.0.0.0/24"),
     ipaddress.ip_network("192.168.0.0/16"),
     ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("::/96"),
     ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("::ffff:0:0/96"),
+    ipaddress.ip_network("64:ff9b::/96"),
+    ipaddress.ip_network("64:ff9b:1::/48"),
+    ipaddress.ip_network("100::/64"),
+    ipaddress.ip_network("2001:db8::/32"),
     ipaddress.ip_network("fc00::/7"),
     ipaddress.ip_network("fe80::/10"),
 ]
@@ -119,6 +125,21 @@ def validate_url_for_fetch(url: str, *, resolve_dns: bool = True) -> ValidatedUR
     return ValidatedURL(url=url, hostname=hostname, resolved_ips=resolved_ips)
 
 
+def chromium_sandbox_args() -> list[str]:
+    """Return Chromium sandbox flags.
+
+    Chromium runs sandboxed by default. Only disable the OS sandbox when
+    ``WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true`` is explicitly set for container
+    runtimes that forbid user namespaces.
+    """
+    import os
+
+    flag = os.environ.get("WEB_OBSERVER_CHROMIUM_NO_SANDBOX", "").strip().lower()
+    if flag in ("1", "true", "yes"):
+        return ["--no-sandbox"]
+    return []
+
+
 def browser_host_resolver_arg(validated: ValidatedURL) -> str:
     """Pin Chromium's DNS lookup to the already-validated address.
 
@@ -189,16 +210,25 @@ class PinnedIPTransport(httpx.HTTPTransport):
         # Preserve the original Host header (with port when non-default).
         if not any(k.lower() == b"host" for k, _ in request.headers.raw):
             port = original.port
+            raw_host = original.host
+            formatted_host = (
+                f"[{raw_host}]" if ":" in raw_host and not raw_host.startswith("[") else raw_host
+            )
             if port is not None and port not in (80, 443):
-                host_value = f"{original.host}:{port}"
+                host_value = f"{formatted_host}:{port}"
             else:
-                host_value = original.host
+                host_value = formatted_host
             request.headers["Host"] = host_value
         # Preserve correct TLS SNI / certificate verification hostname.
         request.extensions = dict(request.extensions)
         request.extensions.setdefault("sni_hostname", self._server_hostname)
-        # Pin the actual TCP target to the validated IP.
-        request.url = original.copy_with(host=self._pinned_ip)
+        # Pin the actual TCP target to the validated IP (bracket IPv6 literals explicitly).
+        pinned_host = (
+            f"[{self._pinned_ip}]"
+            if ":" in self._pinned_ip and not self._pinned_ip.startswith("[")
+            else self._pinned_ip
+        )
+        request.url = original.copy_with(host=pinned_host)
         try:
             return super().handle_request(request)
         finally:

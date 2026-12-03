@@ -147,4 +147,16 @@ describe("WorkspaceKeys", () => {
       nowSpy.mockRestore();
     }
   });
+
+  it("associates every form label with its control via htmlFor/id (#135)", async () => {
+    stubApis();
+    render(<WorkspaceKeys workspaceId="ws-1" />);
+    await screen.findByLabelText("LLM API key");
+
+    expect(screen.getByLabelText("LLM API key")).toBeTruthy();
+    expect(screen.getByLabelText("Resend API key (email)")).toBeTruthy();
+    expect(screen.getByLabelText("LLM base URL")).toBeTruthy();
+    expect(screen.getByLabelText("LLM model")).toBeTruthy();
+    expect(screen.getByLabelText("Email from (sender)")).toBeTruthy();
+  });
 });

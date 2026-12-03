@@ -140,10 +140,16 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
 
   const handleCopy = () => {
     if (!completion) return;
-    navigator.clipboard?.writeText(completion).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(completion)
+      .then(() => {
+        setCopied(true);
+        setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {
+        setCopied(false);
+      });
   };
 
   return (
@@ -152,7 +158,7 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[var(--hairline)]">
         <div className="flex items-center gap-2.5">
           <span className="flex size-6 items-center justify-center rounded-[6px] bg-[var(--primary)]/10 text-[var(--primary-hover)]">
-            <svg className="size-3.5" viewBox="0 0 24 24" fill="currentColor">
+            <svg className="size-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false">
               <path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z" />
             </svg>
           </span>

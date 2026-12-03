@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -40,7 +41,7 @@ from app.models.entities import (
     RunStatus,
 )
 from app.models.entities import needs_browser as monitor_needs_browser
-from app.rate_limit import limiter
+from app.rate_limit import _key_func, limiter
 from app.schemas import (
     AlertInboxItem,
     AlertsSummary,
@@ -127,6 +128,28 @@ SSE_HEARTBEAT_SECONDS = 15.0
 # Long-lived but not immortal. The client reconnects on `done`; the cap bounds
 # how long a half-open connection can hold a slot.
 SSE_MAX_LIFETIME_SECONDS = 3600.0
+SSE_MAX_CONCURRENT_STREAMS = 5
+
+_sse_streams_lock = threading.Lock()
+_sse_active_streams: dict[str, int] = {}
+
+
+def _acquire_sse_slot(key: str) -> bool:
+    with _sse_streams_lock:
+        current = _sse_active_streams.get(key, 0)
+        if current >= SSE_MAX_CONCURRENT_STREAMS:
+            return False
+        _sse_active_streams[key] = current + 1
+        return True
+
+
+def _release_sse_slot(key: str) -> None:
+    with _sse_streams_lock:
+        current = _sse_active_streams.get(key, 0)
+        if current <= 1:
+            _sse_active_streams.pop(key, None)
+        else:
+            _sse_active_streams[key] = current - 1
 
 
 class AskChangeIn(BaseModel):
@@ -157,6 +180,7 @@ def _get_monitor(db: Session, workspace_id: UUID, monitor_id: UUID) -> Monitor:
 
 
 @router.get("/workspaces/{workspace_id}/monitors/{monitor_id}/events")
+@limiter.limit("20/minute")
 def monitor_events(
     request: Request,
     workspace_id: UUID,
@@ -194,6 +218,13 @@ def monitor_events(
     db.rollback()
     db.close()
 
+    stream_key = _key_func(request)
+    if not _acquire_sse_slot(stream_key):
+        raise HTTPException(
+            status_code=429,
+            detail="Too many concurrent live-event streams open",
+        )
+
     async def gen():
         from app.db import SessionLocal
 
@@ -204,8 +235,8 @@ def monitor_events(
         last_beat = started
         disconnected = False
 
-        yield 'event: connected\ndata: {"ok": true}\n\n'
         try:
+            yield 'event: connected\ndata: {"ok": true}\n\n'
             while _time.monotonic() - started < SSE_MAX_LIFETIME_SECONDS:
                 if await request.is_disconnected():
                     disconnected = True
@@ -281,6 +312,7 @@ def monitor_events(
                 yield 'event: error\ndata: {"error": "stream error"}\n\n'
         finally:
             await waiter.aclose()
+            _release_sse_slot(stream_key)
 
     return StreamingResponse(
         gen(),
@@ -635,7 +667,9 @@ class SitemapCreateIn(BaseModel):
 
 
 @router.post("/workspaces/{workspace_id}/monitors/discover-sitemap")
+@limiter.limit("10/minute")
 def discover_sitemap(
+    request: Request,
     workspace_id: UUID,
     body: SitemapDiscoverIn,
     db: Db,
@@ -667,7 +701,9 @@ def discover_sitemap(
 
 
 @router.post("/workspaces/{workspace_id}/monitors/from-sitemap")
+@limiter.limit("10/minute")
 def create_from_sitemap(
+    request: Request,
     workspace_id: UUID,
     body: SitemapCreateIn,
     db: Db,

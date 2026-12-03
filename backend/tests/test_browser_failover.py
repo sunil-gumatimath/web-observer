@@ -132,19 +132,41 @@ def test_cf_failure_annotates_local_error(monkeypatch) -> None:
     assert exc.value.code == "read_timeout"
 
 
+def _fake_stream(body: dict, *, status_code: int = 200, headers: dict | None = None):
+    import json
+    from contextlib import contextmanager
+
+    raw = json.dumps(body).encode("utf-8")
+
+    class _Resp:
+        def __init__(self) -> None:
+            self.status_code = status_code
+            self.headers = headers or {}
+            self.text = raw.decode("utf-8", errors="replace")
+
+        def read(self) -> bytes:
+            return raw
+
+        def iter_bytes(self):
+            yield raw
+
+    @contextmanager
+    def _ctx(method, url, **kwargs):
+        yield _Resp()
+
+    return _ctx
+
+
 def test_cf_fetch_maps_worker_payload(monkeypatch) -> None:
     """A 200 Worker response maps onto FetchResult (size caps + SSRF rechecked)."""
     monkeypatch.setattr(bf, "get_settings", lambda: _fake_settings("https://worker.example"))
 
-    def _worker_success(url, **kwargs):
-        body = {
-            "status_code": 200,
-            "final_url": "https://example.com/redirected",
-            "html": "<html>edge</html>",
-        }
-        return type("R", (), {"status_code": 200, "json": lambda self: body, "text": ""})()
-
-    monkeypatch.setattr(bf.httpx, "post", _worker_success)
+    body = {
+        "status_code": 200,
+        "final_url": "https://example.com/redirected",
+        "html": "<html>edge</html>",
+    }
+    monkeypatch.setattr(bf.httpx, "stream", _fake_stream(body))
     result = bf._fetch_url_cf_browser(
         "https://example.com", timeout_seconds=30, max_response_bytes=10**6
     )
@@ -157,15 +179,12 @@ def test_cf_fetch_rejects_private_final_url(monkeypatch) -> None:
     """A Worker answer pointing at a private address is refused, not stored."""
     monkeypatch.setattr(bf, "get_settings", lambda: _fake_settings("https://worker.example"))
 
-    def _worker_redirect(url, **kwargs):
-        body = {
-            "status_code": 200,
-            "final_url": "http://10.0.0.5/admin",
-            "html": "<html>evil</html>",
-        }
-        return type("R", (), {"status_code": 200, "json": lambda self: body, "text": ""})()
-
-    monkeypatch.setattr(bf.httpx, "post", _worker_redirect)
+    body = {
+        "status_code": 200,
+        "final_url": "http://10.0.0.5/admin",
+        "html": "<html>evil</html>",
+    }
+    monkeypatch.setattr(bf.httpx, "stream", _fake_stream(body))
 
     with pytest.raises(FetchError) as exc:
         bf._fetch_url_cf_browser(
@@ -176,12 +195,16 @@ def test_cf_fetch_rejects_private_final_url(monkeypatch) -> None:
 
 def test_cf_fetch_wraps_transport_errors(monkeypatch) -> None:
     """Transport errors surface as FetchError, never as raw httpx exceptions."""
+    from contextlib import contextmanager
+
     monkeypatch.setattr(bf, "get_settings", lambda: _fake_settings("https://worker.example"))
 
-    def _unreachable(url, **kwargs):
+    @contextmanager
+    def _unreachable(method, url, **kwargs):
         raise httpx.ConnectError("no route")
+        yield  # pragma: no cover
 
-    monkeypatch.setattr(bf.httpx, "post", _unreachable)
+    monkeypatch.setattr(bf.httpx, "stream", _unreachable)
 
     with pytest.raises(FetchError) as exc:
         bf._fetch_url_cf_browser(

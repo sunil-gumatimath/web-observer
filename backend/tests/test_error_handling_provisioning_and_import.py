@@ -111,6 +111,9 @@ def test_parse_csv_rejects_rows_over_max_import_cap() -> None:
 
 
 def test_bulk_import_endpoint_rejects_combined_items_and_csv_over_cap() -> None:
+    from starlette.requests import Request
+
+    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     ws_id = uuid.uuid4()
     ws = SimpleNamespace(id=ws_id, plan="free")
     principal = SimpleNamespace(user_id=uuid.uuid4(), email="u@example.com", is_internal=False)
@@ -119,6 +122,7 @@ def test_bulk_import_endpoint_rejects_combined_items_and_csv_over_cap() -> None:
     csv_over = "name,url\n" + ("x,https://example.com\n" * (bulk_import.MAX_IMPORT_ROWS + 1))
     with pytest.raises(HTTPException) as exc1:
         bulk_import_monitors(
+            req,
             ws_id,
             BulkImportBody(csv_text=csv_over),
             db=object(),  # type: ignore[arg-type]
@@ -132,6 +136,7 @@ def test_bulk_import_endpoint_rejects_combined_items_and_csv_over_cap() -> None:
     csv_extra = "name,url\n" + ("x,https://example.com/extra\n" * 501)
     with pytest.raises(HTTPException) as exc2:
         bulk_import_monitors(
+            req,
             ws_id,
             BulkImportBody(items=items, csv_text=csv_extra),
             db=object(),  # type: ignore[arg-type]

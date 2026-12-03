@@ -130,13 +130,18 @@ export async function ensureWorkspace(): Promise<string> {
   const isCurrent = () => myGeneration === resolutionGeneration;
   workspacePromiseUid = requestUid;
 
-  const currentPromise = (async () => {
+  let currentPromise: Promise<string> | null = null;
+  currentPromise = (async () => {
     if (config.clerkEnabled) {
       const me = await getCachedMe();
       if (!isCurrent()) {
         // Stale resolution after invalidateWorkspace(); do not republish
         // identity, stored workspace id, or cache state.
-        return me.workspaces[0]?.id ?? "";
+        if (me.workspaces[0]?.id) return me.workspaces[0].id;
+        if (workspacePromise && workspacePromise !== currentPromise) {
+          return workspacePromise;
+        }
+        throw new Error("Workspace resolution stale or unavailable");
       }
       // Keep the tracked user id in sync with the authenticated identity and
       // re-tag the cache so a subsequent user switch is detected.

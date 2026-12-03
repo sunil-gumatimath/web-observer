@@ -488,22 +488,26 @@ def test_fail_run_fence_can_cover_preclaim_queued_status() -> None:
 
 class _CFResponse:
     status_code = 200
+    headers: dict[str, str] = {}
     text = ""
 
-    def json(self):
-        return {"html": "<html>ok</html>"}
+    def iter_bytes(self):
+        yield b'{"html": "<html>ok</html>"}'
 
 
 def test_cf_failover_omits_empty_token_header(monkeypatch) -> None:
+    from contextlib import contextmanager
+
     from app.config import Settings
 
     captured = {}
 
-    def _post(url, **kwargs):
+    @contextmanager
+    def _stream(method, url, **kwargs):
         captured.update(kwargs)
-        return _CFResponse()
+        yield _CFResponse()
 
-    monkeypatch.setattr(browser_fetch.httpx, "post", _post)
+    monkeypatch.setattr(browser_fetch.httpx, "stream", _stream)
     monkeypatch.setattr(
         browser_fetch,
         "get_settings",
@@ -528,15 +532,18 @@ def test_cf_failover_omits_empty_token_header(monkeypatch) -> None:
 
 
 def test_cf_failover_sends_non_empty_token_header(monkeypatch) -> None:
+    from contextlib import contextmanager
+
     from app.config import Settings
 
     captured = {}
 
-    def _post(url, **kwargs):
+    @contextmanager
+    def _stream(method, url, **kwargs):
         captured.update(kwargs)
-        return _CFResponse()
+        yield _CFResponse()
 
-    monkeypatch.setattr(browser_fetch.httpx, "post", _post)
+    monkeypatch.setattr(browser_fetch.httpx, "stream", _stream)
     monkeypatch.setattr(
         browser_fetch,
         "get_settings",

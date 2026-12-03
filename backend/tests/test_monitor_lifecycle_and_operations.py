@@ -132,6 +132,8 @@ def test_discover_sitemap_urls_respects_total_timeout_budget(
 
 
 def test_discover_sitemap_endpoint_bounds_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    from starlette.requests import Request
+
     from app.routers import monitors
 
     captured: dict[str, object] = {}
@@ -143,7 +145,9 @@ def test_discover_sitemap_endpoint_bounds_timeout(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(monitors, "validate_url_for_fetch", lambda *a, **k: None)
     monkeypatch.setattr(monitors, "discover_sitemap_urls", fake_discover)
 
+    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     out = monitors.discover_sitemap(
+        request=req,
         workspace_id=uuid4(),
         body=monitors.SitemapDiscoverIn(url="https://example.com/", max_urls=50),
         db=SimpleNamespace(),  # type: ignore[arg-type]

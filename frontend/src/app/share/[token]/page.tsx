@@ -99,14 +99,20 @@ export default function PublicSharePage() {
             <h1 className="truncate text-xl font-semibold tracking-tight text-[var(--fg)]">
               {brand?.title || data.monitor.name}
             </h1>
-            <a
-              href={data.monitor.url}
-              target="_blank"
-              rel="noreferrer"
-              className="mt-1 inline-block truncate font-mono text-xs text-[var(--ink-subtle)] hover:text-[var(--primary)]"
-            >
-              {data.monitor.url}
-            </a>
+            {/^https?:\/\//i.test(data.monitor.url.trim()) ? (
+              <a
+                href={data.monitor.url}
+                target="_blank"
+                rel="noreferrer"
+                className="mt-1 inline-block truncate font-mono text-xs text-[var(--ink-subtle)] hover:text-[var(--primary)]"
+              >
+                {data.monitor.url}
+              </a>
+            ) : (
+              <span className="mt-1 inline-block truncate font-mono text-xs text-[var(--ink-subtle)]">
+                {data.monitor.url}
+              </span>
+            )}
             {brand?.description ? (
               <ExpandableDescription text={brand.description} className="mt-2.5 max-w-2xl" />
             ) : null}
@@ -148,7 +154,10 @@ export default function PublicSharePage() {
                   <Badge tone={a.change_category ? "warn" : "neutral"}>
                     {a.change_category || "change"}
                   </Badge>
-                  <span className="text-xs text-[var(--ink-subtle)] font-mono">
+                  <span
+                    className="text-xs text-[var(--ink-subtle)] font-mono"
+                    suppressHydrationWarning
+                  >
                     {new Date(a.created_at).toLocaleString()}
                   </span>
                 </div>

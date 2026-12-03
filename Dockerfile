@@ -72,7 +72,10 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Chromium plus the OS libraries it needs. Versions always match the
 # `playwright` wheel installed above, so no separate pinning is required.
-RUN python -m playwright install --with-deps chromium
+# Install into a shared path readable by the unprivileged runtime user.
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+RUN python -m playwright install --with-deps chromium \
+    && chmod -R a+rX /opt/pw-browsers
 
 # Node.js 22 runtime for the Next.js server. Copied from the official image so
 # the version matches the one that produced the build above.
@@ -99,10 +102,18 @@ COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/wait-for-redis.sh /usr/local/bin/wait-for-redis.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/wait-for-redis.sh
 
+# Run the supervised stack as an unprivileged user rather than root.
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --create-home --home-dir /home/app app \
+    && mkdir -p /data /app/backend/data/snapshots \
+    && chown -R app:app /app /data
+
 # Redis persistence lives here.
 VOLUME ["/data"]
 
 EXPOSE 3000 8002
+
+USER app
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
     CMD curl -fsS http://127.0.0.1:8002/health >/dev/null \

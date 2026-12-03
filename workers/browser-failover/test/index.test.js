@@ -45,3 +45,34 @@ test("rejects malformed JSON and non-HTTP URLs", async () => {
   );
   assert.equal(unsupported.status, 400);
 });
+
+test("blocks private, loopback, metadata, and special-purpose IPv4/IPv6 URLs before browser launch", async () => {
+  const env = { SHARED_TOKEN: "secret" };
+  const blockedUrls = [
+    "http://127.0.0.1/",
+    "http://2130706433/",
+    "http://10.0.0.1/admin",
+    "http://172.16.0.5/",
+    "http://192.168.1.1/",
+    "http://169.254.169.254/latest/meta-data/",
+    "http://localhost:8002/health",
+    "http://sub.localhost/",
+    "http://metadata.google.internal/",
+    "http://[::1]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://[fc00::1]/",
+    "http://[fe80::1]/",
+    "https://user:pass@example.com/",
+  ];
+
+  for (const url of blockedUrls) {
+    const response = await worker.fetch(
+      request("POST", "secret", JSON.stringify({ url })),
+      env,
+      {},
+    );
+    assert.equal(response.status, 400, `expected 400 for ${url}`);
+    const data = await response.json();
+    assert.equal(data.error, "blocked url", `expected blocked url for ${url}`);
+  }
+});

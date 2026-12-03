@@ -18,6 +18,7 @@ from app.config import get_settings
 from app.security.ssrf import (
     SSRFError,
     browser_host_resolver_arg,
+    chromium_sandbox_args,
     is_same_browser_host,
     validate_url_for_fetch,
 )
@@ -38,7 +39,6 @@ _DEFAULT_BROWSER_UA = (
 _LAUNCH_ARGS = [
     "--disable-blink-features=AutomationControlled",
     "--disable-dev-shm-usage",
-    "--no-sandbox",
     "--disable-gpu",
     "--disable-software-rasterizer",
 ]
@@ -72,7 +72,11 @@ def _fetch_url_browser_inline(
             try:
                 browser = p.chromium.launch(
                     headless=True,
-                    args=[*_LAUNCH_ARGS, browser_host_resolver_arg(validated)],
+                    args=[
+                        *_LAUNCH_ARGS,
+                        *chromium_sandbox_args(),
+                        browser_host_resolver_arg(validated),
+                    ],
                 )
             except Exception as launch_exc:  # noqa: BLE001
                 msg = str(launch_exc)
@@ -346,25 +350,49 @@ def _fetch_url_cf_browser(
     started = time.perf_counter()
     # Workers free tier browser timeout is 60s; stay below it.
     cf_timeout_ms = min(timeout_seconds, 55) * 1000
+    # Bound the raw JSON envelope before decoding so an oversized response
+    # cannot blow memory before max_response_bytes is checked.
+    max_json_bytes = max(max_response_bytes * 2 + 16_384, 65_536)
+    raw_chunks = bytearray()
     try:
-        response = httpx.post(
+        with httpx.stream(
+            "POST",
             endpoint.rstrip("/") + "/",
             json={"url": validated.url, "timeout_ms": cf_timeout_ms},
             headers={"X-CF-Failover-Token": token} if token else {},
             timeout=max(30, timeout_seconds + 15),
-        )
+        ) as response:
+            if response.status_code != 200:
+                response.read()
+                detail = response.text[:200]
+                raise FetchError(
+                    "internal_error",
+                    f"Cloudflare browser worker returned {response.status_code}: {detail}",
+                )
+            content_len = response.headers.get("content-length")
+            if content_len and content_len.isdigit() and int(content_len) > max_json_bytes:
+                raise FetchError(
+                    "response_too_large",
+                    f"Worker response Content-Length {content_len} exceeds limit {max_json_bytes}",
+                    http_status=response.status_code,
+                )
+            for chunk in response.iter_bytes():
+                raw_chunks.extend(chunk)
+                if len(raw_chunks) > max_json_bytes:
+                    raise FetchError(
+                        "response_too_large",
+                        f"Worker response exceeds limit {max_json_bytes}",
+                        http_status=response.status_code,
+                    )
+    except FetchError:
+        raise
     except Exception as exc:  # noqa: BLE001 - any transport error = failover unavailable
         raise FetchError("internal_error", f"Cloudflare browser worker unreachable: {exc}") from exc
 
-    if response.status_code != 200:
-        detail = response.text[:200]
-        raise FetchError(
-            "internal_error",
-            f"Cloudflare browser worker returned {response.status_code}: {detail}",
-        )
+    import json
 
     try:
-        payload = response.json()
+        payload = json.loads(bytes(raw_chunks))
         html = str(payload["html"])
         status_code = int(payload.get("status_code") or 200)
         final_url = str(payload.get("final_url") or url)

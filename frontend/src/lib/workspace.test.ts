@@ -158,4 +158,23 @@ describe("workspace cache invalidation", () => {
     await expect(ensureWorkspace()).resolves.toBe("ws-b1");
     expect(meMock).toHaveBeenCalledTimes(2);
   });
+
+  it("never resolves to an empty string on a stale generation with no workspaces (#135)", async () => {
+    let resolveOldMe!: (v: unknown) => void;
+    meMock.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveOldMe = resolve;
+        }),
+    );
+
+    const oldPromise = ensureWorkspace();
+    invalidateWorkspace();
+
+    resolveOldMe({
+      clerk_user_id: "user-a",
+      workspaces: [],
+    });
+    await expect(oldPromise).rejects.toThrow(/stale|unavailable/i);
+  });
 });
