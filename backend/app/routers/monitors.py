@@ -16,6 +16,7 @@ from sqlalchemy import func, literal_column, select, true
 from sqlalchemy import update as sa_update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, aliased
+from starlette.background import BackgroundTask
 
 from app.auth import (
     AuthPrincipal,
@@ -128,6 +129,7 @@ SSE_HEARTBEAT_SECONDS = 15.0
 # Long-lived but not immortal. The client reconnects on `done`; the cap bounds
 # how long a half-open connection can hold a slot.
 SSE_MAX_LIFETIME_SECONDS = 3600.0
+# Per-API-worker process concurrent SSE stream cap per principal/IP key.
 SSE_MAX_CONCURRENT_STREAMS = 5
 
 _sse_streams_lock = threading.Lock()
@@ -225,10 +227,21 @@ def monitor_events(
             detail="Too many concurrent live-event streams open",
         )
 
+    release_lock = threading.Lock()
+    released = False
+
+    def release_once() -> None:
+        nonlocal released
+        with release_lock:
+            if released:
+                return
+            released = True
+        _release_sse_slot(stream_key)
+
     async def gen():
         from app.db import SessionLocal
 
-        waiter = MonitorEventWaiter(monitor_id)
+        waiter = None
         last_run_key: tuple[str, str] | None = None
         last_change_id: str | None = None
         started = _time.monotonic()
@@ -236,6 +249,7 @@ def monitor_events(
         disconnected = False
 
         try:
+            waiter = MonitorEventWaiter(monitor_id)
             yield 'event: connected\ndata: {"ok": true}\n\n'
             while _time.monotonic() - started < SSE_MAX_LIFETIME_SECONDS:
                 if await request.is_disconnected():
@@ -311,12 +325,16 @@ def monitor_events(
             if not disconnected:
                 yield 'event: error\ndata: {"error": "stream error"}\n\n'
         finally:
-            await waiter.aclose()
-            _release_sse_slot(stream_key)
+            try:
+                if waiter is not None:
+                    await waiter.aclose()
+            finally:
+                release_once()
 
     return StreamingResponse(
         gen(),
         media_type="text/event-stream",
+        background=BackgroundTask(release_once),
         headers={
             "Cache-Control": "no-cache, no-transform",
             "X-Accel-Buffering": "no",

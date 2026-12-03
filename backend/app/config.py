@@ -327,7 +327,9 @@ def get_settings() -> Settings:
             "INTERNAL_API_TOKEN must be set to a non-default value outside development"
         )
     backend = (settings.storage_backend or "local").lower()
-    uses_s3 = backend == "s3" or (backend == "auto" and bool(settings.s3_endpoint_url))
+    # Match storage._use_local(): any non-"local" backend routes to S3 when an
+    # endpoint is configured (or unconditionally when backend == "s3").
+    uses_s3 = backend != "local" and (backend == "s3" or bool(settings.s3_endpoint_url))
     if uses_s3:
         if settings.s3_access_key == "minioadmin" or settings.s3_secret_key == "minioadmin":
             raise RuntimeError(

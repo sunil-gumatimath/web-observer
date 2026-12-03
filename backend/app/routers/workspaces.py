@@ -203,7 +203,7 @@ def get_workspace_settings(
 ) -> dict:
     from app.config import get_settings
     from app.services.ai_summary import _effective_llm
-    from app.services.model_catalog import PROVIDERS
+    from app.services.model_catalog import provider_for_base
 
     server = get_settings()
     has_workspace_llm_key = bool(workspace.llm_api_key)
@@ -211,10 +211,8 @@ def get_workspace_settings(
     # therefore which key and default model) is in play. Only expose public
     # catalog bases when the workspace uses the server key, never a private URL.
     server_llm = _effective_llm(None)
-    public_catalog_bases = {p.base for p in PROVIDERS}
-    visible_server_base = (
-        server.llm_api_base if server.llm_api_base in public_catalog_bases else None
-    )
+    catalog_provider = provider_for_base(server.llm_api_base)
+    visible_server_base = catalog_provider.base if catalog_provider is not None else None
     return {
         "workspace_id": str(workspace.id),
         "ai_summaries_enabled": workspace.ai_summaries_enabled,

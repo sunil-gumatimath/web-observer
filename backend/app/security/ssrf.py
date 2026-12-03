@@ -125,19 +125,19 @@ def validate_url_for_fetch(url: str, *, resolve_dns: bool = True) -> ValidatedUR
     return ValidatedURL(url=url, hostname=hostname, resolved_ips=resolved_ips)
 
 
-def chromium_sandbox_args() -> list[str]:
-    """Return Chromium sandbox flags.
+def chromium_sandbox_enabled() -> bool:
+    """Return whether Chromium should run with its OS sandbox enabled.
 
-    Chromium runs sandboxed by default. Only disable the OS sandbox when
-    ``WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true`` is explicitly set for container
-    runtimes that forbid user namespaces.
+    Playwright defaults ``chromium_sandbox`` to False (injecting
+    ``--no-sandbox`` unless ``chromium_sandbox=True`` is explicitly passed).
+    Keep the sandbox enabled by default and only disable it when
+    ``WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true`` is set for container runtimes
+    that forbid user namespaces.
     """
     import os
 
     flag = os.environ.get("WEB_OBSERVER_CHROMIUM_NO_SANDBOX", "").strip().lower()
-    if flag in ("1", "true", "yes"):
-        return ["--no-sandbox"]
-    return []
+    return flag not in ("1", "true", "yes")
 
 
 def browser_host_resolver_arg(validated: ValidatedURL) -> str:

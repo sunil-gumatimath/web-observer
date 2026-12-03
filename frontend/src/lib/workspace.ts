@@ -135,9 +135,9 @@ export async function ensureWorkspace(): Promise<string> {
     if (config.clerkEnabled) {
       const me = await getCachedMe();
       if (!isCurrent()) {
-        // Stale resolution after invalidateWorkspace(); do not republish
-        // identity, stored workspace id, or cache state.
-        if (me.workspaces[0]?.id) return me.workspaces[0].id;
+        // Stale resolution after invalidateWorkspace(); never return the old
+        // user's workspace ID. Adopt a newer in-flight resolution if present,
+        // otherwise reject.
         if (workspacePromise && workspacePromise !== currentPromise) {
           return workspacePromise;
         }

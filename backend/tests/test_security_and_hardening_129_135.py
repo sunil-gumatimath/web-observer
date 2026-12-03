@@ -21,7 +21,7 @@ from app.schemas import _validate_regex_patterns
 from app.security.ssrf import (
     PinnedIPTransport,
     SSRFError,
-    chromium_sandbox_args,
+    chromium_sandbox_enabled,
     validate_ip_address,
     validate_url_for_fetch,
 )
@@ -130,6 +130,61 @@ def test_sse_concurrent_stream_cap_returns_429_when_exhausted(monkeypatch) -> No
         monitors._sse_active_streams.pop(key, None)
 
 
+@pytest.mark.asyncio
+async def test_sse_slot_released_if_stream_never_iterated_or_waiter_fails(monkeypatch) -> None:
+    ws_id = uuid.uuid4()
+    mon_id = uuid.uuid4()
+    key = "user:sse-release-test"
+    monitors._sse_active_streams.pop(key, None)
+
+    monkeypatch.setattr(monitors, "_get_monitor", lambda db, w, m: SimpleNamespace(id=m))
+    monkeypatch.setattr(monitors, "_key_func", lambda req: key)
+
+    class _DB:
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    try:
+        # 1) Response returned, BackgroundTask runs without iterating body_iterator.
+        resp = monitors.monitor_events(
+            _req("GET", "/events"),
+            ws_id,
+            mon_id,
+            _DB(),  # type: ignore[arg-type]
+            SimpleNamespace(id=ws_id),  # type: ignore[arg-type]
+        )
+        assert monitors._sse_active_streams.get(key) == 1
+        assert resp.background is not None
+        await resp.background()
+        assert monitors._sse_active_streams.get(key, 0) == 0
+
+        # 2) Waiter construction fails -> slot still released once, and background task is idempotent.
+        import app.services.live_events as live_events
+
+        def _boom_waiter(mid):
+            raise RuntimeError("redis down")
+
+        monkeypatch.setattr(live_events, "MonitorEventWaiter", _boom_waiter)
+        resp2 = monitors.monitor_events(
+            _req("GET", "/events"),
+            ws_id,
+            mon_id,
+            _DB(),  # type: ignore[arg-type]
+            SimpleNamespace(id=ws_id),  # type: ignore[arg-type]
+        )
+        assert monitors._sse_active_streams.get(key) == 1
+        chunks = [chunk async for chunk in resp2.body_iterator]
+        assert any("stream error" in str(c) for c in chunks)
+        assert monitors._sse_active_streams.get(key, 0) == 0
+        await resp2.background()
+        assert monitors._sse_active_streams.get(key, 0) == 0
+    finally:
+        monitors._sse_active_streams.pop(key, None)
+
+
 # ---------------------------------------------------------------------------
 # #131: Non-root Dockerfile + sandboxed Chromium by default
 # ---------------------------------------------------------------------------
@@ -146,9 +201,56 @@ def test_dockerfile_sets_non_root_user_and_supervisord_uses_tmp_pid() -> None:
 
 def test_chromium_sandbox_enabled_by_default_and_opt_in_disabled(monkeypatch) -> None:
     monkeypatch.delenv("WEB_OBSERVER_CHROMIUM_NO_SANDBOX", raising=False)
-    assert chromium_sandbox_args() == []
+    assert chromium_sandbox_enabled() is True
     monkeypatch.setenv("WEB_OBSERVER_CHROMIUM_NO_SANDBOX", "true")
-    assert chromium_sandbox_args() == ["--no-sandbox"]
+    assert chromium_sandbox_enabled() is False
+
+
+def test_browser_launch_passes_chromium_sandbox_kwarg(monkeypatch) -> None:
+    import sys
+    from types import ModuleType
+
+    captured: list[dict[str, object]] = []
+
+    class _Browser:
+        def new_context(self, **kw):
+            raise RuntimeError("stop after launch")
+
+        def close(self):
+            pass
+
+    class _Chromium:
+        def launch(self, **kw):
+            captured.append(kw)
+            return _Browser()
+
+    class _PW:
+        chromium = _Chromium()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    fake_sync_api = ModuleType("playwright.sync_api")
+    fake_sync_api.TimeoutError = TimeoutError  # type: ignore[attr-defined]
+    fake_sync_api.sync_playwright = lambda: _PW()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+    monkeypatch.setattr(
+        bf,
+        "validate_url_for_fetch",
+        lambda url, resolve_dns=True: SimpleNamespace(
+            url=url, hostname="example.com", resolved_ips=["93.184.216.34"]
+        ),
+    )
+    monkeypatch.delenv("WEB_OBSERVER_CHROMIUM_NO_SANDBOX", raising=False)
+
+    with pytest.raises(bf.FetchError):
+        bf._fetch_url_browser_inline(
+            "https://example.com", timeout_seconds=10, max_response_bytes=1024
+        )
+    assert captured[0]["chromium_sandbox"] is True
 
 
 # ---------------------------------------------------------------------------
@@ -291,6 +393,33 @@ def test_workspace_settings_hides_non_catalog_server_llm_base(monkeypatch) -> No
     assert out["llm_api_base"] is None
 
 
+def test_workspace_settings_preserves_catalog_server_llm_base_with_trailing_slash(
+    monkeypatch,
+) -> None:
+    ws = SimpleNamespace(
+        id=uuid.uuid4(),
+        ai_summaries_enabled=True,
+        llm_api_key=None,
+        llm_api_base=None,
+        llm_model=None,
+        resend_api_key=None,
+        email_from=None,
+    )
+    monkeypatch.setattr(
+        "app.config.get_settings",
+        lambda: Settings(
+            app_env="development",
+            ai_summaries_enabled=True,
+            llm_api_base="https://api.kilo.ai/api/gateway/",
+            llm_api_key="sk-server",
+            llm_model="reflection/beam-free",
+            email_from="no-reply@example.com",
+        ),
+    )
+    out = workspaces.get_workspace_settings(ws.id, SimpleNamespace(), ws)  # type: ignore[arg-type]
+    assert out["llm_api_base"] == "https://api.kilo.ai/api/gateway"
+
+
 @pytest.mark.asyncio
 async def test_stripe_checkout_ignores_non_sub_prefix_subscription_id(monkeypatch) -> None:
     import hashlib
@@ -408,6 +537,17 @@ def test_s3_credentials_default_to_none_and_fail_closed_for_minioadmin(monkeypat
     get_settings.cache_clear()
     try:
         with pytest.raises(RuntimeError, match="minioadmin"):
+            get_settings()
+    finally:
+        get_settings.cache_clear()
+
+    # Non-"local" custom mode with S3 endpoint and missing creds must also fail closed.
+    monkeypatch.setenv("STORAGE_BACKEND", "custom-s3")
+    monkeypatch.delenv("S3_ACCESS_KEY", raising=False)
+    monkeypatch.delenv("S3_SECRET_KEY", raising=False)
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(RuntimeError, match="S3_ACCESS_KEY"):
             get_settings()
     finally:
         get_settings.cache_clear()

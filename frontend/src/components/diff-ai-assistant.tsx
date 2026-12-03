@@ -99,7 +99,7 @@ const QUICK_PROMPTS = [
 
 export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps) {
   const [isOpen, setIsOpen] = useState(true);
-  const [copied, setCopied] = useState(false);
+  const [copied, setCopied] = useState<"idle" | "copied" | "error">("idle");
   const [activePrompt, setActivePrompt] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [completion, setCompletion] = useState("");
@@ -140,15 +140,20 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
 
   const handleCopy = () => {
     if (!completion) return;
-    if (!navigator.clipboard?.writeText) return;
+    if (!navigator.clipboard?.writeText) {
+      setCopied("error");
+      setTimeout(() => setCopied("idle"), 2000);
+      return;
+    }
     navigator.clipboard
       .writeText(completion)
       .then(() => {
-        setCopied(true);
-        setTimeout(() => setCopied(false), 2000);
+        setCopied("copied");
+        setTimeout(() => setCopied("idle"), 2000);
       })
       .catch(() => {
-        setCopied(false);
+        setCopied("error");
+        setTimeout(() => setCopied("idle"), 2000);
       });
   };
 
@@ -222,7 +227,7 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
                 </span>
                 <div className="flex items-center gap-2">
                   <Button size="sm" variant="ghost" onClick={handleCopy} className="text-xs h-6 px-2">
-                    {copied ? "✓ Copied" : "Copy"}
+                    {copied === "copied" ? "✓ Copied" : copied === "error" ? "Copy failed" : "Copy"}
                   </Button>
                 </div>
               </div>

@@ -85,28 +85,29 @@ ENV NEXT_TELEMETRY_DISABLED=1 \
     NODE_ENV=production \
     REDIS_URL=redis://127.0.0.1:6379/0
 
+# Create the unprivileged runtime user before copying application files so
+# COPY --chown avoids duplicating the /app layer.
+RUN groupadd --system --gid 10001 app \
+    && useradd --system --uid 10001 --gid app --create-home --home-dir /home/app app \
+    && mkdir -p /data /app/backend/data/snapshots \
+    && chown app:app /app /data /app/backend/data /app/backend/data/snapshots
+
 # Backend source
-COPY backend/ ./backend/
+COPY --chown=app:app backend/ ./backend/
 
 # Frontend runtime
 WORKDIR /app/frontend
-COPY --from=frontend-deps /app/node_modules ./node_modules
-COPY --from=frontend-build /app/.next ./.next
-COPY --from=frontend-build /app/public ./public
-COPY --from=frontend-build /app/package.json ./package.json
-COPY --from=frontend-build /app/next.config.ts ./next.config.ts
+COPY --chown=app:app --from=frontend-deps /app/node_modules ./node_modules
+COPY --chown=app:app --from=frontend-build /app/.next ./.next
+COPY --chown=app:app --from=frontend-build /app/public ./public
+COPY --chown=app:app --from=frontend-build /app/package.json ./package.json
+COPY --chown=app:app --from=frontend-build /app/next.config.ts ./next.config.ts
 
 # Supervision
 COPY docker/supervisord.conf /etc/supervisor/conf.d/web-observer.conf
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/wait-for-redis.sh /usr/local/bin/wait-for-redis.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/wait-for-redis.sh
-
-# Run the supervised stack as an unprivileged user rather than root.
-RUN groupadd --system --gid 10001 app \
-    && useradd --system --uid 10001 --gid app --create-home --home-dir /home/app app \
-    && mkdir -p /data /app/backend/data/snapshots \
-    && chown -R app:app /app /data
 
 # Redis persistence lives here.
 VOLUME ["/data"]

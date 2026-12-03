@@ -16,7 +16,7 @@ from pathlib import Path
 
 from app.security.ssrf import (
     browser_host_resolver_arg,
-    chromium_sandbox_args,
+    chromium_sandbox_enabled,
     is_same_browser_host,
     validate_url_for_fetch,
 )
@@ -211,9 +211,9 @@ def _launch_chromium(p, validated):  # type: ignore[no-untyped-def]
     try:
         return p.chromium.launch(
             headless=True,
+            chromium_sandbox=chromium_sandbox_enabled(),
             args=[
                 *_LAUNCH_ARGS,
-                *chromium_sandbox_args(),
                 browser_host_resolver_arg(validated),
             ],
         )
