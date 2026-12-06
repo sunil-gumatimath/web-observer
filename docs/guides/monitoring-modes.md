@@ -171,7 +171,7 @@ Renders the page in a browser and compares screenshots perceptually.
   the legacy 64-bit aHash (`VISUAL_AHASH_THRESHOLD=5`).
 - The optional CSS selector clips the comparison to one region (e.g. `#hero`),
   and `ignore_selectors` hide dynamic elements (cookie banners, live clocks) before
-  capture without shifting layout. `wait_selector` lets SPAs finish rendering before capture.
+  capture without shifting layout. `wait_selector` lets SPAs finish rendering before capture (and fails with `read_timeout` if the selector never appears instead of comparing an incomplete page).
 - When a visual change fires, a highlighted **pixel-diff overlay** (`.diff.png`) is generated so you can switch between the side-by-side slider and changed-pixel highlights. If
   the region disappears after a baseline exists, the change is reported as
   **watched region missing** (and "region restored" when it comes back) rather
@@ -240,9 +240,9 @@ opt-in upgrades. With no key, every mode behaves exactly as documented above.
 
 | Mode | Upgrade | Trigger |
 | ---- | ------- | ------- |
-| `product_price` | Structured price/currency from Context.dev `formats.product` instead of the first price-like regex match | Every check when the key is set **and the monitor has no price selector / ignore selectors**, an explicit scope is always honoured locally first; falls back to local regex on any provider error |
+| `product_price` | Structured price/currency from Context.dev `formats.product` instead of the first price-like regex match | Checks when the key is set **and** the monitor has no `css_selector` / `ignore_selectors`, `track_stock` is off, and no custom `POST`/headers are configured; falls back to local extraction on provider error |
 | `site_links` | URL inventory from the Map URLs endpoint when no sitemap exists | Only after the normal sitemap discovery fails; a non-empty result replaces the `no_sitemap` error |
-| `page_content` / `visual` | Markdown or screenshot capture from Context.dev | Only when the local fetch/capture fails with `bot_challenge`, `http_error` (401/403/429), `read_timeout`, or a Playwright error |
+| `page_content` / `visual` | Markdown or screenshot capture from Context.dev | Only when local fetch/capture fails with `bot_challenge`, `http_error` (401/403/429), `read_timeout`, or a Playwright error **and** no custom `POST`/headers, `wait_selector`, `css_selector` scope (`page_content`), or `ignore_selectors` apply |
 
 The provider is best-effort: failures never fail a check that would have worked
 locally, and the original local error is preserved when the fallback also fails.
@@ -269,7 +269,7 @@ If a check fails, open the monitor's run history to see the error code before de
 
 ## Creating monitors in the UI
 
-The New monitor form has a **Use a starter template** picker with seven presets: Pricing page, Product price, Changelog, Job listings, Docs page, Site links, and README. Choosing one sets the mode and a suggested check interval, and sets the name only when the name field is still empty. These are starting points; every field remains editable before you save.
+The New monitor form has a **Use a starter template** picker with ten presets: Pricing page, Product price, Changelog, Job listings, API / JSON, Visual diff, HTML / meta, Docs page, Site links, and README. Choosing one sets the mode and a suggested check interval, and sets the name only when the name field is still empty. These are starting points; every field remains editable before you save.
 
 The **From sitemap** tab on the same form discovers URLs from a site's sitemap and creates one monitor per selected URL. It offers seven modes: `page_content`, `site_links`, `product_price`, `list_items`, `json_field`, `visual`, and `html_meta`. The three excluded modes are `rss_feed`, `readme`, and `security_scan`. `rss_feed` needs a feed URL and `readme` needs a GitHub repository, neither of which is a page URL taken from a sitemap, so those monitors would fail on every check. `security_scan` is also left out of the import dropdown, though it stays available in the single URL create flow.
 

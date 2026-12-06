@@ -91,6 +91,7 @@ decision is recorded as an ADR.
 - Per-domain concurrency and rate  
 - Global worker concurrency  
 - Workspace quotas (monitors, checks/day, browser checks, notifications); storage counted, not capped  
+- Interactive `selector-preview` caps concurrent headless JS renders via an in-process bounded semaphore (`429 preview_busy` when saturated) and disables Cloudflare failover so interactive previews never exhaust edge browser quota  
 - User-supplied regex text bounded to 200k chars (patterns to 256) with a 50 ms match budget; a timeout yields an indeterminate None  
 - Min check interval  
 
@@ -128,12 +129,13 @@ decision is recorded as an ADR.
 - Webhook deliveries carry HMAC signatures (X-MTW-Signature, X-MTW-Timestamp), and webhook secrets are encrypted at rest with dual-read of legacy plaintext  
 - HKDF domain separation for Fernet, API-key HMAC, and token HMAC keys, with dual-read of legacy schemes  
 - Fail-closed production startup guards for SECRET_KEY and INTERNAL_API_TOKEN, plus a startup check that no NEXT_PUBLIC_* value equals the internal owner token  
+- Custom monitor `request_headers` are encrypted at rest (`enc:v2:` HKDF Fernet), redacted from all API read/export/audit payloads (`configured_header_names` only), stripped automatically on cross-origin redirects, blocked over plain `http://` when carrying credential headers (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, etc.), rejected on JS/non-HTTP modes, and guarded on cross-origin `PATCH` URL changes; cross-origin and `https://` → `http://` `307`/`308` redirects that would forward `POST` bodies are rejected with `redirect_blocked`  
 
 Note: the gitleaks allowlist permits paths under `logs/`, but that path is not git-ignored, so a non-`.log` secret placed there would be silently skipped by the scan.
 
 ## Out of scope (accepted residual risk)
 
-- Authenticated page monitoring (deferred with credential encryption design)  
+- Multi-step interactive login / browser session automation (deferred; stateless HTTP token/header auth is supported via encrypted `request_headers`)  
 - CAPTCHA / bot-defense bypass (**will not implement**)  
 - Full legal clearance for every jurisdiction (document policy; user responsibility for targets)  
 
