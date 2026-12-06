@@ -142,9 +142,11 @@ function DiffLineText({ text, baseUrl }: { text: string; baseUrl?: string }) {
 								src={url}
 								alt={s.alt}
 								title={s.alt}
+								width={256}
+								height={32}
 								loading="lazy"
 								referrerPolicy="no-referrer"
-								className="mx-0.5 inline-block max-h-8 max-w-[16rem] rounded border border-[var(--hairline)] align-middle"
+								className="mx-0.5 inline-block max-h-8 w-auto max-w-[16rem] rounded border border-[var(--hairline)] align-middle"
 							/>
 						) : (
 							<span key={i} className="italic opacity-70">
@@ -228,7 +230,15 @@ export function GithubDiff({
 }) {
 	const [view, setView] = useState<"split" | "unified">("split");
 	const [scope, setScope] = useState<"changes" | "full">("changes");
-	const [expandedSections, setExpandedSections] = useState<Set<number>>(new Set());
+	const contentKey = `${before || ""}\0${after || ""}`;
+	const [expandedState, setExpandedState] = useState<{ key: string; set: Set<number> }>({
+		key: contentKey,
+		set: new Set(),
+	});
+	const expandedSections = useMemo(
+		() => (expandedState.key === contentKey ? expandedState.set : new Set<number>()),
+		[expandedState, contentKey],
+	);
 
 	// Item-diff modes store each fact as "- key: value". The gutter already
 	// carries the +/- marker, so strip the stored bullet before recomputing rows.
@@ -313,12 +323,13 @@ export function GithubDiff({
 	}
 
 	function expandHunk(startIdx: number, endIdx: number) {
-		setExpandedSections((prev) => {
-			const next = new Set(prev);
+		setExpandedState((prev) => {
+			const base = prev.key === contentKey ? prev.set : new Set<number>();
+			const next = new Set(base);
 			for (let k = startIdx; k <= endIdx; k++) {
 				next.add(k);
 			}
-			return next;
+			return { key: contentKey, set: next };
 		});
 	}
 
@@ -446,7 +457,7 @@ export function GithubDiff({
 													<button
 														type="button"
 														onClick={() => expandHunk(item.startIdx, item.endIdx)}
-														className="text-[var(--primary)] hover:opacity-80 font-medium hover:underline inline-flex items-center gap-1"
+														className="rounded px-1.5 py-0.5 text-[var(--primary)] hover:opacity-80 font-medium tabular-nums hover:underline inline-flex items-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
 													>
 														<span>↕ Expand {item.count} unchanged lines</span>
 													</button>
@@ -545,7 +556,7 @@ export function GithubDiff({
 										<button
 											type="button"
 											onClick={() => expandHunk(item.startIdx, item.endIdx)}
-											className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--primary)] hover:opacity-80 hover:underline"
+											className="inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 text-xs font-medium tabular-nums text-[var(--primary)] hover:opacity-80 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
 										>
 											<span>↕ Expand {item.count} unchanged lines</span>
 										</button>
@@ -555,7 +566,11 @@ export function GithubDiff({
 
 							const r = item.row;
 							return (
-								<div key={`row-${item.index}`} className="grid w-full min-w-0 grid-cols-2">
+								<div
+									key={`row-${item.index}`}
+									style={{ contentVisibility: "auto", containIntrinsicSize: "0 24px" }}
+									className="grid w-full min-w-0 grid-cols-2"
+								>
 									{r.kind === "del" ? (
 										<>
 											<SplitCell text={r.left} no={r.leftNo} variant="del" baseUrl={baseUrl} />

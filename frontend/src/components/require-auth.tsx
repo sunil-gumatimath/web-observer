@@ -3,7 +3,7 @@
 import { useAuth } from "@clerk/nextjs";
 import Link from "next/link";
 import { type ReactNode, useEffect, useState } from "react";
-import { Button, Card, Spinner } from "@/components/ui";
+import { Button, buttonClass, Card, Spinner } from "@/components/ui";
 import { config } from "@/lib/config";
 
 /**
@@ -33,13 +33,11 @@ function SignInRequiredCard() {
         internal token while Clerk is enabled.
       </p>
       <div className="mt-4 flex flex-wrap gap-2">
-        <Link href="/sign-in">
-          <Button type="button">Sign in</Button>
+        <Link href="/sign-in" className={buttonClass()}>
+          Sign in
         </Link>
-        <Link href="/sign-up">
-          <Button type="button" variant="secondary">
-            Create account
-          </Button>
+        <Link href="/sign-up" className={buttonClass({ variant: "secondary" })}>
+          Create account
         </Link>
       </div>
     </Card>
@@ -68,8 +66,8 @@ function ClerkRequireAuth({ children }: { children: ReactNode }) {
             <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)]">clerk.accounts.dev</code>, then retry.
           </p>
           <div className="mt-4 flex flex-wrap gap-2">
-            <Link href="/sign-in">
-              <Button type="button">Go to sign in</Button>
+            <Link href="/sign-in" className={buttonClass()}>
+              Go to sign in
             </Link>
             <Button type="button" variant="secondary" onClick={() => window.location.reload()}>
               Reload page

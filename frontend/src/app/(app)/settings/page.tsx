@@ -61,6 +61,7 @@ export default function SettingsPage() {
     : null;
 
   const [workspaceId, setWorkspaceId] = useState(initialWs);
+  const [wsDraft, setWsDraft] = useState(initialWs);
   const [me, setMe] = useState<MeResponse | null>(initialMe);
   const [error, setError] = useState<string | null>(null);
   const [apiStatus, setApiStatus] = useState<string>(initialHealth);
@@ -118,6 +119,7 @@ export default function SettingsPage() {
       const s = await api.seed();
       switchWorkspace(s.workspace_id);
       setWorkspaceId(s.workspace_id);
+      setWsDraft(s.workspace_id);
       toast.success("Workspace seeded", `${s.workspace_id} for ${s.email}`);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Seed failed");
@@ -125,8 +127,10 @@ export default function SettingsPage() {
   }
 
   function saveWorkspace() {
-    if (!workspaceId.trim()) return;
-    switchWorkspace(workspaceId.trim());
+    const trimmed = wsDraft.trim();
+    if (!trimmed) return;
+    switchWorkspace(trimmed);
+    setWorkspaceId(trimmed);
     toast.success("Workspace ID saved in this browser.");
   }
   async function savePrefs() {
@@ -176,8 +180,8 @@ export default function SettingsPage() {
               </Select>
               <p id="digest-hint" className="mt-1 text-xs text-[var(--ink-subtle)]">
                 {keySettings?.as_resend_api_key
-                  ? "Digest emails send from your workspace sender (Bring-your-own keys above)."
-                  : "Digest emails send from the global default sender — set a workspace Resend key above to use your own domain."}
+                  ? "Digest emails send from your workspace sender (AI and email providers below)."
+                  : "Digest emails send from the global default sender — set a workspace Resend key below to use your own domain."}
               </p>
             </div>
             <div>
@@ -216,8 +220,8 @@ export default function SettingsPage() {
             </label>
             <p id="ai-hint" className="text-xs text-[var(--ink-subtle)]">
               {keySettings?.as_llm_api_key
-                ? `AI summaries use your workspace key (${keySettings.llm_model || "custom model"} via Bring-your-own keys above).`
-                : "AI summaries use the global workspace key — set your own LLM key above to override it. Optional LLM; heuristic if no key."}
+                ? `AI summaries use your workspace key (${keySettings.llm_model || "custom model"} via AI and email providers below).`
+                : "AI summaries use the global workspace key — set your own LLM key below to override it. Optional LLM; heuristic if no key."}
             </p>
             <Button type="button" disabled={savingPrefs} onClick={savePrefs}>
               {savingPrefs ? "Saving…" : "Save preferences"}
@@ -298,9 +302,12 @@ export default function SettingsPage() {
                     <Label htmlFor="ws">Active workspace ID</Label>
                     <Input
                       id="ws"
-                      value={workspaceId}
-                      onChange={(e) => setWorkspaceId(e.target.value)}
-                      placeholder="UUID"
+                      name="workspace_id"
+                      autoComplete="off"
+                      spellCheck={false}
+                      value={wsDraft}
+                      onChange={(e) => setWsDraft(e.target.value)}
+                      placeholder="UUID…"
                       className="font-mono text-xs"
                     />
                   </div>
@@ -318,6 +325,7 @@ export default function SettingsPage() {
                         try {
                           const id = await ensureWorkspace();
                           setWorkspaceId(id);
+                          setWsDraft(id);
                           toast.success("Workspace resolved", `Using workspace ${id}`);
                           setMe(await api.me());
                         } catch (e) {
@@ -494,7 +502,9 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
             <Label htmlFor="key-name">Key label</Label>
             <Input
               id="key-name"
-              placeholder="e.g. CI/CD or CLI"
+              name="api_key_name"
+              autoComplete="off"
+              placeholder="e.g. CI/CD or CLI…"
               value={apiKeyName}
               onChange={(e) => setApiKeyName(e.target.value)}
             />
@@ -503,6 +513,7 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
             <Label htmlFor="key-role">Role</Label>
             <Select
               id="key-role"
+              name="api_key_role"
               value={apiKeyRole}
               onChange={(e) => setApiKeyRole(e.target.value as "viewer" | "member" | "admin")}
             >
@@ -513,8 +524,12 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
           </div>
           <Button
             type="button"
-            disabled={creatingKey || !apiKeyName.trim()}
+            disabled={creatingKey}
             onClick={async () => {
+              if (!apiKeyName.trim()) {
+                setErr("Enter a key label first.");
+                return;
+              }
               setErr(null);
               setCreatingKey(true);
               try {
@@ -612,15 +627,23 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
           <div className="mt-1 flex gap-2">
             <Input
               id="wh"
-              placeholder="https://example.com/webhooks/monitor-the-web"
+              name="webhook_url"
+              type="url"
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="https://example.com/webhooks/monitor-the-web…"
               value={webhookUrl}
               aria-describedby="wh-hint"
               onChange={(e) => setWebhookUrl(e.target.value)}
             />
             <Button
               type="button"
-              disabled={creatingWebhook || !webhookUrl.trim().startsWith("https://")}
+              disabled={creatingWebhook}
               onClick={async () => {
+                if (!webhookUrl.trim().startsWith("https://")) {
+                  setErr("Enter an https:// webhook URL first.");
+                  return;
+                }
                 setErr(null);
                 setCreatingWebhook(true);
                 try {
@@ -731,10 +754,13 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
                   {d.last_error ? (
                     <p className="mt-1 line-clamp-2 text-xs text-rose-600 dark:text-rose-400">{d.last_error}</p>
                   ) : null}
-                  <p className="mt-1 text-xs text-[var(--ink-subtle)]">
+                  <p className="mt-1 text-xs tabular-nums text-[var(--ink-subtle)]" suppressHydrationWarning>
                     Attempts: {d.attempts}
                     {d.response_code != null ? ` · HTTP ${d.response_code}` : ""} ·{" "}
-                    {new Date(d.created_at).toLocaleString()}
+                    {new Intl.DateTimeFormat(undefined, {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    }).format(new Date(d.created_at))}
                   </p>
                 </div>
                 {d.status !== "sent" ? (

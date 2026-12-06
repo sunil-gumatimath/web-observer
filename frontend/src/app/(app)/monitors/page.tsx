@@ -6,6 +6,7 @@ import { useEffect, useMemo, useState } from "react";
 import {
 	Badge,
 	Button,
+	buttonClass,
 	EmptyState,
 	ErrorBox,
 	Input,
@@ -73,16 +74,40 @@ export default function MonitorsPage() {
 	const initialMonitors = initialWs
 		? readCache<Monitor[]>(cacheKeys.monitors(initialWs))
 		: undefined;
+	const initialParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+	const rawStatus = initialParams?.get("status");
+	const initialStatus: StatusFilter =
+		rawStatus === "active" || rawStatus === "paused" || rawStatus === "all" ? rawStatus : "all";
+	const rawSortKey = initialParams?.get("sort");
+	const initialSortKey: SortKey =
+		rawSortKey === "name" || rawSortKey === "schedule" ? rawSortKey : "name";
+	const rawSortDir = initialParams?.get("dir");
+	const initialSortDir: SortDir = rawSortDir === "desc" ? "desc" : "asc";
+
 	const [monitors, setMonitors] = useState<Monitor[]>(initialMonitors?.data ?? []);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(!initialMonitors);
 	const [selected, setSelected] = useState<Set<string>>(new Set());
 	const [bulkBusy, setBulkBusy] = useState(false);
-	const [query, setQuery] = useState("");
-	const [modeFilter, setModeFilter] = useState<MonitorMode | "all">("all");
-	const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
-	const [sortKey, setSortKey] = useState<SortKey>("name");
-	const [sortDir, setSortDir] = useState<SortDir>("asc");
+	const [query, setQuery] = useState(() => initialParams?.get("q") ?? "");
+	const [modeFilter, setModeFilter] = useState<MonitorMode | "all">(
+		() => (initialParams?.get("mode") as MonitorMode | null) || "all",
+	);
+	const [statusFilter, setStatusFilter] = useState<StatusFilter>(initialStatus);
+	const [sortKey, setSortKey] = useState<SortKey>(initialSortKey);
+	const [sortDir, setSortDir] = useState<SortDir>(initialSortDir);
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const params = new URLSearchParams();
+		if (query.trim()) params.set("q", query.trim());
+		if (modeFilter !== "all") params.set("mode", modeFilter);
+		if (statusFilter !== "all") params.set("status", statusFilter);
+		if (sortKey !== "name") params.set("sort", sortKey);
+		if (sortDir !== "asc") params.set("dir", sortDir);
+		const qs = params.toString();
+		window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+	}, [query, modeFilter, statusFilter, sortKey, sortDir]);
 	const [refreshTick, setRefreshTick] = useState(0);
 	const [lastUpdated, setLastUpdated] = useState<Date | null>(
 		initialMonitors ? new Date(initialMonitors.updatedAt) : null,
@@ -238,23 +263,22 @@ export default function MonitorsPage() {
 						>
 							Export CSV
 						</Button>
-						<Link href="/monitors/new">
-							<Button type="button">
-								<svg
-									className="h-4 w-4"
-									fill="none"
-									viewBox="0 0 24 24"
-									stroke="currentColor"
-									strokeWidth={2}
-								>
-									<path
-										strokeLinecap="round"
-										strokeLinejoin="round"
-										d="M12 4.5v15m7.5-7.5h-15"
-									/>
-								</svg>
-								New monitor
-							</Button>
+						<Link href="/monitors/new" className={buttonClass()}>
+							<svg
+								className="h-4 w-4"
+								fill="none"
+								viewBox="0 0 24 24"
+								stroke="currentColor"
+								strokeWidth={2}
+								aria-hidden="true"
+							>
+								<path
+									strokeLinecap="round"
+									strokeLinejoin="round"
+									d="M12 4.5v15m7.5-7.5h-15"
+								/>
+							</svg>
+							New monitor
 						</Link>
 					</div>
 				}
@@ -285,8 +309,8 @@ export default function MonitorsPage() {
 					title="No monitors"
 					body="Create a monitor for a public URL or CSS selector section."
 					action={
-						<Link href="/monitors/new">
-							<Button type="button">Create monitor</Button>
+						<Link href="/monitors/new" className={buttonClass()}>
+							Create monitor
 						</Link>
 					}
 				/>
@@ -423,9 +447,18 @@ export default function MonitorsPage() {
 												{filtered.map((m) => (
 													<tr
 														key={m.id}
-														className="cursor-pointer transition hover:bg-[var(--surface-2)]"
+														tabIndex={0}
+														style={{ contentVisibility: "auto", containIntrinsicSize: "0 56px" }}
+														className="cursor-pointer transition hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring-focus)]"
 														onMouseEnter={() => router.prefetch(`/monitors/${m.id}`)}
 														onClick={() => router.push(`/monitors/${m.id}`)}
+														onKeyDown={(e) => {
+															if (e.target !== e.currentTarget) return;
+															if (e.key === "Enter" || e.key === " ") {
+																e.preventDefault();
+																router.push(`/monitors/${m.id}`);
+															}
+														}}
 													>
 														<td className="px-2 py-3.5" onClick={(e) => e.stopPropagation()}>
 															<input
@@ -456,7 +489,7 @@ export default function MonitorsPage() {
 														<td className="px-4 py-3.5">
 															<ModeBadge mode={m.mode} />
 														</td>
-														<td className="px-4 py-3.5 text-[var(--ink-subtle)]">
+														<td className="px-4 py-3.5 tabular-nums text-[var(--ink-subtle)]">
 															every {m.schedule_interval_minutes}m
 														</td>
 														<td className="px-4 py-3.5">
@@ -477,37 +510,27 @@ export default function MonitorsPage() {
 								{filtered.map((m) => (
 									<div
 										key={m.id}
-										role="link"
-										tabIndex={0}
-										aria-label={m.name}
-										onClick={() => router.push(`/monitors/${m.id}`)}
-										onKeyDown={(e) => {
-											// Keep the card's link shortcut from consuming Space on its
-											// nested selection checkbox.
-											if (e.target !== e.currentTarget) return;
-											if (e.key === "Enter" || e.key === " ") {
-												e.preventDefault();
-												router.push(`/monitors/${m.id}`);
-											}
-										}}
-										className="glass-card !p-4 transition cursor-pointer hover:border-[var(--hairline-strong)] hover:bg-[var(--surface-2)]"
+										style={{ contentVisibility: "auto", containIntrinsicSize: "0 96px" }}
+										className="glass-card relative !p-4 transition hover:border-[var(--hairline-strong)] hover:bg-[var(--surface-2)]"
 									>
 										<div className="flex items-start justify-between gap-2">
 											<div className="flex items-center gap-2.5 min-w-0">
-												<span onClick={(e) => e.stopPropagation()}>
+												<span className="relative z-10">
 													<input
 														type="checkbox"
 														aria-label={`Select ${m.name}`}
 														checked={selected.has(m.id)}
 														onChange={() => toggle(m.id)}
-														onClick={(e) => e.stopPropagation()}
 													/>
 												</span>
 												<MonitorStatusDot monitor={m} />
 												<BrandLogo brand={m.brand} name={m.name} domain={m.url} size={24} />
-												<p className="truncate font-medium text-[var(--fg)]">
+												<Link
+													href={`/monitors/${m.id}`}
+													className="truncate font-medium text-[var(--fg)] hover:text-[var(--primary-hover)] after:absolute after:inset-0"
+												>
 													{m.name}
-												</p>
+												</Link>
 												{m.latest_change && !m.latest_change.is_read ? (
 													<Badge tone="info">new</Badge>
 												) : null}

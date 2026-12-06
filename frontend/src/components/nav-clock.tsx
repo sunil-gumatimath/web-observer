@@ -36,7 +36,6 @@ export function NavClock({ className }: NavClockProps) {
 		>
 			<span
 				className="navClock tabular-nums font-normal"
-				aria-label="Local time"
 				title="Local time"
 			>
 				{time || <span className="opacity-0">0:00 AM</span>}

@@ -177,23 +177,37 @@ export default function NewMonitorPage() {
 		};
 	}, [url, lookupBrand, mode]);
 
+	useEffect(() => {
+		const isDirty = Boolean(name.trim() || url.trim() || cssSelector?.trim());
+		if (!isDirty || saving) return;
+		const onBeforeUnload = (e: BeforeUnloadEvent) => {
+			e.preventDefault();
+			e.returnValue = "";
+		};
+		window.addEventListener("beforeunload", onBeforeUnload);
+		return () => window.removeEventListener("beforeunload", onBeforeUnload);
+	}, [name, url, cssSelector, saving]);
+
 	async function onSubmit(e: FormEvent) {
 		e.preventDefault();
 		const interval = parseInterval(intervalRaw);
 		const intervalProblem = intervalError(interval, minInterval);
 		if (intervalProblem) {
 			setError(intervalProblem);
+			document.getElementById("interval")?.focus();
 			return;
 		}
 		const timeoutProblem = timeoutError(timeoutRaw);
 		if (timeoutProblem) {
 			setError(timeoutProblem);
+			document.getElementById("timeoutSeconds")?.focus();
 			return;
 		}
 		const timeout = parseTimeout(timeoutRaw);
 		const finalUrl = normalizeUrl(url, mode);
 		if (!finalUrl) {
 			setError("A valid URL is required.");
+			document.getElementById("url")?.focus();
 			return;
 		}
 		const needsPath = requiresSelector(mode);
@@ -203,6 +217,7 @@ export default function NewMonitorPage() {
 					? "List items mode requires a CSS selector."
 					: "JSON field mode requires a JSON path.",
 			);
+			document.getElementById("listSelector")?.focus();
 			return;
 		}
 		setSaving(true);
@@ -276,10 +291,12 @@ export default function NewMonitorPage() {
 							<Label htmlFor="name">Name</Label>
 							<Input
 								id="name"
+								name="name"
+								autoComplete="off"
 								required
 								value={name}
 								onChange={(e) => setName(e.target.value)}
-								placeholder="e.g. My monitor name"
+								placeholder="e.g. My monitor name…"
 							/>
 						</div>
 						<div>
@@ -287,7 +304,7 @@ export default function NewMonitorPage() {
 								<Label htmlFor="url">URL</Label>
 								{brandLoading ? (
 									<span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--primary)]">
-										<svg className="size-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+										<svg className="size-3 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
 											<circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
 											<path d="M12 2a10 10 0 0 1 10 10" />
 										</svg>
@@ -297,11 +314,14 @@ export default function NewMonitorPage() {
 							</div>
 							<Input
 								id="url"
+								name="url"
+								autoComplete="off"
+								spellCheck={false}
 								required
 								value={url}
 								onBlur={() => lookupBrand()}
 								onChange={(e) => setUrl(e.target.value)}
-								placeholder={isReadmeMode(mode) ? "owner/repo  or  https://github.com/owner/repo" : "https://example.com/pricing or example.com"}
+								placeholder={isReadmeMode(mode) ? "owner/repo or https://github.com/owner/repo…" : "https://example.com/pricing or example.com…"}
 							/>
 							{isReadmeMode(mode) ? (
 								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
@@ -312,7 +332,7 @@ export default function NewMonitorPage() {
 
 						{brandLoading ? (
 							<div className="flex items-center gap-2.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-3.5 py-2.5 text-xs text-[var(--ink-subtle)]">
-								<svg className="size-3.5 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+								<svg className="size-3.5 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
 									<circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
 									<path d="M12 2a10 10 0 0 1 10 10" />
 								</svg>
@@ -340,6 +360,8 @@ export default function NewMonitorPage() {
 											<img
 												src={heroSrc}
 												alt=""
+												width={800}
+												height={240}
 												referrerPolicy="no-referrer"
 												className="size-full object-cover object-top"
 												onError={() => setBrandHeroIdx((i) => i + 1)}
@@ -475,10 +497,12 @@ export default function NewMonitorPage() {
 							<Label htmlFor="email">Alert email (optional)</Label>
 							<Input
 								id="email"
+								name="email"
 								type="email"
+								spellCheck={false}
 								value={email}
 								onChange={(e) => setEmail(e.target.value)}
-								placeholder="you@company.com"
+								placeholder="you@company.com…"
 							/>
 						</div>
 						{needsJs(mode) ? (
@@ -532,6 +556,9 @@ export default function NewMonitorPage() {
 								<Label htmlFor="listSelector">{selectorLabel(mode)}</Label>
 								<Input
 									id="listSelector"
+									name="css_selector"
+									autoComplete="off"
+									spellCheck={false}
 									required={requiresSelector(mode)}
 									value={cssSelector ?? ""}
 									onChange={(e) => setCssSelector(e.target.value || null)}
@@ -563,9 +590,11 @@ export default function NewMonitorPage() {
 									<Label htmlFor="watch">Watch note (optional)</Label>
 									<Input
 										id="watch"
+										name="watch_note"
+										autoComplete="off"
 										value={watchNote}
 										onChange={(e) => setWatchNote(e.target.value)}
-										placeholder="e.g. Only care about pricing plan changes"
+										placeholder="e.g. Only care about pricing plan changes…"
 									/>
 									<p className="mt-1 text-xs text-[var(--ink-subtle)]">
 										Focuses AI summaries and helps you remember intent.
@@ -575,9 +604,11 @@ export default function NewMonitorPage() {
 									<Label htmlFor="semanticTrigger">Semantic alert condition (optional)</Label>
 									<Input
 										id="semanticTrigger"
+										name="semantic_trigger"
+										autoComplete="off"
 										value={semanticTrigger}
 										onChange={(e) => setSemanticTrigger(e.target.value)}
-										placeholder="e.g. Alert only if pricing increases or a new tier is added"
+										placeholder="e.g. Alert only if pricing increases or a new tier is added…"
 									/>
 									<p className="mt-1 text-xs text-[var(--ink-subtle)]">
 										Requires a configured LLM. Non-matching changes are filtered out; if AI evaluation is unavailable or fails, the change is allowed through (fail-open).
@@ -787,19 +818,28 @@ function SitemapDiscovery({
 				</div>
 			) : (
 				<>
-					<div className="space-y-2">
+					<form
+						onSubmit={(e) => {
+							e.preventDefault();
+							void onDiscover();
+						}}
+						className="space-y-2"
+					>
 						<Label htmlFor="site">Website URL</Label>
 						<div className="flex flex-wrap gap-2">
 							<Input
 								id="site"
+								name="site_url"
 								type="url"
+								autoComplete="off"
+								spellCheck={false}
 								required
 								value={siteUrl}
 								onChange={(e) => setSiteUrl(e.target.value)}
-								placeholder="https://example.com/"
+								placeholder="https://example.com/…"
 								className="flex-1"
 							/>
-							<Button type="button" onClick={onDiscover} disabled={discovering}>
+							<Button type="submit" disabled={discovering}>
 								{discovering ? "Discovering…" : "Discover"}
 							</Button>
 						</div>
@@ -807,7 +847,7 @@ function SitemapDiscovery({
 							Reads the site&apos;s sitemap.xml (or robots.txt) and lists the
 							pages it contains.
 						</p>
-					</div>
+					</form>
 
 					{error ? <ErrorBox message={error} /> : null}
 
@@ -948,8 +988,14 @@ function SitemapDiscovery({
 							<div className="flex gap-2 border-t border-[var(--hairline)] pt-5">
 								<Button
 									type="button"
-									onClick={onCreate}
-									disabled={creating || selected.size === 0}
+									onClick={() => {
+										if (selected.size === 0) {
+											setError("Select at least one URL to monitor.");
+											return;
+										}
+										void onCreate();
+									}}
+									disabled={creating}
 								>
 									{creating
 										? "Creating…"

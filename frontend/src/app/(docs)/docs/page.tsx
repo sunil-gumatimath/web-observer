@@ -30,7 +30,7 @@ function DocSection({
 }) {
   return (
     <section id={id} className="scroll-mt-24">
-      <h2 className="mb-3 text-xl font-semibold tracking-[-0.4px] text-[var(--ink)]">
+      <h2 className="mb-3 text-xl font-semibold text-balance tracking-[-0.4px] text-[var(--ink)]">
         {title}
       </h2>
       <div className="space-y-3 text-sm leading-relaxed text-[var(--ink-muted)]">
@@ -171,7 +171,7 @@ export default function DocsPage() {
           </DocSection>
 
           <DocSection id="modes" title="Monitor modes">
-            <div className="overflow-hidden rounded-lg border border-[var(--hairline)]">
+            <div className="overflow-x-auto rounded-lg border border-[var(--hairline)]">
               <table className="w-full text-left text-sm">
                 <thead>
                   <tr className="border-b border-[var(--hairline)] bg-[var(--surface-1)]">

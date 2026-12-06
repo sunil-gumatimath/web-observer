@@ -855,19 +855,25 @@ function MonitorDetailInner() {
 					</div>
 					<div className="absolute top-3 right-3 z-10 flex items-center gap-2">
 						{pageShot && heroSrc && (
-							<div className="inline-flex items-center gap-0.5 rounded-full border border-white/20 bg-black/60 p-1 text-[11px] font-medium text-white backdrop-blur-md">
+							<div
+								role="group"
+								aria-label="Preview source"
+								className="inline-flex items-center gap-0.5 rounded-full border border-white/20 bg-black/60 p-1 text-[11px] font-medium text-white backdrop-blur-md"
+							>
 								<button
 									type="button"
+									aria-pressed={!showBrandImage}
 									onClick={() => setShowBrandImage(false)}
-									className={`rounded-full px-2 py-0.5 transition ${!showBrandImage ? "bg-white/20 text-white" : "text-white/60 hover:text-white"}`}
+									className={`rounded-full px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${!showBrandImage ? "bg-white/20 text-white" : "text-white/60 hover:text-white"}`}
 									title="Show the live web screenshot"
 								>
 									Web
 								</button>
 								<button
 									type="button"
+									aria-pressed={showBrandImage}
 									onClick={() => setShowBrandImage(true)}
-									className={`rounded-full px-2 py-0.5 transition ${showBrandImage ? "bg-white/20 text-white" : "text-white/60 hover:text-white"}`}
+									className={`rounded-full px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${showBrandImage ? "bg-white/20 text-white" : "text-white/60 hover:text-white"}`}
 									title="Show the site's og:image brand preview"
 								>
 									Brand
@@ -882,10 +888,11 @@ function MonitorDetailInner() {
 							title="Re-scrape brand metadata and capture a new web preview"
 						>
 							<svg
-								className={`size-3 ${brandRefreshing || previewCapturing ? "animate-spin" : ""}`}
+								className={`size-3 ${brandRefreshing || previewCapturing ? "animate-spin motion-reduce:animate-none" : ""}`}
 								fill="none"
 								viewBox="0 0 24 24"
 								stroke="currentColor"
+								aria-hidden="true"
 							>
 								<path
 									strokeLinecap="round"
@@ -918,10 +925,11 @@ function MonitorDetailInner() {
 							>
 								Visit site ↗
 							</a>
-							<Link href={`/monitors/${monitor.id}/edit`}>
-								<Button type="button" variant="secondary" size="sm">
-									Edit
-								</Button>
+							<Link
+								href={`/monitors/${monitor.id}/edit`}
+								className={buttonClass({ variant: "secondary", size: "sm" })}
+							>
+								Edit
 							</Link>
 							<Button
 								size="sm"
@@ -1010,7 +1018,14 @@ function MonitorDetailInner() {
 								{monitor.enabled ? "active" : "paused"}
 							</Badge>
 							{workspaceId ? (
-								<img src={api.badgeUrl(workspaceId, monitor.id)} alt="status badge" className="h-5 rounded" loading="lazy" />
+								<img
+									src={api.badgeUrl(workspaceId, monitor.id)}
+									alt="status badge"
+									width={120}
+									height={20}
+									className="h-5 w-auto rounded"
+									loading="lazy"
+								/>
 							) : null}
 							{sseConnected ? <span className="h-2 w-2 rounded-full bg-[var(--semantic-success)] animate-pulse" title="live" /> : null}
 						</div>
@@ -1329,10 +1344,11 @@ function MonitorDetailInner() {
 									Delete this monitor
 								</ConfirmButton>
 								{latestTerminal.status === "failed" ? (
-									<Link href={`/monitors/${monitor.id}/edit`}>
-										<Button type="button" variant="secondary">
-											Edit &amp; retry
-										</Button>
+									<Link
+										href={`/monitors/${monitor.id}/edit`}
+										className={buttonClass({ variant: "secondary" })}
+									>
+										Edit &amp; retry
 									</Link>
 								) : null}
 							</div>
@@ -1392,7 +1408,7 @@ function MonitorDetailInner() {
 							<div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] pb-3">
 								<div className="flex flex-wrap items-center gap-2">
 									<span className="inline-flex items-center gap-1 text-[11px] font-bold uppercase tracking-wider text-[var(--primary)]">
-										<svg className="size-3.5" viewBox="0 0 24 24" fill="currentColor">
+										<svg className="size-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
 											<path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z" />
 										</svg>
 										AI Intelligence
@@ -1694,19 +1710,31 @@ function MonitorDetailInner() {
 												{r.status}
 											</Badge>
 										</td>
-										<td className="px-4 py-3 text-[var(--ink-muted)]">
+										<td className="px-4 py-3 tabular-nums text-[var(--ink-muted)]">
 											{r.http_status ?? "—"}
 										</td>
-										<td className="px-4 py-3 text-[var(--ink-muted)]">
+										<td className="px-4 py-3 tabular-nums text-[var(--ink-muted)]">
 											{r.latency_ms != null ? `${r.latency_ms}ms` : "—"}
 										</td>
-										<td className="max-w-xs truncate px-4 py-3 text-[var(--ink-muted)]">
+										<td
+											className="max-w-xs truncate px-4 py-3 text-[var(--ink-muted)]"
+											title={
+												r.error_message
+													? `${r.error_code ?? "error"} — ${r.error_message}`
+													: undefined
+											}
+										>
 											{r.error_code ?? "—"}
 										</td>
-										<td className="px-4 py-3 text-[var(--ink-subtle)]">
-											{r.finished_at
-												? new Date(r.finished_at).toLocaleString()
-												: "—"}
+										<td className="px-4 py-3 tabular-nums text-[var(--ink-subtle)]" suppressHydrationWarning>
+											<Link href={`/logs/${r.id}`} className="hover:text-[var(--primary)]">
+												{r.finished_at
+													? new Intl.DateTimeFormat(undefined, {
+															dateStyle: "medium",
+															timeStyle: "short",
+														}).format(new Date(r.finished_at))
+													: "View run"}
+											</Link>
 										</td>
 									</tr>
 								))}

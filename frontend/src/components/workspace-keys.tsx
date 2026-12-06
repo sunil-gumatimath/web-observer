@@ -192,7 +192,9 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           </div>
           <Input
             id="wk-llm-api-key"
+            name="llm_api_key"
             type="password"
+            spellCheck={false}
             placeholder={
               clearLlmKey
                 ? "(will be removed on save)"
@@ -223,7 +225,9 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           </div>
           <Input
             id="wk-resend-api-key"
+            name="resend_api_key"
             type="password"
+            spellCheck={false}
             placeholder={
               clearResendKey
                 ? "(will be removed on save)"
@@ -282,9 +286,13 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           </Select>
           {isCustomBase ? (
             <Input
+              name="custom_llm_api_base"
+              type="url"
+              autoComplete="off"
+              spellCheck={false}
               aria-label="Custom LLM base URL"
               className="mt-2"
-              placeholder="https://your-gateway.example.com/v1"
+              placeholder="https://your-gateway.example.com/v1…"
               value={llmBase}
               onChange={(e) => {
                 dirtyRef.current.llmBase = true;
@@ -323,9 +331,12 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           </Select>
           {isCustomModel ? (
             <Input
+              name="custom_llm_model"
+              autoComplete="off"
+              spellCheck={false}
               aria-label="Custom LLM model"
               className="mt-2"
-              placeholder="custom/model-name  e.g. openai/gpt-4o-mini"
+              placeholder="custom/model-name e.g. openai/gpt-4o-mini…"
               value={llmModel}
               onChange={(e) => {
                 dirtyRef.current.llmModel = true;
@@ -369,7 +380,11 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           <Label htmlFor="wk-email-from">Email from (sender)</Label>
           <Input
             id="wk-email-from"
-            placeholder="alerts@yourdomain.com"
+            name="email_from"
+            type="email"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="alerts@yourdomain.com…"
             value={emailFrom}
             onChange={(e) => {
               dirtyRef.current.emailFrom = true;

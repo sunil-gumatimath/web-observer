@@ -58,11 +58,11 @@ export function Logo({
   return (
     <span
       className={`inline-flex items-center gap-2.5 ${className}`}
-      aria-label="Web Observer"
     >
       <LogoIcon size={iconSize} />
-      {!compact ? (
+      {compact ? <span className="sr-only">Web Observer</span> : (
         <span
+          translate="no"
           className={`inline-flex items-baseline gap-1.5 select-none ${
             responsiveWordmark ? "hidden sm:inline-flex" : ""
           }`}
@@ -72,6 +72,7 @@ export function Logo({
             letterSpacing: "-0.02em",
           }}
         >
+          {responsiveWordmark ? <span className="sr-only sm:hidden">Web Observer</span> : null}
           <span className="text-[16px] font-[600] leading-none text-[var(--fg)]">
             web
           </span>
@@ -85,7 +86,7 @@ export function Logo({
             observer
           </span>
         </span>
-      ) : null}
+      )}
     </span>
   );
 }

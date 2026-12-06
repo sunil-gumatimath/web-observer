@@ -60,9 +60,21 @@ export default function ImportPage() {
 			} else {
 				let items: MonitorCreateInput[];
 				try {
-					const parsed = JSON.parse(jsonText);
-					items = Array.isArray(parsed) ? parsed : [parsed];
-				} catch {
+					const parsed: unknown = JSON.parse(jsonText);
+					if (Array.isArray(parsed)) {
+						if (parsed.some((item) => typeof item !== "object" || item === null || Array.isArray(item))) {
+							throw new Error("Invalid JSON: expected an array of monitor objects.");
+						}
+						items = parsed as MonitorCreateInput[];
+					} else if (typeof parsed === "object" && parsed !== null) {
+						items = [parsed as MonitorCreateInput];
+					} else {
+						throw new Error("Invalid JSON: expected an array of monitor objects.");
+					}
+				} catch (parseErr) {
+					if (parseErr instanceof Error && parseErr.message.startsWith("Invalid JSON:")) {
+						throw parseErr;
+					}
 					throw new Error(
 						"Invalid JSON: expected an array of monitor objects.",
 					);
@@ -112,6 +124,9 @@ export default function ImportPage() {
 							<Label htmlFor="csv">CSV</Label>
 							<Textarea
 								id="csv"
+								name="csv"
+								autoComplete="off"
+								spellCheck={false}
 								className="h-64 font-mono text-xs"
 								value={csvText}
 								onChange={(e) => setCsvText(e.target.value)}
@@ -122,6 +137,9 @@ export default function ImportPage() {
 							<Label htmlFor="json">JSON (array of monitor objects)</Label>
 							<Textarea
 								id="json"
+								name="json"
+								autoComplete="off"
+								spellCheck={false}
 								className="h-64 font-mono text-xs"
 								value={jsonText}
 								onChange={(e) => setJsonText(e.target.value)}

@@ -3,7 +3,7 @@
 import { cn } from "./ui";
 
 function Skeleton({ className, ...props }: React.HTMLAttributes<HTMLDivElement>) {
-  return <div suppressHydrationWarning className={cn("animate-pulse rounded-[4px] bg-[var(--surface-2)]", className)} {...props} />;
+  return <div suppressHydrationWarning className={cn("animate-pulse motion-reduce:animate-none rounded-[4px] bg-[var(--surface-2)]", className)} {...props} />;
 }
 
 export function SkeletonCard() {

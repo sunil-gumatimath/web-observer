@@ -17,11 +17,11 @@ export default function Error({
   }, [error]);
 
   return (
-    <div className="relative flex min-h-screen flex-col items-center justify-center gap-6 overflow-hidden px-4 py-12 text-center">
+    <main id="main-content" className="relative flex min-h-screen flex-col items-center justify-center gap-6 overflow-hidden px-4 py-12 text-center">
       <div className="pointer-events-none absolute inset-0 hero-grid" />
       <div className="relative z-10">
         <p className="eyebrow">Something went wrong</p>
-        <h1 className="mt-2 font-display text-3xl text-[var(--fg)]">
+        <h1 className="mt-2 font-display text-3xl text-balance text-[var(--fg)]">
           This page hit an error
         </h1>
         <p className="mx-auto mt-2 max-w-md text-sm text-[var(--muted)]">
@@ -39,6 +39,6 @@ export default function Error({
           </Link>
         </div>
       </div>
-    </div>
+    </main>
   );
 }

@@ -114,46 +114,54 @@ export default function InvitePage() {
   }
 
   return (
-    <main className="mx-auto mt-16 max-w-md px-4">
+    <main id="main-content" className="mx-auto mt-16 max-w-md px-4">
       {config.clerkEnabled ? <ClerkInviteSession onMe={setMe} /> : null}
       <Link href="/" className="text-sm font-semibold tracking-tight text-[var(--primary)] hover:opacity-80">
         Web Observer
       </Link>
 
       {done ? (
-        <Card className="mt-6 space-y-3 border-emerald-500/40">
-          <p className="text-sm text-emerald-700 dark:text-emerald-300">✓ {done}</p>
+        <Card className="mt-6 space-y-3 border-emerald-500/40" aria-live="polite">
+          <p className="text-sm text-emerald-700 dark:text-emerald-300">
+            <span aria-hidden="true">✓</span> {done}
+          </p>
           <p className="text-xs text-[var(--ink-subtle)]">Taking you to your dashboard…</p>
         </Card>
       ) : (
         <Card className="mt-6 space-y-4">
-          <h1 className="text-lg font-semibold text-[var(--ink)]">
+          <h1 className="text-lg font-semibold text-balance text-[var(--ink)]">
             {error ? "Invite unavailable" : `Join ${preview?.workspace_name ?? "this workspace"}?`}
           </h1>
           {error ? (
-            <p className="text-sm text-rose-600 dark:text-rose-400">{error}</p>
+            <p className="text-sm text-rose-600 dark:text-rose-400" aria-live="polite">{error}</p>
           ) : !preview ? (
-            <p className="text-sm text-[var(--ink-subtle)]">Loading…</p>
+            <p className="text-sm text-[var(--ink-subtle)]" aria-live="polite">Loading…</p>
           ) : (
             <>
               <p className="text-sm text-[var(--ink-muted)]">
                 You&apos;ll be added as <span className="font-medium">{preview.role}</span>.
               </p>
               {!me ? (
-                <p className="text-xs text-[var(--ink-subtle)]">
-                  You&apos;ll need to{" "}
-                  <Link
-                    className="text-[var(--primary)] underline"
-                    href={`/sign-in?redirect_url=/invite/${encodeURIComponent(token)}`}
-                  >
-                    sign in
-                  </Link>{" "}
-                  first.
-                </p>
-              ) : null}
-              <Button type="button" disabled={working} onClick={redeem} className="w-full">
-                {working ? "Accepting…" : "Accept invite"}
-              </Button>
+                <div className="space-y-3">
+                  <p className="text-xs text-[var(--ink-subtle)]">
+                    {config.clerkEnabled || config.devModeEnabled
+                      ? "You’ll need to sign in before accepting this invite."
+                      : "Authentication is not configured in this environment."}
+                  </p>
+                  {config.clerkEnabled ? (
+                    <Link
+                      className="btn-linear btn-linear-primary w-full"
+                      href={`/sign-in?redirect_url=/invite/${encodeURIComponent(token)}`}
+                    >
+                      Sign in to accept invite
+                    </Link>
+                  ) : null}
+                </div>
+              ) : (
+                <Button type="button" disabled={working} onClick={redeem} className="w-full">
+                  {working ? "Accepting…" : "Accept invite"}
+                </Button>
+              )}
             </>
           )}
         </Card>

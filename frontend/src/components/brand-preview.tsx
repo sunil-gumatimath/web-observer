@@ -170,8 +170,9 @@ export function ExpandableDescription({
       {expanded || overflows ? (
         <button
           type="button"
+          aria-expanded={expanded}
           onClick={() => setExpanded((v) => !v)}
-          className="mt-1 text-xs font-medium text-[var(--primary)] hover:opacity-80"
+          className="mt-1 rounded text-xs font-medium text-[var(--primary)] hover:opacity-80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
         >
           {expanded ? "Show less" : "View more"}
         </button>

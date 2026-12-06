@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	Badge,
 	Button,
+	buttonClass,
 	Card,
 	CategoryBadge,
 	EmptyState,
@@ -117,18 +118,44 @@ export default function AlertsPage() {
 		? readCache<Monitor[]>(cacheKeys.monitors(initialWs))?.data
 		: undefined;
 
+	const initialParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+	const rawFilter = initialParams?.get("tab");
+	const initialFilter: Filter =
+		rawFilter === "unread" || rawFilter === "noise" || rawFilter === "all"
+			? rawFilter
+			: "all";
+	const rawImpact = initialParams?.get("impact");
+	const initialImpact: ImpactFilter =
+		rawImpact === "high" || rawImpact === "medium" || rawImpact === "low" || rawImpact === "all"
+			? rawImpact
+			: "all";
+
 	const [workspaceId, setWorkspaceId] = useState<string | null>(initialWs);
 	const [alerts, setAlerts] = useState<AlertInboxItem[]>(
-		initialRawAlerts ? filterAlertsForTab(initialRawAlerts.data, "all") : [],
+		initialRawAlerts ? filterAlertsForTab(initialRawAlerts.data, initialFilter) : [],
 	);
 	const [monitors, setMonitors] = useState<Monitor[]>(initialMonitors ?? []);
 	const [summary, setSummary] = useState<AlertsSummary | null>(initialSummary);
-	const [filter, setFilter] = useState<Filter>("all");
-	const [query, setQuery] = useState("");
-	const [monitorFilter, setMonitorFilter] = useState<string>("all");
-	const [impactFilter, setImpactFilter] = useState<ImpactFilter>("all");
-	const [dateFrom, setDateFrom] = useState("");
-	const [dateTo, setDateTo] = useState("");
+	const [filter, setFilter] = useState<Filter>(initialFilter);
+	const [query, setQuery] = useState(() => initialParams?.get("q") ?? "");
+	const [monitorFilter, setMonitorFilter] = useState<string>(() => initialParams?.get("monitor") ?? "all");
+	const [impactFilter, setImpactFilter] = useState<ImpactFilter>(initialImpact);
+	const [dateFrom, setDateFrom] = useState(() => initialParams?.get("from") ?? "");
+	const [dateTo, setDateTo] = useState(() => initialParams?.get("to") ?? "");
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const params = new URLSearchParams();
+		if (filter !== "all") params.set("tab", filter);
+		if (query.trim()) params.set("q", query.trim());
+		if (monitorFilter !== "all") params.set("monitor", monitorFilter);
+		if (impactFilter !== "all") params.set("impact", impactFilter);
+		if (dateFrom) params.set("from", dateFrom);
+		if (dateTo) params.set("to", dateTo);
+		const qs = params.toString();
+		const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
+		window.history.replaceState(null, "", nextUrl);
+	}, [filter, query, monitorFilter, impactFilter, dateFrom, dateTo]);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(!initialRawAlerts);
 	const [busy, setBusy] = useState(false);
@@ -221,10 +248,8 @@ export default function AlertsPage() {
 	// Client-side search + filters applied on top of the fetched inbox.
 	const visibleAlerts = useMemo(() => {
 		const q = query.trim().toLowerCase();
-		const fromMs = dateFrom ? new Date(dateFrom).getTime() : null;
-		const toMs = dateTo
-			? new Date(dateTo).getTime() + 24 * 60 * 60 * 1000 - 1
-			: null;
+		const fromMs = dateFrom ? new Date(`${dateFrom}T00:00:00`).getTime() : null;
+		const toMs = dateTo ? new Date(`${dateTo}T23:59:59.999`).getTime() : null;
 		return alerts.filter((a) => {
 			if (monitorFilter !== "all" && a.monitor_id !== monitorFilter)
 				return false;
@@ -254,7 +279,12 @@ export default function AlertsPage() {
 	async function markRead(alert: AlertInboxItem, isRead = true) {
 		if (!workspaceId) return;
 		const prev = alerts;
+		const prevSummary = summary;
+		const delta = alert.is_read === isRead ? 0 : isRead ? -1 : 1;
 		setAlerts((list) => list.map((a) => (a.id === alert.id ? { ...a, is_read: isRead } : a)));
+		if (delta !== 0) {
+			setSummary((s) => (s ? { ...s, unread: Math.max(0, s.unread + delta) } : s));
+		}
 		setError(null);
 		try {
 			await api.markChangeRead(workspaceId, alert.id, isRead);
@@ -263,6 +293,7 @@ export default function AlertsPage() {
 			toast.success(isRead ? "Marked as read" : "Marked as unread", alert.monitor_name);
 		} catch (e) {
 			setAlerts(prev);
+			setSummary(prevSummary);
 			const msg = e instanceof Error ? e.message : "Failed to update read state";
 			setError(msg);
 			toast.error("Could not update alert", msg);
@@ -546,16 +577,16 @@ export default function AlertsPage() {
 						action={
 							monitors.length > 0 ? (
 								<div className="flex flex-wrap items-center justify-center gap-2">
-									<Link href="/monitors">
-										<Button type="button">View monitors ({monitors.length})</Button>
+									<Link href="/monitors" className={buttonClass()}>
+										View monitors ({monitors.length})
 									</Link>
-									<Link href="/monitors/new">
-										<Button type="button" variant="secondary">Create another monitor</Button>
+									<Link href="/monitors/new" className={buttonClass({ variant: "secondary" })}>
+										Create another monitor
 									</Link>
 								</div>
 							) : (
-								<Link href="/monitors/new">
-									<Button type="button">Create a monitor</Button>
+								<Link href="/monitors/new" className={buttonClass()}>
+									Create a monitor
 								</Link>
 							)
 						}
@@ -576,8 +607,8 @@ export default function AlertsPage() {
 							}
 							action={
 								<div className="flex flex-wrap items-center justify-center gap-2">
-									<Link href={`/monitors/${monitorFilter}`}>
-										<Button type="button">View monitor details</Button>
+									<Link href={`/monitors/${monitorFilter}`} className={buttonClass()}>
+										View monitor details
 									</Link>
 									<Button
 										type="button"
@@ -626,7 +657,8 @@ export default function AlertsPage() {
 						return (
 							<Card
 								key={a.id}
-								className={`transition-all ${
+								style={{ contentVisibility: "auto", containIntrinsicSize: "0 120px" }}
+								className={`transition-colors ${
 									a.is_read
 										? "!p-0 border border-[var(--hairline)]"
 										: "!p-0 border border-[var(--hairline-strong)] bg-[var(--surface-2)]/40"
@@ -733,10 +765,11 @@ export default function AlertsPage() {
 										</Button>
 
 										{/* Direct link to detail page */}
-										<Link href={`/changes/${a.id}`}>
-											<Button type="button" size="sm" variant="ghost" className="text-xs">
-												Full page ↗
-											</Button>
+										<Link
+											href={`/changes/${a.id}`}
+											className={buttonClass({ size: "sm", variant: "ghost", className: "text-xs" })}
+										>
+											Full page ↗
 										</Link>
 									</div>
 								</div>

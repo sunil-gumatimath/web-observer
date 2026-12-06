@@ -115,11 +115,11 @@ export function ActivityCard({
 							`No changes detected in the last ${range} days.`
 						) : (
 							<>
-								<span className="text-lg font-semibold text-[var(--fg)]">{view.total}</span>{" "}
+								<span className="text-lg font-semibold tabular-nums text-[var(--fg)]">{view.total}</span>{" "}
 								change{view.total === 1 ? "" : "s"} in the last {range} days
 								{pct !== null ? (
 									<span
-										className={`ml-2 text-xs font-medium ${pct >= 0 ? "text-[var(--semantic-success)]" : "text-[var(--danger)]"}`}
+										className={`ml-2 text-xs font-medium tabular-nums ${pct >= 0 ? "text-[var(--semantic-success)]" : "text-[var(--danger)]"}`}
 									>
 										{pct >= 0 ? "+" : ""}
 										{pct}% vs prior {range}d
@@ -129,7 +129,7 @@ export function ActivityCard({
 						)}
 					</p>
 					{view.total > 0 ? (
-						<p className="mt-0.5 text-xs text-[var(--muted)]">
+						<p className="mt-0.5 text-xs tabular-nums text-[var(--muted)]">
 							≈{avg < 10 && avg !== Math.round(avg) ? avg.toFixed(1) : Math.round(avg)}/day
 							{peak ? ` · peak ${peak.label} (${peak.total})` : ""}
 							{!view.fromServer ? " · live breakdown unavailable" : ""}
@@ -154,7 +154,7 @@ export function ActivityCard({
 									setLoading(true);
 								}
 							}}
-							className={`rounded-[4px] px-2 py-0.5 text-xs font-medium transition-colors ${
+							className={`rounded-[4px] px-2 py-0.5 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] ${
 								range === r
 									? "bg-[var(--surface-2)] text-[var(--fg)] border border-[var(--hairline-strong)]"
 									: "text-[var(--muted)] hover:text-[var(--fg)]"
@@ -178,8 +178,10 @@ export function ActivityCard({
 						return (
 							<div
 								key={d.date}
+								tabIndex={0}
+								aria-label={tooltipFor(d.label, d.total, d.byCategory)}
 								title={tooltipFor(d.label, d.total, d.byCategory)}
-								className={`flex-1 overflow-hidden rounded-sm transition-all ${
+								className={`flex-1 overflow-hidden rounded-sm transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] ${
 									isPeak ? "ring-1 ring-[var(--primary)] ring-offset-1 ring-offset-transparent" : ""
 								}`}
 								style={{ height: `${8 + (d.total / max) * 56}px`, minWidth: 3 }}

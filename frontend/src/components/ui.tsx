@@ -146,7 +146,8 @@ export function Card({
 	children,
 	className,
 	hover = false,
-}: {
+	...props
+}: React.HTMLAttributes<HTMLDivElement> & {
 	children: ReactNode;
 	className?: string;
 	hover?: boolean;
@@ -159,6 +160,7 @@ export function Card({
 				className,
 			)}
 			suppressHydrationWarning
+			{...props}
 		>
 			{children}
 		</div>
@@ -243,7 +245,7 @@ export function PageHeader({
 	return (
 		<div className="mb-8 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
 			<div className="min-w-0">
-				<h1 className="font-display text-2xl font-semibold tracking-tight text-[var(--fg)] sm:text-3xl">
+				<h1 className="font-display text-2xl font-semibold text-balance tracking-tight text-[var(--fg)] sm:text-3xl">
 					{title}
 				</h1>
 				{description ? (
@@ -282,6 +284,7 @@ export function EmptyState({
 						viewBox="0 0 24 24"
 						stroke="currentColor"
 						strokeWidth={1.5}
+						aria-hidden="true"
 					>
 						<path
 							strokeLinecap="round"
@@ -310,6 +313,7 @@ export function ErrorBox({ message }: { message: string }) {
 				viewBox="0 0 24 24"
 				stroke="currentColor"
 				strokeWidth={2}
+				aria-hidden="true"
 			>
 				<path
 					strokeLinecap="round"
@@ -334,6 +338,7 @@ export function SuccessBox({ message }: { message: string }) {
 				viewBox="0 0 24 24"
 				stroke="currentColor"
 				strokeWidth={2}
+				aria-hidden="true"
 			>
 				<path
 					strokeLinecap="round"
@@ -364,11 +369,14 @@ export function Spinner({
 
 	return (
 		<div
+			role="status"
+			aria-live="polite"
 			className="flex flex-col items-center justify-center gap-3 py-16"
 			suppressHydrationWarning
 		>
 			<div
-				className="h-6 w-6 animate-spin rounded-full border-2 border-[var(--hairline-strong)] border-t-[var(--primary)]"
+				className="h-6 w-6 animate-spin motion-reduce:animate-none rounded-full border-2 border-[var(--hairline-strong)] border-t-[var(--primary)]"
+				aria-hidden="true"
 				suppressHydrationWarning
 			/>
 			<p
@@ -400,7 +408,7 @@ export function StatCard({
 	return (
 		<Card className="relative overflow-hidden">
 			<p className="section-label">{label}</p>
-			<p className="mt-2 font-display text-2xl font-semibold tracking-tight text-[var(--fg)]">
+			<p className="mt-2 font-display text-2xl font-semibold tabular-nums tracking-tight text-[var(--fg)]">
 				{value}
 			</p>
 			{hint ? (
@@ -409,7 +417,7 @@ export function StatCard({
 			{pct != null ? (
 				<div className="mt-3 h-1 overflow-hidden rounded-full bg-[var(--surface-3)]">
 					<div
-						className="h-full rounded-full bg-[var(--primary)] transition-all"
+						className="h-full rounded-full bg-[var(--primary)] transition-[width] motion-reduce:transition-none"
 						style={{ width: `${pct}%` }}
 					/>
 				</div>

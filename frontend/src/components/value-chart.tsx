@@ -51,16 +51,19 @@ export function ValueChart({ points }: { points: ValuePoint[] }) {
 	return (
 		<div>
 			<div className="mb-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
-				<span className="text-2xl font-semibold tracking-tight text-[var(--fg)]">
+				<span className="text-2xl font-semibold tabular-nums tracking-tight text-[var(--fg)]">
 					{geom.last.value}
 				</span>
 				<span
-					className={`text-sm font-medium ${up ? "text-[var(--semantic-success)]" : "text-[var(--danger)]"}`}
+					className={`text-sm font-medium tabular-nums ${up ? "text-[var(--semantic-success)]" : "text-[var(--danger)]"}`}
+					suppressHydrationWarning
 				>
 					{up ? "▲" : "▼"} {Math.abs(delta).toFixed(2)} since{" "}
-					{new Date(geom.first.t).toLocaleDateString()}
+					{new Intl.DateTimeFormat(undefined, { dateStyle: "medium" }).format(
+						new Date(geom.first.t),
+					)}
 				</span>
-				<span className="text-xs text-[var(--ink-subtle)]">
+				<span className="text-xs tabular-nums text-[var(--ink-subtle)]">
 					{points.length} points · low {geom.lo} · high {geom.hi}
 				</span>
 			</div>

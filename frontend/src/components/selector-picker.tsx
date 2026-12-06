@@ -402,7 +402,7 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 
 	return (
 		<div
-			className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4"
+			className="fixed inset-0 z-50 flex items-center justify-center overscroll-contain bg-black/60 p-4"
 			onClick={onClose}
 			role="dialog"
 			aria-modal="true"
@@ -419,21 +419,31 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 						type="button"
 						onClick={onClose}
 						aria-label="Close picker"
-						className="rounded-[6px] px-2 py-1 text-xl leading-none text-[var(--ink-subtle)] hover:text-[var(--ink)] hover:bg-[var(--surface-2)]"
+						className="rounded-[6px] px-2 py-1 text-xl leading-none text-[var(--ink-subtle)] hover:text-[var(--ink)] hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
 					>
 						×
 					</button>
 				</div>
 
-				<div className="space-y-3 overflow-y-auto px-5 py-4">
+				<div className="space-y-3 overflow-y-auto overscroll-contain px-5 py-4">
 					<div>
 						<Label htmlFor="picker-url">Page URL</Label>
 						<div className="flex gap-2">
 							<Input
 								id="picker-url"
+								name="picker_url"
+								type="url"
+								autoComplete="off"
+								spellCheck={false}
 								value={url}
 								onChange={(e) => setUrl(e.target.value)}
-								placeholder="https://example.com/jobs"
+								onKeyDown={(e) => {
+									if (e.key === "Enter") {
+										e.preventDefault();
+										void loadPreview();
+									}
+								}}
+								placeholder="https://example.com/jobs…"
 							/>
 							<Button type="button" onClick={loadPreview} disabled={loading}>
 								{loading ? "Loading…" : html ? "Reload" : "Load preview"}
@@ -448,13 +458,20 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 							<p className="text-xs text-[var(--ink-subtle)]">
 								Hover to highlight, click to select. Preview of{" "}
 								<code className="break-all">{finalUrl}</code>
-								{truncated ? " (page truncated to first 1MB)" : ""}.
+								{truncated ? " (page truncated to first 1\u00A0MB)" : ""}.
 							</p>
 							<div
 								ref={previewRef}
+								tabIndex={0}
+								aria-label="Rendered page preview for element selection"
 								onMouseOver={onHover}
 								onMouseOut={clearHover}
 								onClickCapture={onPreviewInteract}
+								onKeyDown={(e) => {
+									if (e.key === "Enter" || e.key === " ") {
+										onPreviewInteract(e as unknown as React.MouseEvent<HTMLDivElement>);
+									}
+								}}
 								onSubmit={stopSubmit}
 								className="max-h-[45vh] overflow-auto rounded-[8px] border border-[var(--hairline)] bg-[var(--canvas)] p-4 text-[var(--ink)]"
 							/>

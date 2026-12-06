@@ -227,6 +227,21 @@ export default function EditMonitorPage() {
 		};
 	}, [url, lookupBrand, mode]);
 
+	useEffect(() => {
+		if (!monitor || saving) return;
+		const isDirty =
+			name.trim() !== monitor.name ||
+			url.trim() !== monitor.url ||
+			(cssSelector ?? "") !== (monitor.css_selector ?? "");
+		if (!isDirty) return;
+		const onBeforeUnload = (e: BeforeUnloadEvent) => {
+			e.preventDefault();
+			e.returnValue = "";
+		};
+		window.addEventListener("beforeunload", onBeforeUnload);
+		return () => window.removeEventListener("beforeunload", onBeforeUnload);
+	}, [monitor, name, url, cssSelector, saving]);
+
 	async function onSubmit(e: FormEvent) {
 		e.preventDefault();
 		if (!workspaceId) return;
@@ -234,17 +249,20 @@ export default function EditMonitorPage() {
 		const intervalProblem = intervalError(interval, minInterval);
 		if (intervalProblem) {
 			setError(intervalProblem);
+			document.getElementById("interval")?.focus();
 			return;
 		}
 		const timeoutProblem = timeoutError(timeoutRaw, { allowEmpty: true });
 		if (timeoutProblem) {
 			setError(timeoutProblem);
+			document.getElementById("timeoutSeconds")?.focus();
 			return;
 		}
 		const timeout = timeoutRaw.trim() ? parseTimeout(timeoutRaw) : null;
 		const finalUrl = normalizeUrl(url, mode);
 		if (!finalUrl) {
 			setError("A valid URL is required.");
+			document.getElementById("url")?.focus();
 			return;
 		}
 		const needsPath = requiresSelector(mode);
@@ -254,6 +272,7 @@ export default function EditMonitorPage() {
 					? "List items mode requires a CSS selector."
 					: "JSON field mode requires a JSON path.",
 			);
+			document.getElementById("listSelector")?.focus();
 			return;
 		}
 		setSaving(true);
@@ -262,7 +281,7 @@ export default function EditMonitorPage() {
 			const ignore = parseLinesInput(ignoreSelectors);
 			const ignoreRegex = parseLinesInput(ignoreRegexes);
 			await api.updateMonitor(workspaceId, monitorId, {
-				name,
+				name: name.trim() || monitor?.name || "",
 				url: finalUrl,
 				mode,
 				css_selector: cssSelector || null,
@@ -305,6 +324,8 @@ export default function EditMonitorPage() {
 						<Label htmlFor="name">Name</Label>
 						<Input
 							id="name"
+							name="name"
+							autoComplete="off"
 							required
 							value={name}
 							onChange={(e) => setName(e.target.value)}
@@ -315,7 +336,7 @@ export default function EditMonitorPage() {
 							<Label htmlFor="url">URL</Label>
 							{brandLoading ? (
 								<span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--primary)]">
-									<svg className="size-3 animate-spin" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+									<svg className="size-3 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
 										<circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
 										<path d="M12 2a10 10 0 0 1 10 10" />
 									</svg>
@@ -325,12 +346,15 @@ export default function EditMonitorPage() {
 						</div>
 						<Input
 							id="url"
+							name="url"
+							autoComplete="off"
+							spellCheck={false}
 							required
 							type="text"
 							value={url}
 							onBlur={() => lookupBrand()}
 							onChange={(e) => setUrl(e.target.value)}
-							placeholder={isReadmeMode(mode) ? "owner/repo  or  https://github.com/owner/repo" : undefined}
+							placeholder={isReadmeMode(mode) ? "owner/repo or https://github.com/owner/repo…" : undefined}
 						/>
 						{isReadmeMode(mode) ? (
 							<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
@@ -376,6 +400,8 @@ export default function EditMonitorPage() {
 										<img
 											src={heroSrc}
 											alt="Website thumbnail preview"
+											width={800}
+											height={240}
 											referrerPolicy="no-referrer"
 											onError={() => setBrandHeroIdx((i) => i + 1)}
 											className="max-h-48 w-full object-cover object-top"
@@ -438,6 +464,9 @@ export default function EditMonitorPage() {
 						<Label htmlFor="tz">Timezone</Label>
 						<Input
 							id="tz"
+							name="timezone"
+							autoComplete="off"
+							spellCheck={false}
 							value={timezone}
 							onChange={(e) => setTimezone(e.target.value)}
 						/>
@@ -522,6 +551,9 @@ export default function EditMonitorPage() {
 							<Label htmlFor="listSelector">{selectorLabel(mode)}</Label>
 							<Input
 								id="listSelector"
+								name="css_selector"
+								autoComplete="off"
+								spellCheck={false}
 								required={requiresSelector(mode)}
 								value={cssSelector ?? ""}
 								onChange={(e) => setCssSelector(e.target.value || null)}

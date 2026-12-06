@@ -17,6 +17,7 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
   const [members, setMembers] = useState<WorkspaceMemberRow[]>(initialMembers ?? []);
   const [loading, setLoading] = useState(false);
   const [updatingId, setUpdatingId] = useState<string | null>(null);
+  const [removingId, setRemovingId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
@@ -68,6 +69,7 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
   }
 
   async function handleRemove(userId: string) {
+    setRemovingId(userId);
     setErr(null);
     setMsg(null);
     try {
@@ -81,6 +83,8 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
       setMsg("Member removed from workspace.");
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to remove member");
+    } finally {
+      setRemovingId(null);
     }
   }
 
@@ -136,6 +140,8 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
                 <div className="flex items-center gap-2">
                   <div className="w-28">
                     <Select
+                      name={`member_role_${m.user_id}`}
+                      aria-label={`Role for ${m.email || m.user_id}`}
                       value={m.role}
                       disabled={updatingId === m.user_id}
                       onChange={(e) => handleRoleChange(m.user_id, e.target.value)}
@@ -151,6 +157,7 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
                   <ConfirmButton
                     variant="danger"
                     size="sm"
+                    busy={removingId === m.user_id}
                     confirmLabel="Remove"
                     title="Remove member?"
                     body={`Are you sure you want to remove ${m.email || "this member"} from the workspace?`}

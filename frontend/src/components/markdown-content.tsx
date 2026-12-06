@@ -155,6 +155,8 @@ export function MarkdownContent({
 				<img
 					src={resolved}
 					alt={alt || ""}
+					width={800}
+					height={450}
 					loading="lazy"
 					className="my-3 max-h-96 w-auto max-w-full rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] object-contain"
 				/>
@@ -163,6 +165,7 @@ export function MarkdownContent({
 		input: (props) => (
 			<input
 				{...props}
+				aria-label={props["aria-label"] ?? "Task item"}
 				disabled
 				className="mr-1.5 h-3.5 w-3.5 accent-[var(--primary)]"
 			/>

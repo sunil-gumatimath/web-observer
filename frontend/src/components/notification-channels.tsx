@@ -31,6 +31,7 @@ export function NotificationChannelsPanel({
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(!initialChannels);
 	const [busyId, setBusyId] = useState<string | null>(null);
+	const [testingId, setTestingId] = useState<string | null>(null);
 	const [adding, setAdding] = useState(false);
 	const [testMsg, setTestMsg] = useState<string | null>(null);
 
@@ -90,6 +91,7 @@ export function NotificationChannelsPanel({
 
 	async function test(channel: NotificationChannel) {
 		setBusyId(channel.id);
+		setTestingId(channel.id);
 		setError(null);
 		setTestMsg(null);
 		try {
@@ -102,6 +104,7 @@ export function NotificationChannelsPanel({
 			toast.error("Failed to send test", msg);
 		} finally {
 			setBusyId(null);
+			setTestingId(null);
 		}
 	}
 
@@ -163,13 +166,12 @@ export function NotificationChannelsPanel({
 									disabled={busyId === c.id}
 									onClick={() => test(c)}
 								>
-									{busyId === c.id ? "Sending…" : "Send test"}
+									{testingId === c.id ? "Sending…" : "Send test"}
 								</Button>
 								<ConfirmButton
 									variant="danger"
 									size="sm"
 									busy={busyId === c.id}
-									error={error}
 									onConfirm={() => remove(c)}
 									title={`Remove ${c.type} channel?`}
 									body="This channel will immediately stop receiving change alerts."
@@ -193,6 +195,7 @@ export function NotificationChannelsPanel({
 						<Label htmlFor="ctype">Channel type</Label>
 						<Select
 							id="ctype"
+							name="channel_type"
 							value={type}
 							onChange={(e) =>
 								setType(e.target.value as "email" | "slack" | "discord")
@@ -209,14 +212,17 @@ export function NotificationChannelsPanel({
 						</Label>
 						<Input
 							id="addr"
+							name="channel_address"
 							required
 							type={type === "email" ? "email" : "url"}
+							autoComplete={type === "email" ? "email" : "off"}
+							spellCheck={false}
 							value={address}
 							onChange={(e) => setAddress(e.target.value)}
 							placeholder={
 								type === "email"
-									? "alerts@company.com"
-									: "https://hooks.slack.com/services/..."
+									? "alerts@company.com…"
+									: "https://hooks.slack.com/services/…"
 							}
 						/>
 					</div>

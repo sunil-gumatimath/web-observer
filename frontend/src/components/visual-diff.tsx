@@ -141,6 +141,8 @@ export function VisualDiff({
             <img
               src={withAttempt(after)}
               alt={`${alt} after`}
+              width={1200}
+              height={800}
               draggable={false}
               ref={checkAfterRef}
               onError={() => setFailedSrc(after)}
@@ -154,6 +156,8 @@ export function VisualDiff({
               <img
                 src={withAttempt(before)}
                 alt=""
+                width={1200}
+                height={800}
                 draggable={false}
                 ref={checkBeforeRef}
                 onError={() => setFailedSrc(before)}
@@ -194,6 +198,7 @@ export function VisualDiff({
 
         <input
           type="range"
+          name="comparison_position"
           min={0}
           max={100}
           step={1}
@@ -201,7 +206,7 @@ export function VisualDiff({
           onChange={(e) => setPos(Math.min(100, Math.max(0, Number(e.target.value))))}
           aria-label="Comparison position"
           aria-valuetext={`${Math.round(clamped)} percent before`}
-          className="absolute bottom-2 left-1/2 w-1/2 -translate-x-1/2 accent-[var(--primary)]"
+          className="absolute bottom-2 left-1/2 w-1/2 -translate-x-1/2 accent-[var(--primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
         />
       </div>
       {beforeCaption || afterCaption ? (
