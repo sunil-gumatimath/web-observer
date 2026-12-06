@@ -309,7 +309,8 @@ def build_visual_diff_png(prev_png: bytes, new_png: bytes) -> bytes | None:
         diff = ImageChops.difference(im1, im2)
         r_ch, g_ch, b_ch = diff.split()
         max_diff = ImageChops.lighter(r_ch, ImageChops.lighter(g_ch, b_ch))
-        mask = max_diff.point(lambda px: 175 if px > 12 else 0)
+        diff_lut = [175 if i > 12 else 0 for i in range(256)]
+        mask = max_diff.point(diff_lut)
         if mask.getbbox() is None:
             return None
 

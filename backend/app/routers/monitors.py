@@ -2039,7 +2039,12 @@ def get_change(
         if region_change is not None:
             diff = region_change[1]
         else:
-            ahash_threshold, phash_threshold = _visual_thresholds(monitor, get_settings())
+            settings = get_settings()
+            if monitor is not None:
+                ahash_threshold, phash_threshold = _visual_thresholds(monitor, settings)
+            else:
+                ahash_threshold = settings.visual_ahash_threshold
+                phash_threshold = settings.visual_phash_threshold
             _v_summary, v_diff = visual_diff_summary(
                 prev_text,
                 new_text,

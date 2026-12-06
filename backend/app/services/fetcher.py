@@ -117,9 +117,6 @@ def _pinned_stream(
     ips = resolve_and_validate(url, resolve_dns=True)
     hostname = urlparse(url).hostname or ""
     last_exc: BaseException | None = None
-    stream_kwargs: dict[str, object] = {"follow_redirects": False}
-    if content is not None:
-        stream_kwargs["content"] = content
     for ip in ips:
         transport = PinnedIPTransport(pinned_ip=ip, server_hostname=hostname)
         client = httpx.Client(
@@ -131,13 +128,21 @@ def _pinned_stream(
         with client:
             try:
                 if hasattr(client, "stream"):
-                    with client.stream(method, url, **stream_kwargs) as response:
+                    if content is not None:
+                        with client.stream(
+                            method, url, follow_redirects=False, content=content
+                        ) as response:
+                            yield response
+                            return
+                    with client.stream(method, url, follow_redirects=False) as response:
                         yield response
                         return
                 if method == "GET" and content is None:
                     yield client.get(url, follow_redirects=False)
+                elif content is not None:
+                    yield client.request(method, url, follow_redirects=False, content=content)
                 else:
-                    yield client.request(method, url, **stream_kwargs)
+                    yield client.request(method, url, follow_redirects=False)
                 return
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 last_exc = exc
