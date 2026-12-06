@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import logging
 import re
 import unicodedata
+from typing import Any
 
 import regex
 from selectolax.parser import HTMLParser
@@ -36,6 +38,27 @@ _BLANK_RE = re.compile(r"\n{3,}")
 _WS_ONLY_LINE_RE = re.compile(r"^[ \t]+$", re.MULTILINE)
 
 
+def _decompose_ignore_selectors(
+    tree: HTMLParser, ignore_selectors: list[str] | None, *, strict: bool = True
+) -> None:
+    """Remove elements matching user-configured ignore selectors from *tree*."""
+    for selector in ignore_selectors or []:
+        if not selector or not str(selector).strip():
+            continue
+        try:
+            for node in tree.css(str(selector).strip()):
+                node.decompose()
+        except Exception as exc:  # noqa: BLE001
+            if not strict:
+                logger.warning(
+                    "invalid_ignore_selector_skipped selector=%s error=%s", selector, exc
+                )
+                continue
+            raise ExtractionError(
+                "extraction_failed", f"Invalid ignore selector: {selector}"
+            ) from exc
+
+
 def extract_text(
     html: str,
     *,
@@ -47,22 +70,49 @@ def extract_text(
         node.decompose()
 
     # User-configured ignore selectors (noise reduction)
-    for selector in ignore_selectors or []:
-        if not selector or not str(selector).strip():
-            continue
-        try:
-            for node in tree.css(str(selector).strip()):
-                node.decompose()
-        except Exception as exc:  # noqa: BLE001
-            raise ExtractionError(
-                "extraction_failed", f"Invalid ignore selector: {selector}"
-            ) from exc
+    _decompose_ignore_selectors(tree, ignore_selectors)
 
     body = tree.body
     raw = body.text(separator="\n", strip=True) if body else tree.text(separator="\n", strip=True)
 
     text = normalize_text(raw)
     return apply_ignore_regexes(text, ignore_regexes or [])
+
+
+_PLAIN_TEXT_MIME_TYPES = frozenset(
+    {
+        "text/plain",
+        "text/markdown",
+        "text/x-markdown",
+        "text/csv",
+        "text/tab-separated-values",
+        "text/yaml",
+        "application/yaml",
+        "application/x-yaml",
+    }
+)
+
+
+def is_plain_text_content_type(content_type: str | None) -> bool:
+    """Return True when *content_type* is a line-oriented text format (not HTML)."""
+    mime = (content_type or "").split(";", 1)[0].strip().lower()
+    return mime in _PLAIN_TEXT_MIME_TYPES
+
+
+def extract_plain_text(
+    text: str,
+    *,
+    ignore_regexes: list[str] | None = None,
+) -> str:
+    """Normalize raw plain-text / Markdown / YAML / CSV without HTML parsing."""
+    cleaned = apply_ignore_regexes(
+        normalize_markdown_text(text),
+        ignore_regexes or [],
+        preserve_markdown=True,
+    )
+    if not cleaned.strip():
+        raise ExtractionError("extraction_failed", "No readable plain-text content extracted")
+    return cleaned
 
 
 # Runtime defense-in-depth for stored regexes (schemas already validate new
@@ -116,46 +166,16 @@ def apply_ignore_regexes(text: str, patterns: list[str], *, preserve_markdown: b
     return normalize_markdown_text(text) if preserve_markdown else normalize_text(text)
 
 
-def extract_markdown(
-    html: str,
+def _fragment_to_markdown(
+    fragment_html: str,
     *,
-    ignore_selectors: list[str] | None = None,
     ignore_regexes: list[str] | None = None,
 ) -> str:
-    """Convert a page to readable Markdown for ``page_content`` monitors.
-
-    Unlike :func:`extract_text` (which flattens the DOM to bare text), this
-    preserves headings, links, lists, emphasis and images so the line-level
-    diff (``unified_diff``) reads like a document diff rather than a wall of
-    plain text. Same noise-reduction hooks as :func:`extract_text`.
-    """
-    tree = HTMLParser(html)
-    for node in tree.css("script, style, noscript, template"):
-        node.decompose()
-    _strip_boilerplate(tree)
-
-    for selector in ignore_selectors or []:
-        if not selector or not str(selector).strip():
-            continue
-        try:
-            for node in tree.css(str(selector).strip()):
-                node.decompose()
-        except Exception as exc:  # noqa: BLE001
-            raise ExtractionError(
-                "extraction_failed", f"Invalid ignore selector: {selector}"
-            ) from exc
-
-    body = tree.body
-    body_html = (body.html if body else str(tree)) or ""
+    """Convert already-cleaned HTML markup to normalized Markdown."""
     if markdownify is None:
-        raw = extract_text(
-            body_html,
-            ignore_selectors=ignore_selectors,
-            ignore_regexes=ignore_regexes,
-        )
-        return raw
+        return extract_text(fragment_html, ignore_regexes=ignore_regexes)
     md_text = markdownify(
-        body_html,
+        fragment_html,
         heading_style="ATX",
         bullets="-",
         convert=[
@@ -192,6 +212,63 @@ def extract_markdown(
     )
     text = normalize_text(md_text)
     return apply_ignore_regexes(text, ignore_regexes or [])
+
+
+def extract_markdown(
+    html: str,
+    *,
+    ignore_selectors: list[str] | None = None,
+    ignore_regexes: list[str] | None = None,
+) -> str:
+    """Convert a page to readable Markdown for ``page_content`` monitors.
+
+    Unlike :func:`extract_text` (which flattens the DOM to bare text), this
+    preserves headings, links, lists, emphasis and images so the line-level
+    diff (``unified_diff``) reads like a document diff rather than a wall of
+    plain text. Same noise-reduction hooks as :func:`extract_text`.
+    """
+    tree = HTMLParser(html)
+    for node in tree.css("script, style, noscript, template"):
+        node.decompose()
+    _strip_boilerplate(tree)
+    _decompose_ignore_selectors(tree, ignore_selectors)
+
+    body = tree.body
+    body_html = (body.html if body else str(tree)) or ""
+    return _fragment_to_markdown(body_html, ignore_regexes=ignore_regexes)
+
+
+def extract_selector_markdown(
+    html: str,
+    css_selector: str,
+    *,
+    ignore_selectors: list[str] | None = None,
+    ignore_regexes: list[str] | None = None,
+) -> str:
+    """Extract only elements matching *css_selector* as readable Markdown.
+
+    Boilerplate stripping is intentionally skipped when a user explicitly
+    scopes ``page_content`` to a CSS selector so targets inside ``<header>``,
+    ``<aside>``, ``<nav>``, or ``<footer>`` remain reachable.
+    """
+    selector = (css_selector or "").strip()
+    if not selector:
+        raise ExtractionError("extraction_failed", "css_selector must not be blank")
+
+    tree = HTMLParser(html)
+    for node in tree.css("script, style, noscript, template"):
+        node.decompose()
+    _decompose_ignore_selectors(tree, ignore_selectors)
+
+    try:
+        nodes = tree.css(selector)
+    except Exception as exc:  # noqa: BLE001
+        raise ExtractionError("extraction_failed", f"Invalid CSS selector: {selector}") from exc
+    if not nodes:
+        raise ExtractionError("selector_not_found", f"CSS selector matched nothing: {selector}")
+
+    fragment_html = "\n".join(node.html or "" for node in nodes)
+    return _fragment_to_markdown(fragment_html, ignore_regexes=ignore_regexes)
 
 
 def normalize_text(text: str) -> str:
@@ -294,16 +371,7 @@ def extract_main_markdown(
     for node in tree.css("script, style, noscript, template"):
         node.decompose()
     _strip_boilerplate(tree)
-    for selector in ignore_selectors or []:
-        if not selector or not str(selector).strip():
-            continue
-        try:
-            for node in tree.css(str(selector).strip()):
-                node.decompose()
-        except Exception as exc:  # noqa: BLE001
-            raise ExtractionError(
-                "extraction_failed", f"Invalid ignore selector: {selector}"
-            ) from exc
+    _decompose_ignore_selectors(tree, ignore_selectors)
     cleaned = tree.html or html
 
     try:
@@ -348,6 +416,22 @@ _SYMBOL_TO_CODE = {
     "¥": "JPY",
     "₹": "INR",
 }
+_PREFIXED_PRICE_SYMBOLS = {
+    "CAD$": "CAD",
+    "CA$": "CAD",
+    "AU$": "AUD",
+    "A$": "AUD",
+    "NZ$": "NZD",
+    "HK$": "HKD",
+    "SG$": "SGD",
+    "S$": "SGD",
+    "NT$": "TWD",
+    "MX$": "MXN",
+    "R$": "BRL",
+    "US$": "USD",
+    "RMB¥": "CNY",
+    "CN¥": "CNY",
+}
 # ISO codes recognised before/after an amount.
 _PRICE_CODES = (
     "USD",
@@ -371,6 +455,7 @@ _PRICE_CODES = (
     "SGD",
     "HKD",
     "NZD",
+    "TWD",
     "TRY",
     "AED",
     "SAR",
@@ -441,9 +526,24 @@ def _price_candidates(text: str) -> list[tuple[int, str, str]]:
 
     sym_cls = re.escape(_PRICE_SYMBOLS)
     code_alt = "|".join(_PRICE_CODES)
+    prefix_alt = "|".join(
+        re.escape(p) for p in sorted(_PREFIXED_PRICE_SYMBOLS, key=len, reverse=True)
+    )
+
+    # 0) Prefixed symbols (CA$19.99, A$29.99, R$99,90, CN¥100, etc.) take
+    #    precedence over bare '$' / '¥' at the same position.
+    covered_symbol_positions: set[int] = set()
+    for match in re.finditer(rf"(?<![A-Za-z])({prefix_alt})\s*{_AMOUNT}", text, re.IGNORECASE):
+        prefix = match.group(1).upper()
+        code = _PREFIXED_PRICE_SYMBOLS.get(prefix)
+        if code:
+            add(match.start(), code, match.group(2))
+            covered_symbol_positions.add(match.start(1) + len(prefix) - 1)
 
     # 1) Symbol-led: $19.99, € 20, £15.00, ¥1,200
     for match in re.finditer(rf"([{sym_cls}])\s*{_AMOUNT}", text):
+        if match.start(1) in covered_symbol_positions:
+            continue
         add(match.start(), _SYMBOL_TO_CODE.get(match.group(1), "USD"), match.group(2))
 
     # 2) Symbol-after (common in Europe): 19,99 €, 1290 Ft-style trailing symbol
@@ -476,17 +576,138 @@ def _price_candidates(text: str) -> list[tuple[int, str, str]]:
     return sorted(candidates, key=lambda candidate: candidate[0])
 
 
+_STOCK_SCHEMA_RE = re.compile(
+    r"(?:OutOfStock|SoldOut|Discontinued|PreOrder|BackOrder|InStock|LimitedAvailability|OnlineOnly|InStoreOnly)",
+    re.I,
+)
+_OUT_OF_STOCK_RE = re.compile(
+    r"\b(?:out\s+of\s+stock|sold\s+out|(?:currently|temporarily)\s+unavailable|"
+    r"no\s+longer\s+available|stock\s+exhausted|notify\s+(?:me\s+)?when\s+(?:back\s+)?in\s+stock)\b",
+    re.I,
+)
+_PREORDER_RE = re.compile(r"\b(?:pre-?order|back-?order(?:ed)?)\b", re.I)
+_IN_STOCK_RE = re.compile(
+    r"\b(?:in\s+stock|add\s+to\s+(?:cart|bag|basket)|buy\s+now|available\s+now)\b",
+    re.I,
+)
+
+
+def _classify_schema_availability(raw: str) -> str | None:
+    m = _STOCK_SCHEMA_RE.search(raw or "")
+    if not m:
+        return None
+    token = m.group(0).lower()
+    if token in {"outofstock", "soldout", "discontinued"}:
+        return "Out of stock"
+    if token in {"preorder", "backorder"}:
+        return "Pre-order"
+    return "In stock"
+
+
+def _classify_stock_text(text: str) -> str | None:
+    if not text:
+        return None
+    if _OUT_OF_STOCK_RE.search(text):
+        return "Out of stock"
+    if _PREORDER_RE.search(text):
+        return "Pre-order"
+    if _IN_STOCK_RE.search(text):
+        return "In stock"
+    return None
+
+
+def _is_product_type(raw_type: Any) -> bool:
+    if isinstance(raw_type, str):
+        return "product" in raw_type.lower()
+    if isinstance(raw_type, list):
+        return any(isinstance(t, str) and "product" in t.lower() for t in raw_type)
+    return False
+
+
+def _availability_from_offers(offers: Any) -> str | None:
+    items = offers if isinstance(offers, list) else [offers]
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        avail = item.get("availability")
+        if isinstance(avail, str):
+            label = _classify_schema_availability(avail)
+            if label:
+                return label
+    return None
+
+
+def _extract_jsonld_availability(tree: HTMLParser) -> str | None:
+    """Extract availability from the primary Product entity's offers in JSON-LD."""
+    for script in tree.css('script[type*="ld+json"]'):
+        raw_body = (script.text() or "").strip()
+        if not raw_body or "availability" not in raw_body.lower():
+            continue
+        try:
+            payload = json.loads(raw_body)
+        except json.JSONDecodeError:
+            continue
+        queue: list[Any] = [payload]
+        while queue:
+            cur = queue.pop(0)
+            if isinstance(cur, list):
+                queue.extend(cur)
+                continue
+            if not isinstance(cur, dict):
+                continue
+            if _is_product_type(cur.get("@type")) and "offers" in cur:
+                label = _availability_from_offers(cur.get("offers"))
+                if label:
+                    return label
+            if "@graph" in cur:
+                queue.append(cur["@graph"])
+            if "@type" not in cur and "offers" in cur:
+                label = _availability_from_offers(cur.get("offers"))
+                if label:
+                    return label
+    return None
+
+
+def _extract_microdata_availability(roots: list[Any]) -> str | None:
+    for root in roots:
+        for node in root.css('[itemprop="availability"]'):
+            for attr in ("href", "content", "value"):
+                val = node.attributes.get(attr)
+                if val:
+                    label = _classify_schema_availability(val)
+                    if label:
+                        return label
+    return None
+
+
+def _closest_product_container(node: Any) -> Any | None:
+    cur = getattr(node, "parent", None)
+    while cur is not None:
+        tag = getattr(cur, "tag", "") or ""
+        if tag in {"body", "html"}:
+            return None
+        attrs = getattr(cur, "attributes", None) or {}
+        itemtype = str(attrs.get("itemtype") or "")
+        if "product" in itemtype.lower():
+            return cur
+        cur = getattr(cur, "parent", None)
+    return None
+
+
 def extract_price(
     html: str,
     *,
     css_selector: str | None = None,
     ignore_selectors: list[str] | None = None,
+    track_stock: bool = False,
 ) -> str:
     """Best-effort price detection for ``product_price`` monitors.
 
     Searches the page for a currency symbol or ISO code next to an amount and
-    returns a stable string such as ``"USD 19.99"``. Raises
-    :class:`ExtractionError` (code ``price_not_found``) when nothing matches.
+    returns a stable string such as ``"USD 19.99"``. When *track_stock* is True,
+    appends detected availability (e.g. ``"USD 19.99 · In stock"``) or returns
+    the availability status directly if a sold-out page hides the price.
+    Raises :class:`ExtractionError` (code ``price_not_found``) when nothing matches.
 
     Hardening over the raw-regex version:
 
@@ -499,48 +720,51 @@ def extract_price(
       ``€ 1.299,00``, ``USD 19.99`` and ``1200 JPY`` all work; grouping
       separators are stripped so hashes stay stable.
     """
+    scoped_visible = ""
+    full_visible = ""
+    jsonld_stock: str | None = None
+    microdata_stock: str | None = None
+    product_container_stock: str | None = None
+    selector = (css_selector or "").strip()
     try:
         tree = HTMLParser(html)
+        _decompose_ignore_selectors(tree, ignore_selectors, strict=False)
+        if track_stock:
+            jsonld_stock = _extract_jsonld_availability(tree)
         for node in tree.css("script, style, noscript, template"):
             node.decompose()
-        for selector in ignore_selectors or []:
-            if selector and str(selector).strip():
-                try:
-                    for node in tree.css(str(selector).strip()):
-                        node.decompose()
-                except Exception as sel_exc:  # noqa: BLE001 - invalid selector
-                    logger.debug(
-                        "price_ignore_selector_skipped selector=%s error=%s",
-                        selector,
-                        sel_exc,
-                    )
 
-        selector = (css_selector or "").strip()
         if selector:
             nodes = tree.css(selector)
             if not nodes:
                 raise ExtractionError(
                     "price_not_found", f"Price selector matched nothing: {selector}"
                 )
-            visible = " ".join(t for n in nodes if (t := n.text(separator=" ", strip=True)))
+            scoped_visible = " ".join(t for n in nodes if (t := n.text(separator=" ", strip=True)))
             raw_nodes = " ".join(n.html or "" for n in nodes)
-            text = f"{visible} {raw_nodes}".strip() if visible else raw_nodes
+            text = f"{scoped_visible} {raw_nodes}".strip() if scoped_visible else raw_nodes
+            if track_stock:
+                microdata_stock = _extract_microdata_availability(nodes)
+                prod_container = _closest_product_container(nodes[0])
+                if prod_container is not None:
+                    product_container_stock = _extract_microdata_availability(
+                        [prod_container]
+                    ) or _classify_stock_text(prod_container.text(separator=" ", strip=True))
         else:
             search_html = tree.html or html
             text = search_html
             body = tree.body
             if body is not None:
                 # Prefer visible text; fall back to remaining HTML for meta tags.
-                visible = body.text(separator=" ", strip=True)
-                text = f"{visible} {search_html}"
+                full_visible = body.text(separator=" ", strip=True)
+                scoped_visible = full_visible
+                text = f"{full_visible} {search_html}"
+            if track_stock:
+                microdata_stock = _extract_microdata_availability([tree])
     except ExtractionError:
         raise
     except Exception as exc:  # noqa: BLE001 - malformed HTML etc.
         raise ExtractionError("extraction_failed", f"Price scan failed: {exc}") from exc
-
-    candidates = _price_candidates(text)
-    if not candidates:
-        raise ExtractionError("price_not_found", "No price found on the page")
 
     def _rank(context: str) -> int:
         # Use the label closest to the amount: "Was $99, final $49" must not
@@ -553,6 +777,40 @@ def extract_price(
             return 2
         return 1
 
+    candidates = _price_candidates(text)
+
+    stock_label: str | None = None
+    if track_stock:
+        if selector:
+            stock_label = (
+                microdata_stock
+                or _classify_stock_text(scoped_visible)
+                or product_container_stock
+                or jsonld_stock
+            )
+        else:
+            nearby_stock: str | None = None
+            if candidates and full_visible:
+                best_pos = min(candidates, key=lambda c: (_rank(c[2]), c[0]))[0]
+                if best_pos < len(full_visible):
+                    start = max(0, best_pos - 200)
+                    end = min(len(full_visible), best_pos + 250)
+                    nearby_stock = _classify_stock_text(full_visible[start:end])
+            stock_label = (
+                jsonld_stock
+                or microdata_stock
+                or nearby_stock
+                or _classify_stock_text(full_visible)
+            )
+
+    if not candidates:
+        if track_stock and stock_label is not None:
+            return stock_label
+        raise ExtractionError("price_not_found", "No price found on the page")
+
     # An explicit current-price label wins over a compare-at ("was") price;
     # without labels the first candidate in document order still wins.
-    return min(candidates, key=lambda c: (_rank(c[2]), c[0]))[1]
+    price = min(candidates, key=lambda c: (_rank(c[2]), c[0]))[1]
+    if track_stock and stock_label is not None:
+        return f"{price} · {stock_label}"
+    return price

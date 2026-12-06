@@ -39,6 +39,8 @@ def _cmd_screenshot(args: argparse.Namespace) -> int:
             timeout_seconds=args.timeout,
             full_page=args.full_page,
             clip_selector=args.clip_selector or None,
+            wait_selector=getattr(args, "wait_selector", None) or None,
+            ignore_selectors=getattr(args, "ignore_selector", None) or None,
             allow_public_assets=args.allow_public_assets,
             extract_html=args.extract_html,
             max_height_px=args.max_height,
@@ -110,6 +112,8 @@ def main(argv: list[str] | None = None) -> int:
     shot.add_argument("--timeout", type=int, default=45)
     shot.add_argument("--full-page", action=argparse.BooleanOptionalAction, default=True)
     shot.add_argument("--clip-selector", default="")
+    shot.add_argument("--wait-selector", default="")
+    shot.add_argument("--ignore-selector", action="append", default=[])
     shot.add_argument("--allow-public-assets", action="store_true", default=False)
     shot.add_argument("--extract-html", action="store_true", default=False)
     shot.add_argument("--max-height", type=int, default=None)

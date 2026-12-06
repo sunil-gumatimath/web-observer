@@ -11,10 +11,13 @@ import {
 describe("keysForMode", () => {
 	it("gives price bounds only to product_price", () => {
 		expect(keysForMode("product_price")).toEqual([
+			"track_stock",
 			"price_below",
 			"price_above",
 			"percent_change",
 			"min_diff_chars",
+			"keyword_must_include",
+			"keyword_must_exclude",
 			"regex_must_match",
 			"regex_must_not_match",
 			"cooldown_minutes",
@@ -51,6 +54,8 @@ describe("keysForMode", () => {
 		for (const mode of ["readme"] as const) {
 			expect(keysForMode(mode)).toEqual([
 				"min_diff_chars",
+				"keyword_must_include",
+				"keyword_must_exclude",
 				"regex_must_match",
 				"regex_must_not_match",
 				"cooldown_minutes",
@@ -145,9 +150,15 @@ describe("applyPatternDraft", () => {
 		expect(applyPatternDraft("regex_must_match", "([bad", null)).toBeNull();
 	});
 
-	it("deletes the key on blank", () => {
+	it("deletes the key on empty string and preserves whitespace-only regexes", () => {
 		expect(
 			applyPatternDraft("regex_must_match", "", { regex_must_match: "sale" }),
+		).toEqual({});
+		expect(applyPatternDraft("regex_must_match", " ", null)).toEqual({
+			regex_must_match: " ",
+		});
+		expect(
+			applyPatternDraft("keyword_must_include", "   ", { keyword_must_include: "x" }, false),
 		).toEqual({});
 	});
 });

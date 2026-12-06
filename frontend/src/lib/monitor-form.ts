@@ -104,3 +104,50 @@ export function applyIgnorePreset(currentRaw: string, presetSelectors: string[])
 	}
 	return [...cur].join("\n");
 }
+
+const FORBIDDEN_REQUEST_HEADERS = new Set([
+	"host",
+	"content-length",
+	"transfer-encoding",
+	"connection",
+	"upgrade",
+	"te",
+	"trailer",
+	"keep-alive",
+	"proxy-authorization",
+	"proxy-connection",
+]);
+
+export function parseHeadersInput(raw: string): {
+	headers: Record<string, string> | null;
+	error: string | null;
+} {
+	const lines = parseLinesInput(raw);
+	if (lines.length === 0) return { headers: null, error: null };
+	if (lines.length > 10) {
+		return { headers: null, error: "At most 10 custom headers allowed." };
+	}
+	const out: Record<string, string> = {};
+	const seenLower = new Set<string>();
+	for (const line of lines) {
+		const sep = line.indexOf(":");
+		if (sep <= 0) {
+			return { headers: null, error: `Invalid header line "${line}". Use "Header: Value".` };
+		}
+		const name = line.slice(0, sep).trim();
+		const val = line.slice(sep + 1).trim();
+		if (!name || !/^[A-Za-z0-9-]+$/.test(name) || name.length > 64) {
+			return { headers: null, error: `Invalid header name "${name}".` };
+		}
+		const low = name.toLowerCase();
+		if (FORBIDDEN_REQUEST_HEADERS.has(low)) {
+			return { headers: null, error: `Header "${name}" cannot be overridden.` };
+		}
+		if (seenLower.has(low)) {
+			return { headers: null, error: `Duplicate header "${name}".` };
+		}
+		seenLower.add(low);
+		out[name] = val;
+	}
+	return { headers: out, error: null };
+}

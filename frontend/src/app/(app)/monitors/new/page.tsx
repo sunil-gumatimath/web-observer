@@ -15,10 +15,12 @@ import {
 } from "@/components/ui";
 import { ThresholdEditor } from "@/components/threshold-editor";
 import {
+	HttpRequestFields,
 	IgnoreRulesFields,
 	ScreenshotsToggleField,
 	TagsField,
 	TimeoutSecondsField,
+	WaitSelectorField,
 } from "@/components/monitor-form-fields";
 import { BrandLogo } from "@/components/brand-logo";
 import { api } from "@/lib/api";
@@ -41,7 +43,9 @@ import {
 	selectorLabel,
 	selectorPlaceholder,
 	showsIgnore,
+	showsIgnoreRegexes,
 	showsSelector,
+	supportsElementPicker,
 } from "@/lib/modes";
 import {
 	DEFAULT_MIN_INTERVAL_MIN,
@@ -49,6 +53,7 @@ import {
 	intervalError,
 	MAX_INTERVAL_MIN,
 	normalizeUrl,
+	parseHeadersInput,
 	parseInterval,
 	parseLinesInput,
 	parseTagsInput,
@@ -74,8 +79,11 @@ const STARTER_TEMPLATES: Array<{
 }> = [
 	{ label: "Pricing page", name: "Pricing", mode: "page_content", interval: 60 },
 	{ label: "Product price", name: "Product price", mode: "product_price", interval: 1440 },
-	{ label: "Changelog", name: "Changelog", mode: "page_content", interval: 1440 },
-	{ label: "Job listings", name: "Jobs", mode: "page_content", interval: 60 },
+	{ label: "Changelog", name: "Changelog", mode: "rss_feed", interval: 1440 },
+	{ label: "Job listings", name: "Jobs", mode: "list_items", interval: 60 },
+	{ label: "API / JSON", name: "API status", mode: "json_field", interval: 60 },
+	{ label: "Visual diff", name: "Visual diff", mode: "visual", interval: 1440 },
+	{ label: "HTML / meta", name: "SEO & meta", mode: "html_meta", interval: 1440 },
 	{ label: "Docs page", name: "Docs", mode: "page_content", interval: 1440 },
 	{ label: "Site links", name: "Site links", mode: "site_links", interval: 1440 },
 	{ label: "README", name: "README", mode: "readme", interval: 1440 },
@@ -93,6 +101,10 @@ export default function NewMonitorPage() {
 	const [timeoutRaw, setTimeoutRaw] = useState(String(DEFAULT_TIMEOUT_SEC));
 	const [email, setEmail] = useState("");
 	const [jsRequired, setJsRequired] = useState(false);
+	const [waitSelector, setWaitSelector] = useState("");
+	const [httpMethod, setHttpMethod] = useState<"GET" | "POST">("GET");
+	const [headersRaw, setHeadersRaw] = useState("");
+	const [requestBody, setRequestBody] = useState("");
 	const [screenshotsEnabled, setScreenshotsEnabled] = useState(false);
 	const [tagsRaw, setTagsRaw] = useState("");
 	const [watchNote, setWatchNote] = useState("");
@@ -188,6 +200,27 @@ export default function NewMonitorPage() {
 		return () => window.removeEventListener("beforeunload", onBeforeUnload);
 	}, [name, url, cssSelector, saving]);
 
+	function applyModeSelection(nextMode: MonitorMode, intervalOverride?: number) {
+		if (selectorLabel(nextMode) !== selectorLabel(mode)) {
+			setCssSelector(null);
+		}
+		setMode(nextMode);
+		if (intervalOverride !== undefined) {
+			setIntervalRaw(String(Math.max(intervalOverride, minInterval)));
+		} else if (nextMode === "security_scan") {
+			setIntervalRaw(String(Math.max(1440, minInterval)));
+		}
+		if (nextMode === "visual") {
+			setJsRequired(true);
+			setScreenshotsEnabled(true);
+		} else if (intervalOverride !== undefined) {
+			setJsRequired(false);
+		}
+		if (!needsJs(nextMode)) {
+			setJsRequired(false);
+		}
+	}
+
 	async function onSubmit(e: FormEvent) {
 		e.preventDefault();
 		const interval = parseInterval(intervalRaw);
@@ -223,6 +256,13 @@ export default function NewMonitorPage() {
 		setSaving(true);
 		setError(null);
 		try {
+			const parsedHeaders =
+				mode === "json_field" ? parseHeadersInput(headersRaw) : { headers: null, error: null };
+			if (parsedHeaders.error) {
+				setError(parsedHeaders.error);
+				setSaving(false);
+				return;
+			}
 			const ws = await ensureWorkspace();
 			const ignore = parseLinesInput(ignoreSelectors);
 			const ignoreRegex = parseLinesInput(ignoreRegexes);
@@ -235,14 +275,25 @@ export default function NewMonitorPage() {
 				timeout_seconds: timeout!,
 				notification_email: email || undefined,
 				js_required: mode === "visual" ? true : needsJs(mode) ? jsRequired : false,
+				wait_selector:
+					mode === "visual" || (needsJs(mode) && jsRequired)
+						? waitSelector.trim() || null
+						: null,
 				screenshots_enabled: mode === "visual" ? true : screenshotsEnabled,
 				tags: parseTagsInput(tagsRaw),
 				watch_note: watchNote.trim() || null,
 				semantic_trigger: semanticTrigger.trim() || null,
-				ignore_selectors: ignore.length ? ignore : null,
-				ignore_regexes: ignoreRegex.length ? ignoreRegex : null,
+				ignore_selectors: showsIgnore(mode) && ignore.length ? ignore : null,
+				ignore_regexes: showsIgnoreRegexes(mode) && ignoreRegex.length ? ignoreRegex : null,
 				...(alertConfig && Object.keys(alertConfig).length > 0
 					? { alert_config: alertConfig }
+					: {}),
+				...(mode === "json_field" && httpMethod !== "GET" ? { http_method: httpMethod } : {}),
+				...(mode === "json_field" && httpMethod === "POST" && requestBody.trim()
+					? { request_body: requestBody }
+					: {}),
+				...(mode === "json_field" && parsedHeaders.headers
+					? { request_headers: parsedHeaders.headers }
 					: {}),
 				run_now: runNow,
 			};
@@ -432,10 +483,7 @@ export default function NewMonitorPage() {
 										className="rounded-lg border border-[var(--hairline)] px-2.5 py-1.5 text-xs font-medium capitalize text-[var(--ink-muted)] transition hover:border-[var(--hairline-strong)] hover:text-[var(--ink)] hover:bg-[var(--surface-2)]"
 										onClick={() => {
 											if (!name.trim()) setName(t.name);
-											setMode(t.mode);
-											setIntervalRaw(String(Math.max(t.interval, minInterval)));
-											setJsRequired(t.mode === "visual");
-											if (t.mode === "visual") setScreenshotsEnabled(true);
+											applyModeSelection(t.mode, t.interval);
 										}}
 									>
 										{t.label}
@@ -450,17 +498,7 @@ export default function NewMonitorPage() {
 								id="mode"
 								value={mode}
 								onChange={(e) => {
-									const m = e.target.value as MonitorMode;
-									if (selectorLabel(m) !== selectorLabel(mode)) setCssSelector(null);
-									setMode(m);
-									if (m === "security_scan") {
-										setIntervalRaw(String(Math.max(1440, minInterval)));
-									}
-									if (m === "visual") {
-										setJsRequired(true);
-										setScreenshotsEnabled(true);
-									}
-									if (!needsJs(m)) setJsRequired(false);
+									applyModeSelection(e.target.value as MonitorMode);
 								}}
 							>
 								{MONITOR_MODE_OPTIONS.map((o) => (
@@ -564,7 +602,7 @@ export default function NewMonitorPage() {
 									onChange={(e) => setCssSelector(e.target.value || null)}
 									placeholder={selectorPlaceholder(mode)}
 								/>
-								{mode === "list_items" ? (
+								{supportsElementPicker(mode) ? (
 									<button
 										type="button"
 										onClick={() => setPickerOpen(true)}
@@ -615,6 +653,19 @@ export default function NewMonitorPage() {
 									</p>
 								</div>
 								<TimeoutSecondsField value={timeoutRaw} onChange={setTimeoutRaw} />
+								{mode === "visual" || (needsJs(mode) && jsRequired) ? (
+									<WaitSelectorField value={waitSelector} onChange={setWaitSelector} />
+								) : null}
+								{mode === "json_field" ? (
+									<HttpRequestFields
+										httpMethod={httpMethod}
+										onHttpMethodChange={setHttpMethod}
+										headersRaw={headersRaw}
+										onHeadersRawChange={setHeadersRaw}
+										requestBody={requestBody}
+										onRequestBodyChange={setRequestBody}
+									/>
+								) : null}
 								<ThresholdEditor mode={mode} value={alertConfig} onChange={setAlertConfig} />
 								{showsIgnore(mode) ? (
 									<IgnoreRulesFields
@@ -622,6 +673,7 @@ export default function NewMonitorPage() {
 										onIgnoreSelectorsChange={setIgnoreSelectors}
 										ignoreRegexes={ignoreRegexes}
 										onIgnoreRegexesChange={setIgnoreRegexes}
+										showRegexes={showsIgnoreRegexes(mode)}
 									/>
 								) : null}
 							</div>
@@ -652,6 +704,8 @@ export default function NewMonitorPage() {
 						<SelectorPicker
 							open={pickerOpen}
 							initialUrl={normalizeUrl(url, mode)}
+							mode={mode}
+							initialJsRequired={mode === "visual" ? true : jsRequired}
 							onClose={() => setPickerOpen(false)}
 							onPick={(sel) => {
 								setCssSelector(sel);
@@ -762,8 +816,8 @@ function SitemapDiscovery({
 				css_selector: cssSelector || null,
 				schedule_interval_minutes: interval!,
 				js_required: mode === "visual" ? true : needsJs(mode) ? jsRequired : false,
-				ignore_selectors: ignore.length ? ignore : null,
-				ignore_regexes: ignoreRegex.length ? ignoreRegex : null,
+				ignore_selectors: showsIgnore(mode) && ignore.length ? ignore : null,
+				ignore_regexes: showsIgnoreRegexes(mode) && ignoreRegex.length ? ignoreRegex : null,
 			});
 			if (res.created_count > 0) {
 				invalidateCachePrefix(cacheKeys.monitors(ws));
@@ -981,6 +1035,7 @@ function SitemapDiscovery({
 										onIgnoreSelectorsChange={setIgnoreSelectors}
 										ignoreRegexes={ignoreRegexes}
 										onIgnoreRegexesChange={setIgnoreRegexes}
+										showRegexes={showsIgnoreRegexes(mode)}
 									/>
 								</div>
 							) : null}

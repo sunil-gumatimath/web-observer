@@ -5,12 +5,15 @@ export type ThresholdConfig = Record<string, unknown>;
 export type ThresholdKey =
 	| "price_below"
 	| "price_above"
+	| "track_stock"
 	| "value_below"
 	| "value_above"
 	| "percent_change"
 	| "list_min_added"
 	| "list_min_removed"
 	| "min_diff_chars"
+	| "keyword_must_include"
+	| "keyword_must_exclude"
 	| "regex_must_match"
 	| "regex_must_not_match"
 	| "cooldown_minutes"
@@ -20,12 +23,15 @@ export type ThresholdKey =
 const ALL_THRESHOLD_KEYS: ThresholdKey[] = [
 	"price_below",
 	"price_above",
+	"track_stock",
 	"value_below",
 	"value_above",
 	"percent_change",
 	"list_min_added",
 	"list_min_removed",
 	"min_diff_chars",
+	"keyword_must_include",
+	"keyword_must_exclude",
 	"regex_must_match",
 	"regex_must_not_match",
 	"cooldown_minutes",
@@ -37,7 +43,7 @@ const ALL_THRESHOLD_KEYS: ThresholdKey[] = [
 export function keysForMode(mode: MonitorMode): ThresholdKey[] {
 	const keys: ThresholdKey[] = [];
 	if (mode === "product_price") {
-		keys.push("price_below", "price_above", "percent_change");
+		keys.push("track_stock", "price_below", "price_above", "percent_change");
 	} else if (mode === "json_field") {
 		keys.push("value_below", "value_above", "percent_change");
 	} else if (mode === "page_content") {
@@ -54,17 +60,23 @@ export function keysForMode(mode: MonitorMode): ThresholdKey[] {
 	// Common to every mode.
 	keys.push(
 		"min_diff_chars",
+		"keyword_must_include",
+		"keyword_must_exclude",
 		"regex_must_match",
 		"regex_must_not_match",
 		"cooldown_minutes",
 		"flap_window_minutes",
 		"flap_max_alerts",
 	);
-	// Visual snapshots are hash strings, not page text — a content regex can
-	// never match them, so it is not offered for this mode.
+	// Visual snapshots are hash strings, not page text — text rules can
+	// never match them, so they are not offered for this mode.
 	if (mode === "visual") {
 		return keys.filter(
-			(k) => k !== "regex_must_match" && k !== "regex_must_not_match",
+			(k) =>
+				k !== "keyword_must_include" &&
+				k !== "keyword_must_exclude" &&
+				k !== "regex_must_match" &&
+				k !== "regex_must_not_match",
 		);
 	}
 	return keys;
@@ -140,13 +152,15 @@ export function applyNumericDraft(
 	return { ...(current ?? {}), [key]: n };
 }
 
-/** Pure draft application for regex fields. Invalid patterns never propagate. */
+/** Pure draft application for regex/keyword fields. Pass validateRegex=false for plain text. */
 export function applyPatternDraft(
 	key: ThresholdKey,
 	raw: string,
 	current: ThresholdConfig | null,
+	validateRegex = true,
 ): ThresholdConfig | null {
-	if (raw === "") {
+	const isBlank = validateRegex ? raw === "" : raw.trim() === "";
+	if (isBlank) {
 		if (current && key in current) {
 			const next = { ...current };
 			delete next[key];
@@ -154,8 +168,23 @@ export function applyPatternDraft(
 		}
 		return null;
 	}
-	if (!isValidRegex(raw)) return null;
+	if (validateRegex && !isValidRegex(raw)) return null;
 	if (current?.[key] === raw) return null;
 	return { ...(current ?? {}), [key]: raw };
+}
+
+/** Toggle a boolean rule inside alert_config cleanly (removes key when false). */
+export function applyBoolDraft(
+	key: ThresholdKey,
+	checked: boolean,
+	current: ThresholdConfig | null,
+): ThresholdConfig {
+	const next = { ...(current ?? {}) };
+	if (checked) {
+		next[key] = true;
+	} else {
+		delete next[key];
+	}
+	return next;
 }
 

@@ -241,6 +241,12 @@ class Monitor(Base):
         default=MonitorMode.PAGE_CONTENT.value,
     )
     css_selector: Mapped[str | None] = mapped_column(Text, nullable=True)
+    wait_selector: Mapped[str | None] = mapped_column(Text, nullable=True)
+    http_method: Mapped[str] = mapped_column(
+        String(16), nullable=False, server_default="GET", default="GET"
+    )
+    request_headers_ciphertext: Mapped[str | None] = mapped_column(Text, nullable=True)
+    request_body: Mapped[str | None] = mapped_column(Text, nullable=True)
     schedule_interval_minutes: Mapped[int] = mapped_column(Integer, nullable=False, default=60)
     timezone: Mapped[str] = mapped_column(String(64), nullable=False, default="UTC")
     next_run_at: Mapped[datetime] = mapped_column(
@@ -284,6 +290,45 @@ class Monitor(Base):
 
     workspace: Mapped[Workspace] = relationship(back_populates="monitors")
     runs: Mapped[list[MonitorRun]] = relationship(back_populates="monitor")
+
+    def set_request_headers(self, headers: dict[str, str] | None) -> None:
+        """Encrypt and persist custom request headers, or clear when None/empty."""
+        if not headers:
+            self.request_headers_ciphertext = None
+            return
+        import json
+
+        from app.services.crypto import encrypt_secret
+
+        self.request_headers_ciphertext = encrypt_secret(json.dumps(headers, sort_keys=True))
+
+    def get_request_headers(self) -> dict[str, str] | None:
+        """Decrypt custom request headers for outbound HTTP execution (internal only)."""
+        cipher = getattr(self, "request_headers_ciphertext", None)
+        if not cipher:
+            return None
+        import json
+
+        from app.services.crypto import decrypt_secret
+
+        raw = decrypt_secret(cipher)
+        if not raw:
+            return None
+        try:
+            parsed = json.loads(raw)
+        except Exception:  # noqa: BLE001
+            return None
+        if not isinstance(parsed, dict):
+            return None
+        return {str(k): str(v) for k, v in parsed.items() if isinstance(k, str)}
+
+    @property
+    def configured_header_names(self) -> list[str] | None:
+        """Public metadata: sorted header names without secret values."""
+        headers = self.get_request_headers()
+        if not headers:
+            return None
+        return sorted(headers.keys())
 
 
 class MonitorConfigVersion(Base):

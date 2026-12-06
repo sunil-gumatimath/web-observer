@@ -74,21 +74,41 @@ def resolve_json_path(data: Any, path: str) -> Any:
     if not p:
         return data
 
-    # Split on . but keep [n] / [-n] indices
-    tokens: list[str] = []
+    # Split on . but keep [n] / [-n] / [*] indices with bracket-vs-dot origin
+    tokens: list[tuple[str, bool]] = []
     for part in p.split("."):
-        # e.g. items[0], items[-1], or items[0][1]
-        m = re.findall(r"([^\[\]]+)|\[(-?\d+)\]", part)
+        # e.g. items[0], items[-1], items[*], or items[0][1]
+        m = re.findall(r"([^\[\]]+)|\[(-?\d+|\*)\]", part)
         for name, idx in m:
             if name:
-                tokens.append(name)
+                tokens.append((name, False))
             if idx != "":
-                tokens.append(idx)
+                tokens.append((idx, idx == "*"))
 
-    cur: Any = data
-    for tok in tokens:
+    return _walk_json_tokens(data, tokens, path)
+
+
+def _walk_json_tokens(cur: Any, tokens: list[tuple[str, bool]], path: str) -> Any:
+    for idx, (tok, is_wildcard) in enumerate(tokens):
         if cur is None:
             raise ExtractionError("selector_not_found", f"Path not found near '{tok}' in {path}")
+        if is_wildcard:
+            if not isinstance(cur, list):
+                raise ExtractionError(
+                    "selector_not_found", f"Wildcard [*] requires array near '{tok}' in {path}"
+                )
+            rest = tokens[idx + 1 :]
+            if not rest:
+                return list(cur)
+            has_nested_wildcard = any(w for _, w in rest)
+            collected: list[Any] = []
+            for item in cur:
+                val = _walk_json_tokens(item, rest, path)
+                if has_nested_wildcard and isinstance(val, list):
+                    collected.extend(val)
+                else:
+                    collected.append(val)
+            return collected
         if isinstance(cur, dict):
             if tok not in cur:
                 raise ExtractionError("selector_not_found", f"Key '{tok}' missing in path {path}")
@@ -309,6 +329,16 @@ def diff_lists(before: list[str], after: list[str], *, mode: str | None = None) 
     )
 
 
+_MTW_ID_RE = re.compile(r"<!--mtw-id:[^\n]*?-->$", re.MULTILINE)
+
+
+def strip_item_identities(text: str) -> str:
+    """Strip internal ``<!--mtw-id:...-->`` identity suffixes from stored snapshot text."""
+    if not text or "<!--mtw-id:" not in text:
+        return text
+    return _MTW_ID_RE.sub("", text)
+
+
 def _display_item(item: str) -> str:
     """Hide feed identity metadata from the user-facing diff."""
-    return re.sub(r"<!--mtw-id:.*?-->$", "", item)
+    return strip_item_identities(item)

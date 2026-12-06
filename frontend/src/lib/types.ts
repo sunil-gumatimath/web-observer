@@ -17,6 +17,10 @@ export type Monitor = {
   url: string;
   mode: MonitorMode;
   css_selector: string | null;
+  wait_selector?: string | null;
+  http_method?: "GET" | "POST" | string;
+  request_body?: string | null;
+  configured_header_names?: string[] | null;
   schedule_interval_minutes: number;
   timezone: string;
   next_run_at: string;
@@ -181,6 +185,7 @@ export type ChangeEventDetail = ChangeEvent & {
   mode: string | null;
   previous_run_id?: string | null;
   previous_screenshot_url?: string | null;
+  diff_screenshot_url?: string | null;
 };
 
 export type ValuePoint = {
@@ -216,6 +221,10 @@ export type MonitorCreateInput = {
   url: string;
   mode: MonitorMode;
   css_selector?: string | null;
+  wait_selector?: string | null;
+  http_method?: "GET" | "POST";
+  request_headers?: Record<string, string> | null;
+  request_body?: string | null;
   schedule_interval_minutes: number;
   timezone?: string;
   notification_email?: string;
@@ -234,6 +243,10 @@ export type MonitorUpdateInput = {
   url?: string;
   mode?: MonitorMode;
   css_selector?: string | null;
+  wait_selector?: string | null;
+  http_method?: "GET" | "POST";
+  request_headers?: Record<string, string> | null;
+  request_body?: string | null;
   schedule_interval_minutes?: number;
   timezone?: string;
   timeout_seconds?: number;

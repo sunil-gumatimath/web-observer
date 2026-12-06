@@ -330,7 +330,8 @@ def parse_monitor_value(text: str, mode: str) -> float | None:
 
     from app.services.extract import _normalize_amount
 
-    nums = _re.findall(r"[0-9][0-9.,]*", text or "")
+    price_segment = (text or "").split(" · ", 1)[0]
+    nums = _re.findall(r"[0-9][0-9.,]*", price_segment)
     for candidate in reversed(nums):
         parsed = _normalize_amount(candidate)
         if parsed is not None:
@@ -397,15 +398,21 @@ def should_alert(
                 except (ValueError, TypeError) as exc:
                     _warn_invalid_threshold(monitor, "price_above", cfg, exc)
             if "percent_change" in cfg and prev_text:
-                try:
-                    pct = float(cfg["percent_change"])
-                    old_price = _parse_price_value(prev_text)
-                    if old_price and old_price != 0:
-                        change_pct = abs(new_price - old_price) / abs(old_price) * 100
-                        if change_pct < pct:
-                            return False, f"price change {change_pct:.1f}% < {pct}%"
-                except (ValueError, TypeError, ZeroDivisionError) as exc:
-                    _warn_invalid_threshold(monitor, "percent_change", cfg, exc)
+                stock_flipped = False
+                if cfg.get("track_stock"):
+                    prev_stock = prev_text.split(" · ", 1)[1].strip() if " · " in prev_text else ""
+                    new_stock = new_text.split(" · ", 1)[1].strip() if " · " in new_text else ""
+                    stock_flipped = prev_stock != new_stock
+                if not stock_flipped:
+                    try:
+                        pct = float(cfg["percent_change"])
+                        old_price = _parse_price_value(prev_text)
+                        if old_price and old_price != 0:
+                            change_pct = abs(new_price - old_price) / abs(old_price) * 100
+                            if change_pct < pct:
+                                return False, f"price change {change_pct:.1f}% < {pct}%"
+                    except (ValueError, TypeError, ZeroDivisionError) as exc:
+                        _warn_invalid_threshold(monitor, "percent_change", cfg, exc)
 
     # JSON field numeric thresholds (reusing price logic)
     if mode == "json_field":
@@ -512,6 +519,25 @@ def should_alert(
                 )
             if result:
                 return False, f"new content matches excluded {cfg['regex_must_not_match']}"
+        lowered = (new_text or "").lower()
+        if "keyword_must_include" in cfg:
+            terms = [
+                k.strip().lower() for k in str(cfg["keyword_must_include"]).split(",") if k.strip()
+            ]
+            if not terms:
+                return (
+                    False,
+                    f"invalid empty keyword_must_include rule: {cfg['keyword_must_include']}",
+                )
+            if not any(t in lowered for t in terms):
+                return False, f"new content missing keyword: {cfg['keyword_must_include']}"
+        if "keyword_must_exclude" in cfg:
+            terms = [
+                k.strip().lower() for k in str(cfg["keyword_must_exclude"]).split(",") if k.strip()
+            ]
+            matched = next((t for t in terms if t in lowered), None)
+            if matched is not None:
+                return False, f"new content matches excluded keyword: {matched}"
 
     return True, None
 

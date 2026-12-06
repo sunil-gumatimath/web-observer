@@ -439,6 +439,7 @@ def fetch_url_browser(
     timeout_seconds: int,
     max_response_bytes: int,
     wait_selector: str | None = None,
+    allow_cf_failover: bool = True,
 ) -> FetchResult:
     """Fetch page with headless Chromium. Applies SSRF checks on the target URL.
 
@@ -484,6 +485,8 @@ def fetch_url_browser(
         if is_child:
             raise
         if local_exc.code == "bot_challenge":
+            raise
+        if not allow_cf_failover or bool((wait_selector or "").strip()):
             raise
         if not cf_configured:
             raise

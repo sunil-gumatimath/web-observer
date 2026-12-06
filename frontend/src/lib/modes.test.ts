@@ -70,25 +70,36 @@ describe("needsJs", () => {
 });
 
 describe("showsIgnore / showsSelector / requiresSelector", () => {
-	it("offers ignore rules for page content only", () => {
+	it("offers ignore selectors for page_content, list_items, product_price, and visual, and regexes for page_content only", () => {
 		expect(showsIgnore("page_content")).toBe(true);
-		expect(showsIgnore("list_items")).toBe(false);
+		expect(showsIgnore("list_items")).toBe(true);
+		expect(showsIgnore("product_price")).toBe(true);
+		expect(showsIgnore("json_field")).toBe(false);
+		expect(showsIgnore("site_links")).toBe(false);
+		expect(showsIgnore("rss_feed")).toBe(false);
+		expect(showsIgnore("readme")).toBe(false);
+		expect(showsIgnore("visual")).toBe(true);
+		expect(showsIgnore("security_scan")).toBe(false);
+		expect(showsIgnore("html_meta")).toBe(false);
 	});
 
 	it("exposes the selector field for every mode that uses css_selector", () => {
+		expect(showsSelector("page_content")).toBe(true);
 		expect(showsSelector("list_items")).toBe(true);
 		expect(showsSelector("json_field")).toBe(true);
 		expect(showsSelector("product_price")).toBe(true);
 		expect(showsSelector("visual")).toBe(true);
-		expect(showsSelector("page_content")).toBe(false);
 		expect(showsSelector("site_links")).toBe(false);
 		expect(showsSelector("rss_feed")).toBe(false);
 		expect(showsSelector("readme")).toBe(false);
+		expect(showsSelector("security_scan")).toBe(false);
+		expect(showsSelector("html_meta")).toBe(false);
 	});
 
 	it("requires a selector only for list_items and json_field", () => {
 		expect(requiresSelector("list_items")).toBe(true);
 		expect(requiresSelector("json_field")).toBe(true);
+		expect(requiresSelector("page_content")).toBe(false);
 		expect(requiresSelector("product_price")).toBe(false);
 		expect(requiresSelector("visual")).toBe(false);
 	});

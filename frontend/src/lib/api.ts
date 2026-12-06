@@ -687,10 +687,10 @@ export const api = {
       { method: "POST" },
     ),
 
-  selectorPreview: (workspaceId: string, url: string) =>
+  selectorPreview: (workspaceId: string, url: string, jsRequired?: boolean) =>
     request<SelectorPreview>(`/api/v1/workspaces/${workspaceId}/monitors/selector-preview`, {
       method: "POST",
-      body: JSON.stringify({ url }),
+      body: JSON.stringify(jsRequired ? { url, js_required: true } : { url }),
     }),
 
   // --- webdog.ai parity: per-account (bring-your-own) keys ---

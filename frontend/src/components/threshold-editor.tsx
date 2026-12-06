@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Input, Label } from "@/components/ui";
 import {
+	applyBoolDraft,
 	applyNumericDraft,
 	applyPatternDraft,
 	isValidRegex,
@@ -13,12 +14,12 @@ import {
 import type { ThresholdConfig, ThresholdKey } from "@/lib/thresholds";
 import type { MonitorMode } from "@/lib/types";
 
-type FieldKind = "float" | "int" | "regex";
+type FieldKind = "float" | "int" | "regex" | "text" | "bool";
 
 interface FieldMeta {
 	key: ThresholdKey;
-	label: string;
-	placeholder?: string;
+	label: string | ((mode: MonitorMode) => string);
+	placeholder?: string | ((mode: MonitorMode) => string);
 	help: string | ((mode: MonitorMode) => string);
 	kind: FieldKind;
 	min?: string;
@@ -26,6 +27,12 @@ interface FieldMeta {
 }
 
 const FIELD_META: Record<ThresholdKey, FieldMeta> = {
+	track_stock: {
+		key: "track_stock",
+		label: "Track stock availability",
+		help: "Detect In stock / Out of stock / Pre-order changes alongside the price.",
+		kind: "bool",
+	},
 	price_below: {
 		key: "price_below",
 		label: "Alert when price drops below",
@@ -92,15 +99,32 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	},
 	min_diff_chars: {
 		key: "min_diff_chars",
-		label: "Min. changed characters",
-		placeholder: "e.g. 50",
+		label: (mode) =>
+			mode === "visual"
+				? "Visual threshold (pHash distance)"
+				: "Min. changed characters",
+		placeholder: (mode) => (mode === "visual" ? "e.g. 8" : "e.g. 50"),
 		help: (mode) =>
 			mode === "visual"
-				? "Ignore tiny visual changes — only alert when the perceptual screenshot difference reaches this distance (0–256, DCT perceptual hash)."
+				? "Ignore tiny visual changes — only alert when the perceptual screenshot difference exceeds this distance (0–256, default 8; larger = fewer alerts)."
 				: "Ignore tiny edits — only alert when the change is at least this large.",
 		kind: "int",
 		min: "0",
 		step: "1",
+	},
+	keyword_must_include: {
+		key: "keyword_must_include",
+		label: "Must include keywords",
+		placeholder: "e.g. in stock, available",
+		help: "Only alert when new content contains any of these comma-separated phrases (case-insensitive).",
+		kind: "text",
+	},
+	keyword_must_exclude: {
+		key: "keyword_must_exclude",
+		label: "Ignore if contains keywords",
+		placeholder: "e.g. beta, draft",
+		help: "Skip alerting if new content contains any of these comma-separated phrases.",
+		kind: "text",
 	},
 	regex_must_match: {
 		key: "regex_must_match",
@@ -145,8 +169,15 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	},
 };
 
+function resolveMetaText(
+	value: string | ((mode: MonitorMode) => string) | undefined,
+	mode: MonitorMode,
+): string | undefined {
+	return typeof value === "function" ? value(mode) : value;
+}
+
 function helpFor(meta: FieldMeta, mode: MonitorMode): string {
-	return typeof meta.help === "function" ? meta.help(mode) : meta.help;
+	return resolveMetaText(meta.help, mode) ?? "";
 }
 
 /**
@@ -192,10 +223,15 @@ export function ThresholdEditor({
 		if (next) commit(next);
 	}
 
-	function setPattern(key: ThresholdKey, raw: string) {
+	function setPattern(key: ThresholdKey, raw: string, validateRegex = true) {
 		setDrafts((d) => (d[key] === raw ? d : { ...d, [key]: raw }));
-		const next = applyPatternDraft(key, raw, value);
+		const next = applyPatternDraft(key, raw, value, validateRegex);
 		if (next) commit(next);
+	}
+
+	function setBool(key: ThresholdKey, checked: boolean) {
+		setDrafts((d) => ({ ...d, [key]: checked ? "true" : "" }));
+		commit(applyBoolDraft(key, checked, value));
 	}
 
 	function numericError(key: ThresholdKey, integer: boolean): string | null {
@@ -210,14 +246,20 @@ export function ThresholdEditor({
 	}
 
 	function patternError(key: ThresholdKey): string | null {
+		if (FIELD_META[key].kind !== "regex") return null;
 		const raw = drafts[key];
 		if (raw === "") return null;
 		return isValidRegex(raw) ? null : "Invalid regular expression.";
 	}
 
 	const keys = keysForMode(mode);
-	const numericKeys = keys.filter((k) => FIELD_META[k].kind !== "regex");
-	const patternKeys = keys.filter((k) => FIELD_META[k].kind === "regex");
+	const boolKeys = keys.filter((k) => FIELD_META[k].kind === "bool");
+	const numericKeys = keys.filter(
+		(k) => FIELD_META[k].kind === "float" || FIELD_META[k].kind === "int",
+	);
+	const patternKeys = keys.filter(
+		(k) => FIELD_META[k].kind === "regex" || FIELD_META[k].kind === "text",
+	);
 
 	return (
 		<div>
@@ -227,13 +269,43 @@ export function ThresholdEditor({
 			<p className="mt-1 text-xs text-[var(--ink-subtle)]">
 				Leave all blank to alert on any change.
 			</p>
+			{boolKeys.length > 0 ? (
+				<div className="mt-3 space-y-2">
+					{boolKeys.map((key) => {
+						const meta = FIELD_META[key];
+						const checked = Boolean(value?.[key]);
+						return (
+							<label
+								key={key}
+								htmlFor={`threshold-${key}`}
+								className="flex cursor-pointer items-start gap-2.5 rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-sm text-[var(--fg)]"
+							>
+								<input
+									id={`threshold-${key}`}
+									name={`threshold_${key}`}
+									type="checkbox"
+									checked={checked}
+									onChange={(e) => setBool(key, e.target.checked)}
+									className="mt-0.5 h-4 w-4 rounded-[4px] border-[var(--hairline-strong)] bg-[var(--surface-1)] text-[var(--primary)] focus:ring-[var(--primary-focus)]"
+								/>
+								<span>
+									<span className="font-medium">{resolveMetaText(meta.label, mode)}</span>
+									<span className="block text-xs text-[var(--ink-subtle)]">
+										{helpFor(meta, mode)}
+									</span>
+								</span>
+							</label>
+						);
+					})}
+				</div>
+			) : null}
 			<div className="mt-3 grid gap-4 sm:grid-cols-2">
 				{numericKeys.map((key) => {
 					const meta = FIELD_META[key];
 					const error = numericError(key, meta.kind === "int");
 					return (
 						<div key={key}>
-							<Label htmlFor={`threshold-${key}`}>{meta.label}</Label>
+							<Label htmlFor={`threshold-${key}`}>{resolveMetaText(meta.label, mode)}</Label>
 							<Input
 								id={`threshold-${key}`}
 								name={`threshold_${key}`}
@@ -243,7 +315,7 @@ export function ThresholdEditor({
 								value={drafts[key]}
 								min={meta.min}
 								step={meta.step}
-								placeholder={meta.placeholder}
+								placeholder={resolveMetaText(meta.placeholder, mode)}
 								aria-invalid={error ? true : undefined}
 								aria-describedby={`threshold-${key}-msg`}
 								onChange={(e) =>
@@ -271,7 +343,7 @@ export function ThresholdEditor({
 					const error = patternError(key);
 					return (
 						<div key={key}>
-							<Label htmlFor={`threshold-${key}`}>{meta.label}</Label>
+							<Label htmlFor={`threshold-${key}`}>{resolveMetaText(meta.label, mode)}</Label>
 							<Input
 								id={`threshold-${key}`}
 								name={`threshold_${key}`}
@@ -279,10 +351,12 @@ export function ThresholdEditor({
 								autoComplete="off"
 								spellCheck={false}
 								value={drafts[key]}
-								placeholder={meta.placeholder}
+								placeholder={resolveMetaText(meta.placeholder, mode)}
 								aria-invalid={error ? true : undefined}
 								aria-describedby={`threshold-${key}-msg`}
-								onChange={(e) => setPattern(key, e.target.value)}
+								onChange={(e) =>
+									setPattern(key, e.target.value, meta.kind === "regex")
+								}
 							/>
 							<p
 								id={`threshold-${key}-msg`}

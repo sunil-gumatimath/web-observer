@@ -72,8 +72,14 @@ export function CapturedContentPreview({
     };
   }, []);
 
-  const rawText = snapshot?.normalized_text || "";
   const mode = monitor.mode;
+  const rawText = useMemo(() => {
+    const base = snapshot?.normalized_text || "";
+    if (mode !== "rss_feed" || !base.includes("<!--mtw-id:")) {
+      return base;
+    }
+    return base.replace(/<!--mtw-id:[^\n]*?-->/g, "");
+  }, [snapshot?.normalized_text, mode]);
 
   // Hooks must run on every render, before any early return below.
   const lineItems = useMemo(

@@ -198,7 +198,9 @@ export default function DocsPage() {
                     <td className="px-3 py-3 font-medium text-[var(--fg)]">
                       Page content
                     </td>
-                    <td className="px-3 py-3">A single page, scraped to markdown</td>
+                    <td className="px-3 py-3">
+                      A single page, optional CSS selector section, or plain-text file (such as <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">robots.txt</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">llms.txt</code>, Markdown, CSV, or YAML)
+                    </td>
                     <td className="px-3 py-3">Any content change, with a line-level diff</td>
                   </tr>
                   <tr>
@@ -233,7 +235,7 @@ export default function DocsPage() {
                     <td className="px-3 py-3 font-medium text-[var(--fg)]">
                       JSON field
                     </td>
-                    <td className="px-3 py-3">A single value in a JSON endpoint, addressed by a JSONPath-style query in <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">css_selector</code> (e.g. <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">$.data.price</code>)</td>
+                    <td className="px-3 py-3">A single value or wildcard list (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">$.items[*].price</code>) in a GET/POST JSON endpoint, addressed in <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">css_selector</code></td>
                     <td className="px-3 py-3">Value changes at that path</td>
                   </tr>
                   <tr>
@@ -271,17 +273,20 @@ export default function DocsPage() {
               </table>
             </div>
             <p>
-              <strong className="text-[var(--fg)]">JavaScript rendering</strong> —
-              enable Playwright when the page only shows content after client-side render.
+              <strong className="text-[var(--fg)]">JavaScript rendering &amp; wait selector</strong> —
+              enable Playwright when the page only shows content after client-side render, and optionally set{" "}
+              <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">wait_selector</code>{" "}
+              so Playwright waits for dynamic DOM nodes before scraping or screenshotting (the element picker also offers an on-demand JavaScript preview toggle for SPAs).
               Site links, RSS feed, GitHub README, security scan, and HTML / meta always fetch over
               plain HTTP (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">js_required</code> is rejected for those modes); the other modes can use Playwright when
               <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">js_required</code> is enabled.
             </p>
             <p>
-              <strong className="text-[var(--fg)]">Ignore selectors</strong> — for
-              page content monitors, list CSS selectors (one per line) to strip cookie banners,
-              ads, or timestamps that would otherwise create noise. List items uses its own{" "}
-              <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">css_selector</code>.
+              <strong className="text-[var(--fg)]">Ignore selectors &amp; visual masks</strong> — for
+              page content, list items, product price, and visual monitors, list CSS selectors (one per line) to strip cookie banners,
+              ads, or volatile regions (in visual mode, matching regions are hidden cleanly before screenshotting without collapsing layout, and visual change alerts include a highlighted pixel-diff overlay). List items and page content also support their own{" "}
+              <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">css_selector</code>{" "}
+              to scope what is watched.
             </p>
           </DocSection>
 
@@ -293,7 +298,7 @@ export default function DocsPage() {
             </p>
             <ul className="list-disc space-y-1.5 pl-5">
               <li>
-                <strong className="text-[var(--fg)]">Product price</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">price_below</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">price_above</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">percent_change</code> (minimum % move).
+                <strong className="text-[var(--fg)]">Product price</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">track_stock</code> (detect In stock / Out of stock / Pre-order status alongside price), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">price_below</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">price_above</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">percent_change</code> (minimum % move).
               </li>
               <li>
                 <strong className="text-[var(--fg)]">JSON field</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">value_below</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">value_above</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">percent_change</code> (minimum % move of the numeric value). <strong className="text-[var(--fg)]">Page content</strong> uses <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">percent_change</code> for the minimum share of edited characters in the longer snapshot.
@@ -305,7 +310,7 @@ export default function DocsPage() {
                 <strong className="text-[var(--fg)]">Security scan</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">list_min_added</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">list_min_removed</code> (minimum changed facts).
               </li>
               <li>
-                <strong className="text-[var(--fg)]">All modes</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">min_diff_chars</code> (minimum changed characters; for <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">visual</code> mode this sets the perceptual-hash distance threshold, where larger means fewer alerts), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">regex_must_match</code> / <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">regex_must_not_match</code> (new content must / must not match; not used for <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">visual</code>), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">cooldown_minutes</code> (quiet period after an alert), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">flap_window_minutes</code> + <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">flap_max_alerts</code> (bundle alerts when a monitor flaps).
+                <strong className="text-[var(--fg)]">All modes</strong> — <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">min_diff_chars</code> (minimum changed characters; for <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">visual</code> mode this sets the perceptual-hash distance threshold, where larger means fewer alerts), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">keyword_must_include</code> / <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">keyword_must_exclude</code> (plain comma-separated phrase filters, case-insensitive) and <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">regex_must_match</code> / <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">regex_must_not_match</code> (not used for <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">visual</code>), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">cooldown_minutes</code> (quiet period after an alert), <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">flap_window_minutes</code> + <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">flap_max_alerts</code> (bundle alerts when a monitor flaps).
               </li>
             </ul>
           </DocSection>

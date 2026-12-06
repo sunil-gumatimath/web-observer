@@ -350,6 +350,16 @@ export default function ChangeDetailPage() {
 								? new Date(newSnap.created_at).toLocaleString()
 								: null
 						}
+						diffOverlay={
+							change.diff_screenshot_url
+								? change.run_id
+									? screenshotUrl(
+											`screenshots/${change.monitor_id}/${change.run_id}.diff.png`,
+											change.diff_screenshot_url,
+										)
+									: screenshotUrl(null, change.diff_screenshot_url)
+								: null
+						}
 					/>
 					{change.diff ? (
 						<details className="rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] p-3 text-xs">

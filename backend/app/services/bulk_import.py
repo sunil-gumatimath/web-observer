@@ -5,6 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import itertools
+import json
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -16,13 +17,17 @@ from app.config import get_settings
 from app.models import Monitor, MonitorConfigVersion, Workspace
 from app.models.entities import MONITOR_MODES, PLAIN_HTTP_MODES
 from app.schemas import (
+    _MAX_REQUEST_BODY_LEN,
+    _POST_DISALLOWED_MODES,
     MAX_SELECTOR_LEN,
     MAX_URL_LEN,
+    _clean_http_method,
     _validate_alert_config,
     _validate_regex_patterns,
     _validate_selector_list,
     _validate_timezone,
     normalize_tags,
+    validate_json_wildcard_numeric_rules,
 )
 from app.security.ssrf import SSRFError, validate_url_for_fetch
 from app.services.plans import assert_can_create_monitor, get_plan
@@ -59,6 +64,22 @@ def _parse_bool(value: Any) -> bool:
     return str(value or "false").strip().lower() in ("1", "true", "yes")
 
 
+def _parse_json_cell(raw: Any, expected_type: type, error_message: str) -> Any:
+    """Coerce blank strings to None and parse JSON-serialized CSV cells."""
+    if isinstance(raw, str):
+        stripped = raw.strip()
+        if not stripped:
+            return None
+        try:
+            parsed = json.loads(stripped)
+        except json.JSONDecodeError as exc:
+            raise ValueError(error_message) from exc
+        raw = parsed
+    if raw is not None and not isinstance(raw, expected_type):
+        raise ValueError(error_message)
+    return raw
+
+
 def _normalize_optional_text(value: Any, *, max_len: int = 2000) -> str | None:
     if value is None:
         return None
@@ -82,17 +103,31 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
     raw_tz = out.get("timezone")
     tz = str(raw_tz).strip() if raw_tz is not None and str(raw_tz).strip() else "UTC"
 
+    raw_method = out.get("http_method")
+    http_method: Any = (
+        "GET"
+        if raw_method is None or (isinstance(raw_method, str) and not raw_method.strip())
+        else raw_method
+    )
+    raw_body = out.get("request_body")
+    req_body = None if raw_body is None or raw_body == "" else str(raw_body)
+
     return {
         "name": str(out.get("name") or out.get("title") or "").strip(),
         "url": str(out.get("url") or out.get("link") or "").strip(),
         "mode": mode,
-        "css_selector": (str(out["css_selector"]).strip() if out.get("css_selector") else None)
-        or (str(out["selector"]).strip() if out.get("selector") else None)
-        or (str(out["path"]).strip() if out.get("path") else None),
+        "css_selector": (
+            (str(out["css_selector"]).strip() if out.get("css_selector") else None)
+            or (str(out["selector"]).strip() if out.get("selector") else None)
+            or (str(out["path"]).strip() if out.get("path") else None)
+        ),
+        "wait_selector": _normalize_optional_text(out.get("wait_selector")),
         "schedule_interval_minutes": interval,
         "timezone": tz,
         "js_required": _parse_bool(out.get("js_required")),
         "screenshots_enabled": _parse_bool(out.get("screenshots_enabled")),
+        "http_method": http_method,
+        "request_body": req_body,
         "watch_note": _normalize_optional_text(out.get("watch_note")),
         "semantic_trigger": _normalize_optional_text(out.get("semantic_trigger")),
         "tags": out.get("tags"),
@@ -107,6 +142,17 @@ def parse_csv(text: str, *, max_rows: int = MAX_IMPORT_ROWS) -> list[dict[str, A
     rows = [dict(r) for r in itertools.islice(reader, max_rows + 1)]
     if len(rows) > max_rows:
         raise ValueError(f"CSV import exceeds maximum of {max_rows} rows")
+    for r in rows:
+        for key, val in list(r.items()):
+            if key and key.strip().lower() == "request_body" and isinstance(val, str):
+                s = val.strip()
+                if s.startswith('"'):
+                    try:
+                        decoded = json.loads(s)
+                        if isinstance(decoded, str):
+                            r[key] = decoded
+                    except json.JSONDecodeError:
+                        pass
     return rows
 
 
@@ -181,34 +227,47 @@ def import_monitors(
         if css_sel and len(css_sel) > MAX_SELECTOR_LEN:
             _record_error(result, idx, f"css_selector longer than {MAX_SELECTOR_LEN}")
             continue
+        wait_sel = row.get("wait_selector")
+        if wait_sel and (
+            len(wait_sel) > MAX_SELECTOR_LEN or any(ch in wait_sel for ch in ("\r", "\n", "\x00"))
+        ):
+            _record_error(result, idx, f"wait_selector invalid or longer than {MAX_SELECTOR_LEN}")
+            continue
         try:
             row["timezone"] = _validate_timezone(row["timezone"])
-            raw_sel = row.get("ignore_selectors")
-            if isinstance(raw_sel, str) and not raw_sel.strip():
-                raw_sel = None
-            if raw_sel is not None and not isinstance(raw_sel, list):
-                raise ValueError("ignore_selectors must be a list of strings")
-            raw_rx = row.get("ignore_regexes")
-            if isinstance(raw_rx, str) and not raw_rx.strip():
-                raw_rx = None
-            if raw_rx is not None and not isinstance(raw_rx, list):
-                raise ValueError("ignore_regexes must be a list of strings")
-            raw_alert = row.get("alert_config")
-            if isinstance(raw_alert, str) and not raw_alert.strip():
-                raw_alert = None
-            if raw_alert is not None and not isinstance(raw_alert, dict):
-                raise ValueError("alert_config must be an object")
+            raw_sel = _parse_json_cell(
+                row.get("ignore_selectors"), list, "ignore_selectors must be a list of strings"
+            )
+            raw_rx = _parse_json_cell(
+                row.get("ignore_regexes"), list, "ignore_regexes must be a list of strings"
+            )
+            raw_alert = _parse_json_cell(
+                row.get("alert_config"), dict, "alert_config must be an object"
+            )
             raw_tags = row.get("tags")
             if isinstance(raw_tags, str):
-                raw_tags = (
-                    [t for t in raw_tags.split(",") if t.strip()] if raw_tags.strip() else None
-                )
+                stripped_tags = raw_tags.strip()
+                if not stripped_tags:
+                    raw_tags = None
+                elif stripped_tags.startswith("["):
+                    raw_tags = _parse_json_cell(
+                        stripped_tags, list, "tags must be a list of strings"
+                    )
+                else:
+                    raw_tags = [t for t in raw_tags.split(",") if t.strip()]
             if raw_tags is not None and not isinstance(raw_tags, list):
                 raise ValueError("tags must be a list of strings")
             row["tags"] = normalize_tags(raw_tags)
             row["ignore_selectors"] = _validate_selector_list(raw_sel)
             row["ignore_regexes"] = _validate_regex_patterns(raw_rx)
             row["alert_config"] = _validate_alert_config(raw_alert)
+            row["http_method"] = _clean_http_method(row.get("http_method"))
+            row_body = row.get("request_body")
+            if row_body is not None:
+                if len(row_body) > _MAX_REQUEST_BODY_LEN:
+                    raise ValueError(f"request_body longer than {_MAX_REQUEST_BODY_LEN} characters")
+                if row["http_method"] != "POST":
+                    raise ValueError("request_body requires http_method='POST'")
         except (ValueError, TypeError) as exc:
             _record_error(result, idx, str(exc))
             continue
@@ -257,6 +316,18 @@ def import_monitors(
             screenshots_enabled = True
         else:
             screenshots_enabled = bool(row.get("screenshots_enabled", False))
+        if row["http_method"] == "POST" and (js_required or mode in _POST_DISALLOWED_MODES):
+            _record_error(
+                result,
+                idx,
+                "http_method='POST' is only supported on plain HTTP monitors without JS rendering",
+            )
+            continue
+        try:
+            validate_json_wildcard_numeric_rules(mode, row["css_selector"], row["alert_config"])
+        except ValueError as exc:
+            _record_error(result, idx, str(exc))
+            continue
 
         if mode == "readme":
             # Store the canonical GitHub URL so share links and alert emails
@@ -307,6 +378,7 @@ def import_monitors(
             url=url,
             mode=mode,
             css_selector=row["css_selector"],
+            wait_selector=row.get("wait_selector"),
             schedule_interval_minutes=row["schedule_interval_minutes"],
             timezone=row["timezone"],
             next_run_at=datetime.now(UTC),
@@ -316,6 +388,8 @@ def import_monitors(
             max_response_bytes=settings.default_max_response_bytes,
             js_required=js_required,
             screenshots_enabled=screenshots_enabled,
+            http_method=row["http_method"],
+            request_body=row.get("request_body") if row["http_method"] == "POST" else None,
             watch_note=row.get("watch_note"),
             semantic_trigger=row.get("semantic_trigger"),
             tags=row.get("tags"),

@@ -15,10 +15,12 @@ import {
 } from "@/components/ui";
 import { ThresholdEditor } from "@/components/threshold-editor";
 import {
+	HttpRequestFields,
 	IgnoreRulesFields,
 	ScreenshotsToggleField,
 	TagsField,
 	TimeoutSecondsField,
+	WaitSelectorField,
 } from "@/components/monitor-form-fields";
 import { BrandLogo } from "@/components/brand-logo";
 import { alertConfigPatch } from "@/lib/alert-config";
@@ -33,7 +35,9 @@ import {
 	selectorLabel,
 	selectorPlaceholder,
 	showsIgnore,
+	showsIgnoreRegexes,
 	showsSelector,
+	supportsElementPicker,
 } from "@/lib/modes";
 import {
 	DEFAULT_MIN_INTERVAL_MIN,
@@ -41,6 +45,7 @@ import {
 	intervalError,
 	MAX_INTERVAL_MIN,
 	normalizeUrl,
+	parseHeadersInput,
 	parseInterval,
 	parseLinesInput,
 	parseTagsInput,
@@ -74,6 +79,11 @@ export default function EditMonitorPage() {
 	const [timezone, setTimezone] = useState("UTC");
 	const [timeoutRaw, setTimeoutRaw] = useState("");
 	const [jsRequired, setJsRequired] = useState(false);
+	const [waitSelector, setWaitSelector] = useState("");
+	const [httpMethod, setHttpMethod] = useState<"GET" | "POST">("GET");
+	const [headersRaw, setHeadersRaw] = useState("");
+	const [clearStoredHeaders, setClearStoredHeaders] = useState(false);
+	const [requestBody, setRequestBody] = useState("");
 	const [screenshotsEnabled, setScreenshotsEnabled] = useState(false);
 	const [tagsRaw, setTagsRaw] = useState("");
 	const [watchNote, setWatchNote] = useState("");
@@ -128,6 +138,11 @@ export default function EditMonitorPage() {
 				const initialTimeout = m.timeout_seconds;
 				setTimeoutRaw(initialTimeout != null ? String(initialTimeout) : "");
 				setJsRequired(Boolean(m.js_required));
+				setWaitSelector(m.wait_selector ?? "");
+				setHttpMethod(m.http_method === "POST" ? "POST" : "GET");
+				setRequestBody(m.request_body ?? "");
+				setHeadersRaw("");
+				setClearStoredHeaders(false);
 				setScreenshotsEnabled(Boolean(m.screenshots_enabled));
 				setTagsRaw(formatTagsInput(m.tags));
 				setWatchNote(m.watch_note ?? "");
@@ -232,7 +247,12 @@ export default function EditMonitorPage() {
 		const isDirty =
 			name.trim() !== monitor.name ||
 			url.trim() !== monitor.url ||
-			(cssSelector ?? "") !== (monitor.css_selector ?? "");
+			(cssSelector ?? "") !== (monitor.css_selector ?? "") ||
+			waitSelector.trim() !== (monitor.wait_selector ?? "") ||
+			httpMethod !== (monitor.http_method === "POST" ? "POST" : "GET") ||
+			requestBody !== (monitor.request_body ?? "") ||
+			Boolean(headersRaw.trim()) ||
+			clearStoredHeaders;
 		if (!isDirty) return;
 		const onBeforeUnload = (e: BeforeUnloadEvent) => {
 			e.preventDefault();
@@ -240,7 +260,18 @@ export default function EditMonitorPage() {
 		};
 		window.addEventListener("beforeunload", onBeforeUnload);
 		return () => window.removeEventListener("beforeunload", onBeforeUnload);
-	}, [monitor, name, url, cssSelector, saving]);
+	}, [
+		monitor,
+		name,
+		url,
+		cssSelector,
+		waitSelector,
+		httpMethod,
+		requestBody,
+		headersRaw,
+		clearStoredHeaders,
+		saving,
+	]);
 
 	async function onSubmit(e: FormEvent) {
 		e.preventDefault();
@@ -278,6 +309,15 @@ export default function EditMonitorPage() {
 		setSaving(true);
 		setError(null);
 		try {
+			const parsedHeaders =
+				mode === "json_field" && !clearStoredHeaders
+					? parseHeadersInput(headersRaw)
+					: { headers: null, error: null };
+			if (parsedHeaders.error) {
+				setError(parsedHeaders.error);
+				setSaving(false);
+				return;
+			}
 			const ignore = parseLinesInput(ignoreSelectors);
 			const ignoreRegex = parseLinesInput(ignoreRegexes);
 			await api.updateMonitor(workspaceId, monitorId, {
@@ -289,12 +329,28 @@ export default function EditMonitorPage() {
 				timezone,
 				...(timeout != null ? { timeout_seconds: timeout } : {}),
 				js_required: mode === "visual" ? true : needsJs(mode) ? jsRequired : false,
+				wait_selector:
+					mode === "visual" || (needsJs(mode) && jsRequired)
+						? waitSelector.trim() || null
+						: null,
+				...(clearStoredHeaders ? { request_headers: {} } : {}),
+				...(mode === "json_field"
+					? {
+							http_method: httpMethod,
+							request_body: httpMethod === "POST" ? requestBody || null : null,
+							...(!clearStoredHeaders && parsedHeaders.headers
+								? { request_headers: parsedHeaders.headers }
+								: {}),
+						}
+					: mode !== monitor?.mode
+						? { http_method: "GET" as const, request_body: null }
+						: {}),
 				screenshots_enabled: mode === "visual" ? true : screenshotsEnabled,
 				tags: parseTagsInput(tagsRaw),
 				watch_note: watchNote.trim() || null,
 				semantic_trigger: semanticTrigger.trim() || null,
-				ignore_selectors: ignore,
-				ignore_regexes: ignoreRegex,
+				ignore_selectors: showsIgnore(mode) ? ignore : [],
+				ignore_regexes: showsIgnoreRegexes(mode) ? ignoreRegex : [],
 				// Always send alert_config: omitting the key leaves the old
 				// thresholds in place when the editor is blanked.
 				...alertConfigPatch(alertConfig),
@@ -521,6 +577,22 @@ export default function EditMonitorPage() {
 						onChange={setTimeoutRaw}
 						allowEmpty
 					/>
+					{mode === "visual" || (needsJs(mode) && jsRequired) ? (
+						<WaitSelectorField value={waitSelector} onChange={setWaitSelector} />
+					) : null}
+					{mode === "json_field" ? (
+						<HttpRequestFields
+							httpMethod={httpMethod}
+							onHttpMethodChange={setHttpMethod}
+							headersRaw={headersRaw}
+							onHeadersRawChange={setHeadersRaw}
+							configuredHeaderNames={monitor?.configured_header_names ?? null}
+							clearStoredHeaders={clearStoredHeaders}
+							onClearStoredHeadersChange={setClearStoredHeaders}
+							requestBody={requestBody}
+							onRequestBodyChange={setRequestBody}
+						/>
+					) : null}
 					<div>
 						<Label htmlFor="watch">Watch note (optional)</Label>
 						<Input
@@ -559,7 +631,7 @@ export default function EditMonitorPage() {
 								onChange={(e) => setCssSelector(e.target.value || null)}
 								placeholder={selectorPlaceholder(mode)}
 							/>
-							{mode === "list_items" ? (
+							{supportsElementPicker(mode) ? (
 								<button
 									type="button"
 									onClick={() => setPickerOpen(true)}
@@ -579,6 +651,7 @@ export default function EditMonitorPage() {
 							onIgnoreSelectorsChange={setIgnoreSelectors}
 							ignoreRegexes={ignoreRegexes}
 							onIgnoreRegexesChange={setIgnoreRegexes}
+							showRegexes={showsIgnoreRegexes(mode)}
 						/>
 					) : null}
 					<div className="flex gap-2 border-t border-[var(--hairline)] pt-5">
@@ -598,6 +671,8 @@ export default function EditMonitorPage() {
 					<SelectorPicker
 						open={pickerOpen}
 						initialUrl={normalizeUrl(url, mode)}
+						mode={mode}
+						initialJsRequired={mode === "visual" ? true : jsRequired}
 						onClose={() => setPickerOpen(false)}
 						onPick={(sel) => {
 							setCssSelector(sel);
