@@ -32,5 +32,10 @@ describe("Tier 2.3 visual ignore masks and diff highlight overlay", () => {
     fireEvent.click(toggle);
     const img = screen.getByAltText(/Visual pixel-diff highlight/i) as HTMLImageElement;
     expect(img.src).toContain("https://cdn.example/diff.png");
+
+    // Failed diff overlay image shows recovery UI instead of a broken icon
+    fireEvent.error(img);
+    expect(screen.getByText(/pixel-diff highlight image could not be loaded/i)).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Back to slider/i })).toBeTruthy();
   });
 });

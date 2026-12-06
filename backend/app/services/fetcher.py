@@ -21,6 +21,27 @@ logger = logging.getLogger(__name__)
 
 MAX_REDIRECTS = 5
 
+# Header names carrying credentials that must never be transmitted over plain HTTP.
+CREDENTIAL_HEADER_NAMES = frozenset(
+    {
+        "authorization",
+        "cookie",
+        "proxy-authorization",
+        "x-api-key",
+        "x-auth-token",
+        "x-access-token",
+        "api-key",
+    }
+)
+
+
+def has_credential_headers(headers: dict[str, str] | None) -> bool:
+    """Return True if *headers* includes any credential-bearing header name."""
+    if not headers:
+        return False
+    return any(str(k).strip().lower() in CREDENTIAL_HEADER_NAMES for k in headers)
+
+
 _MODE_ACCEPT_HEADERS: dict[str, str] = {
     "json_field": "application/json, */*;q=0.8",
     "rss_feed": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
@@ -340,8 +361,20 @@ def fetch_url(
     auto_content_type = False
     if request_headers:
         for k, v in request_headers.items():
+            lower_k = k.lower()
+            for existing_k in [ek for ek in headers if ek.lower() == lower_k]:
+                if existing_k != k:
+                    headers.pop(existing_k, None)
+                    custom_keys.discard(existing_k)
             headers[k] = v
             custom_keys.add(k)
+    if current.lower().startswith("http://") and any(
+        ck.lower() in CREDENTIAL_HEADER_NAMES for ck in custom_keys
+    ):
+        raise FetchError(
+            "insecure_transport",
+            "Refusing to send credential headers over plain HTTP",
+        )
     if active_method == "POST" and active_body is not None:
         if not any(k.lower() == "content-type" for k in headers):
             headers["Content-Type"] = "application/json"
@@ -386,15 +419,21 @@ def fetch_url(
                         current = validate_url_for_fetch(next_url, resolve_dns=True).url
                     except SSRFError as exc:
                         raise FetchError(exc.code, str(exc)) from exc
-                    if _origin(current) != prev_origin:
-                        for ck in list(custom_keys):
-                            headers.pop(ck, None)
-                        custom_keys.clear()
                     if response.status_code in (301, 302, 303) and active_method == "POST":
                         active_method = "GET"
                         active_body = None
                         if auto_content_type:
                             headers.pop("Content-Type", None)
+                    if _origin(current) != prev_origin:
+                        if active_method == "POST":
+                            raise FetchError(
+                                "redirect_blocked",
+                                "Refusing cross-origin redirect that would forward a POST body",
+                                http_status=response.status_code,
+                            )
+                        for ck in list(custom_keys):
+                            headers.pop(ck, None)
+                        custom_keys.clear()
                     continue
 
                 content_type = response.headers.get("content-type", "")

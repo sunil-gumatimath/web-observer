@@ -524,7 +524,12 @@ def should_alert(
             terms = [
                 k.strip().lower() for k in str(cfg["keyword_must_include"]).split(",") if k.strip()
             ]
-            if terms and not any(t in lowered for t in terms):
+            if not terms:
+                return (
+                    False,
+                    f"invalid empty keyword_must_include rule: {cfg['keyword_must_include']}",
+                )
+            if not any(t in lowered for t in terms):
                 return False, f"new content missing keyword: {cfg['keyword_must_include']}"
         if "keyword_must_exclude" in cfg:
             terms = [

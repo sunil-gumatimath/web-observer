@@ -150,9 +150,15 @@ describe("applyPatternDraft", () => {
 		expect(applyPatternDraft("regex_must_match", "([bad", null)).toBeNull();
 	});
 
-	it("deletes the key on blank", () => {
+	it("deletes the key on empty string and preserves whitespace-only regexes", () => {
 		expect(
 			applyPatternDraft("regex_must_match", "", { regex_must_match: "sale" }),
+		).toEqual({});
+		expect(applyPatternDraft("regex_must_match", " ", null)).toEqual({
+			regex_must_match: " ",
+		});
+		expect(
+			applyPatternDraft("keyword_must_include", "   ", { keyword_must_include: "x" }, false),
 		).toEqual({});
 	});
 });

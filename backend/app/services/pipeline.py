@@ -91,6 +91,19 @@ class PipelineResult:
     unchanged: bool = False
 
 
+def monitor_uses_custom_request(monitor: object) -> bool:
+    """Return True when a monitor uses custom HTTP method, body, or headers."""
+    method = str(getattr(monitor, "http_method", "GET") or "GET").strip().upper()
+    if method != "GET":
+        return True
+    if getattr(monitor, "request_body", None) is not None and method == "POST":
+        return True
+    if getattr(monitor, "request_headers_ciphertext", None):
+        return True
+    get_hdrs = getattr(monitor, "get_request_headers", None)
+    return bool(callable(get_hdrs) and get_hdrs())
+
+
 def extract_normalized(
     monitor: Monitor,
     result: FetchResult,
@@ -109,15 +122,19 @@ def extract_normalized(
     if mode == MODE_PRODUCT_PRICE:
         if result.content_type and "provider=context_dev" in result.content_type:
             return (result.text or "").strip(), None
+        track_stock = bool((getattr(monitor, "alert_config", None) or {}).get("track_stock"))
+        uses_custom_request = monitor_uses_custom_request(monitor)
         # A user-supplied price selector / ignore list exists to scope *where*
-        # on the page the price is read (e.g. avoid a cross-sell widget). The
-        # Context.dev structured-price endpoint reads the page's own product
-        # markup and cannot honour that scoping, so when the monitor narrows
-        # the search we extract locally FIRST and only fall back to the
-        # provider if that fails — otherwise a configured selector would be
-        # silently ignored whenever the provider key is set.
+        # on the page the price is read (e.g. avoid a cross-sell widget).
+        # Stock tracking and custom HTTP requests (POST/headers) also cannot be
+        # reproduced by the Context.dev structured-price GET shortcut.
         has_price_scope = bool((monitor.css_selector or "").strip()) or bool(ignore_selectors)
-        if context_dev.is_configured() and not has_price_scope:
+        if (
+            context_dev.is_configured()
+            and not has_price_scope
+            and not track_stock
+            and not uses_custom_request
+        ):
             try:
                 return (
                     context_dev.scrape_product_price(
@@ -133,7 +150,6 @@ def extract_normalized(
                     exc,
                 )
         try:
-            track_stock = bool((getattr(monitor, "alert_config", None) or {}).get("track_stock"))
             return (
                 extract_price(
                     result.text,
@@ -146,10 +162,14 @@ def extract_normalized(
         except ExtractionError:
             # Local (selector-scoped) extraction found nothing. Without a scope
             # that is the real answer ("price removed"). With a scope, give the
-            # structured provider one chance before giving up — the element the
-            # selector targeted may have been renamed while the page still
-            # carries a readable price.
-            if not has_price_scope or not context_dev.is_configured():
+            # structured provider one chance before giving up unless stock
+            # tracking or custom HTTP request semantics are active.
+            if (
+                not has_price_scope
+                or track_stock
+                or uses_custom_request
+                or not context_dev.is_configured()
+            ):
                 raise
             try:
                 return (
@@ -1385,13 +1405,14 @@ def _enqueue_alert_screenshot(change_id: object, monitor: Monitor) -> None:
 
 
 def _store_visual_diff_overlay_by_ids(
-    db: Session,
+    db: Session | None,
     *,
     monitor_id: uuid.UUID,
     run_id: uuid.UUID | None,
     prev_snapshot_id: uuid.UUID | None,
     prev_run_id: uuid.UUID | None,
     new_png: bytes,
+    prev_raw_key: str | None = None,
 ) -> None:
     """Best-effort: generate and upload a highlighted pixel-diff PNG overlay."""
     if not new_png or run_id is None:
@@ -1403,11 +1424,12 @@ def _store_visual_diff_overlay_by_ids(
             encode_bounded_screenshot,
         )
 
-        prev_png: bytes | None = None
-        if prev_snapshot_id is not None:
+        png_key = prev_raw_key
+        if not png_key and prev_snapshot_id is not None and db is not None:
             prev_snap = db.get(Snapshot, prev_snapshot_id)
             if prev_snap is not None and prev_snap.raw_object_key:
-                prev_png = get_bytes(prev_snap.raw_object_key)
+                png_key = prev_snap.raw_object_key
+        prev_png: bytes | None = get_bytes(png_key) if png_key else None
         if prev_png is None and prev_run_id is not None:
             prev_png = get_bytes(f"screenshots/{monitor_id}/{prev_run_id}.png")
         if not prev_png:
@@ -1429,11 +1451,13 @@ def _store_visual_diff_overlay_by_ids(
 
 
 def _store_visual_diff_overlay(
-    db: Session,
+    db: Session | None,
     monitor: Monitor,
     run: MonitorRun,
     ctx: _ChangeContext,
     new_png: bytes,
+    *,
+    prev_raw_key: str | None = None,
 ) -> None:
     if monitor.mode != "visual":
         return
@@ -1444,6 +1468,7 @@ def _store_visual_diff_overlay(
         prev_snapshot_id=ctx.prev_snapshot_id,
         prev_run_id=getattr(ctx.prev_run, "id", None),
         new_png=new_png,
+        prev_raw_key=prev_raw_key,
     )
 
 
@@ -1516,6 +1541,10 @@ def apply_fetch_result(
         run_id = run.id
         prev_snapshot_id = ctx.prev_snapshot_id
         prev_run_id = getattr(ctx.prev_run, "id", None)
+        prev_raw_key: str | None = None
+        if monitor_mode == "visual" and prev_snapshot_id is not None:
+            prev_snap = db.get(Snapshot, prev_snapshot_id)
+            prev_raw_key = getattr(prev_snap, "raw_object_key", None)
         # Fenced terminal write: only lands while the run is still RUNNING.
         if not _commit_terminal_success(db, run):
             db.rollback()
@@ -1526,15 +1555,6 @@ def apply_fetch_result(
             )
         if screenshots_enabled:
             _enqueue_alert_screenshot(change_id, monitor)
-        if monitor_mode == "visual":
-            _store_visual_diff_overlay_by_ids(
-                db,
-                monitor_id=monitor_id,
-                run_id=run_id,
-                prev_snapshot_id=prev_snapshot_id,
-                prev_run_id=prev_run_id,
-                new_png=result.content,
-            )
         from app.workers.ai_enrich import enrich_change_event
 
         try:
@@ -1550,6 +1570,18 @@ def apply_fetch_result(
                 logger.info("ai_enrich_inline_fallback_done change_id=%s", change_id)
             except Exception:  # noqa: BLE001
                 logger.exception("ai_enrich_inline_fallback_failed change_id=%s", change_id)
+        if monitor_mode == "visual":
+            # Generate pixel-diff overlay after notifications/enrichment are
+            # dispatched, without re-opening a DB transaction on the idle session.
+            _store_visual_diff_overlay_by_ids(
+                None,
+                monitor_id=monitor_id,
+                run_id=run_id,
+                prev_snapshot_id=prev_snapshot_id,
+                prev_run_id=prev_run_id,
+                new_png=result.content,
+                prev_raw_key=prev_raw_key,
+            )
         return PipelineResult(
             status=run.status,
             content_hash=digest,
@@ -1557,6 +1589,17 @@ def apply_fetch_result(
             outbox_ids=[],
         )
     outbox_ids, webhook_ids = _queue_notifications(db, monitor, change, ctx)
+
+    # Read pre-commit values before commit expires ORM attributes.
+    monitor_mode_sync = monitor.mode
+    monitor_id_sync = monitor.id
+    run_id_sync = run.id
+    prev_snapshot_id_sync = ctx.prev_snapshot_id
+    prev_run_id_sync = getattr(ctx.prev_run, "id", None)
+    prev_raw_key_sync: str | None = None
+    if monitor_mode_sync == "visual" and prev_snapshot_id_sync is not None:
+        prev_snap_sync = db.get(Snapshot, prev_snapshot_id_sync)
+        prev_raw_key_sync = getattr(prev_snap_sync, "raw_object_key", None)
 
     # Reaper fence (pre-commit): re-read status in-transaction; a run reaped
     # during the pipeline must not be resurrected — roll back the snapshot,
@@ -1587,8 +1630,6 @@ def apply_fetch_result(
 
     if monitor.screenshots_enabled:
         _enqueue_alert_screenshot(change.id, monitor)
-    if monitor.mode == "visual":
-        _store_visual_diff_overlay(db, monitor, run, ctx, result.content)
 
     # enqueue webhook deliveries after commit
     if webhook_ids:
@@ -1599,6 +1640,17 @@ def apply_fetch_result(
                 deliver_webhook_message.send(str(wid))
         except Exception:  # noqa: BLE001
             logger.exception("webhook_enqueue_failed")
+
+    if monitor_mode_sync == "visual":
+        _store_visual_diff_overlay_by_ids(
+            None,
+            monitor_id=monitor_id_sync,
+            run_id=run_id_sync,
+            prev_snapshot_id=prev_snapshot_id_sync,
+            prev_run_id=prev_run_id_sync,
+            new_png=result.content,
+            prev_raw_key=prev_raw_key_sync,
+        )
 
     return PipelineResult(
         status=run.status,

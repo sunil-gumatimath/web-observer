@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import html
+import json
 import logging
 import re
 import unicodedata
+from typing import Any
 
 import regex
 from selectolax.parser import HTMLParser
@@ -36,7 +38,9 @@ _BLANK_RE = re.compile(r"\n{3,}")
 _WS_ONLY_LINE_RE = re.compile(r"^[ \t]+$", re.MULTILINE)
 
 
-def _decompose_ignore_selectors(tree: HTMLParser, ignore_selectors: list[str] | None) -> None:
+def _decompose_ignore_selectors(
+    tree: HTMLParser, ignore_selectors: list[str] | None, *, strict: bool = True
+) -> None:
     """Remove elements matching user-configured ignore selectors from *tree*."""
     for selector in ignore_selectors or []:
         if not selector or not str(selector).strip():
@@ -45,6 +49,11 @@ def _decompose_ignore_selectors(tree: HTMLParser, ignore_selectors: list[str] | 
             for node in tree.css(str(selector).strip()):
                 node.decompose()
         except Exception as exc:  # noqa: BLE001
+            if not strict:
+                logger.warning(
+                    "invalid_ignore_selector_skipped selector=%s error=%s", selector, exc
+                )
+                continue
             raise ExtractionError(
                 "extraction_failed", f"Invalid ignore selector: {selector}"
             ) from exc
@@ -572,7 +581,7 @@ _STOCK_SCHEMA_RE = re.compile(
     re.I,
 )
 _OUT_OF_STOCK_RE = re.compile(
-    r"\b(?:out\s+of\s+stock|sold\s+out|currently\s+unavailable|unavailable|"
+    r"\b(?:out\s+of\s+stock|sold\s+out|(?:currently|temporarily)\s+unavailable|"
     r"no\s+longer\s+available|stock\s+exhausted|notify\s+(?:me\s+)?when\s+(?:back\s+)?in\s+stock)\b",
     re.I,
 )
@@ -607,20 +616,81 @@ def _classify_stock_text(text: str) -> str | None:
     return None
 
 
-def _extract_structured_availability(tree: HTMLParser) -> str | None:
-    for node in tree.css('[itemprop="availability"]'):
-        for attr in ("href", "content", "value"):
-            val = node.attributes.get(attr)
-            if val:
-                label = _classify_schema_availability(val)
-                if label:
-                    return label
-    for script in tree.css('script[type*="ld+json"]'):
-        body = script.text() or ""
-        if "availability" in body.lower():
-            label = _classify_schema_availability(body)
+def _is_product_type(raw_type: Any) -> bool:
+    if isinstance(raw_type, str):
+        return "product" in raw_type.lower()
+    if isinstance(raw_type, list):
+        return any(isinstance(t, str) and "product" in t.lower() for t in raw_type)
+    return False
+
+
+def _availability_from_offers(offers: Any) -> str | None:
+    items = offers if isinstance(offers, list) else [offers]
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        avail = item.get("availability")
+        if isinstance(avail, str):
+            label = _classify_schema_availability(avail)
             if label:
                 return label
+    return None
+
+
+def _extract_jsonld_availability(tree: HTMLParser) -> str | None:
+    """Extract availability from the primary Product entity's offers in JSON-LD."""
+    for script in tree.css('script[type*="ld+json"]'):
+        raw_body = (script.text() or "").strip()
+        if not raw_body or "availability" not in raw_body.lower():
+            continue
+        try:
+            payload = json.loads(raw_body)
+        except json.JSONDecodeError:
+            continue
+        queue: list[Any] = [payload]
+        while queue:
+            cur = queue.pop(0)
+            if isinstance(cur, list):
+                queue.extend(cur)
+                continue
+            if not isinstance(cur, dict):
+                continue
+            if _is_product_type(cur.get("@type")) and "offers" in cur:
+                label = _availability_from_offers(cur.get("offers"))
+                if label:
+                    return label
+            if "@graph" in cur:
+                queue.append(cur["@graph"])
+            if "@type" not in cur and "offers" in cur:
+                label = _availability_from_offers(cur.get("offers"))
+                if label:
+                    return label
+    return None
+
+
+def _extract_microdata_availability(roots: list[Any]) -> str | None:
+    for root in roots:
+        for node in root.css('[itemprop="availability"]'):
+            for attr in ("href", "content", "value"):
+                val = node.attributes.get(attr)
+                if val:
+                    label = _classify_schema_availability(val)
+                    if label:
+                        return label
+    return None
+
+
+def _closest_product_container(node: Any) -> Any | None:
+    cur = getattr(node, "parent", None)
+    while cur is not None:
+        tag = getattr(cur, "tag", "") or ""
+        if tag in {"body", "html"}:
+            return None
+        attrs = getattr(cur, "attributes", None) or {}
+        itemtype = str(attrs.get("itemtype") or "")
+        if "product" in itemtype.lower():
+            return cur
+        cur = getattr(cur, "parent", None)
     return None
 
 
@@ -652,16 +722,18 @@ def extract_price(
     """
     scoped_visible = ""
     full_visible = ""
-    schema_stock: str | None = None
+    jsonld_stock: str | None = None
+    microdata_stock: str | None = None
+    product_container_stock: str | None = None
+    selector = (css_selector or "").strip()
     try:
         tree = HTMLParser(html)
+        _decompose_ignore_selectors(tree, ignore_selectors, strict=False)
         if track_stock:
-            schema_stock = _extract_structured_availability(tree)
+            jsonld_stock = _extract_jsonld_availability(tree)
         for node in tree.css("script, style, noscript, template"):
             node.decompose()
-        _decompose_ignore_selectors(tree, ignore_selectors)
 
-        selector = (css_selector or "").strip()
         if selector:
             nodes = tree.css(selector)
             if not nodes:
@@ -671,8 +743,13 @@ def extract_price(
             scoped_visible = " ".join(t for n in nodes if (t := n.text(separator=" ", strip=True)))
             raw_nodes = " ".join(n.html or "" for n in nodes)
             text = f"{scoped_visible} {raw_nodes}".strip() if scoped_visible else raw_nodes
-            if tree.body is not None:
-                full_visible = tree.body.text(separator=" ", strip=True)
+            if track_stock:
+                microdata_stock = _extract_microdata_availability(nodes)
+                prod_container = _closest_product_container(nodes[0])
+                if prod_container is not None:
+                    product_container_stock = _extract_microdata_availability(
+                        [prod_container]
+                    ) or _classify_stock_text(prod_container.text(separator=" ", strip=True))
         else:
             search_html = tree.html or html
             text = search_html
@@ -682,24 +759,12 @@ def extract_price(
                 full_visible = body.text(separator=" ", strip=True)
                 scoped_visible = full_visible
                 text = f"{full_visible} {search_html}"
+            if track_stock:
+                microdata_stock = _extract_microdata_availability([tree])
     except ExtractionError:
         raise
     except Exception as exc:  # noqa: BLE001 - malformed HTML etc.
         raise ExtractionError("extraction_failed", f"Price scan failed: {exc}") from exc
-
-    stock_label: str | None = None
-    if track_stock:
-        stock_label = (
-            schema_stock
-            or _classify_stock_text(scoped_visible)
-            or _classify_stock_text(full_visible)
-        )
-
-    candidates = _price_candidates(text)
-    if not candidates:
-        if track_stock and stock_label is not None:
-            return stock_label
-        raise ExtractionError("price_not_found", "No price found on the page")
 
     def _rank(context: str) -> int:
         # Use the label closest to the amount: "Was $99, final $49" must not
@@ -711,6 +776,37 @@ def extract_price(
         if was >= 0 and was > now:
             return 2
         return 1
+
+    candidates = _price_candidates(text)
+
+    stock_label: str | None = None
+    if track_stock:
+        if selector:
+            stock_label = (
+                microdata_stock
+                or _classify_stock_text(scoped_visible)
+                or product_container_stock
+                or jsonld_stock
+            )
+        else:
+            nearby_stock: str | None = None
+            if candidates and full_visible:
+                best_pos = min(candidates, key=lambda c: (_rank(c[2]), c[0]))[0]
+                if best_pos < len(full_visible):
+                    start = max(0, best_pos - 200)
+                    end = min(len(full_visible), best_pos + 250)
+                    nearby_stock = _classify_stock_text(full_visible[start:end])
+            stock_label = (
+                jsonld_stock
+                or microdata_stock
+                or nearby_stock
+                or _classify_stock_text(full_visible)
+            )
+
+    if not candidates:
+        if track_stock and stock_label is not None:
+            return stock_label
+        raise ExtractionError("price_not_found", "No price found on the page")
 
     # An explicit current-price label wins over a compare-at ("was") price;
     # without labels the first candidate in document order still wins.

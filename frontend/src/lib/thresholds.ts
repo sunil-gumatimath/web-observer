@@ -159,7 +159,8 @@ export function applyPatternDraft(
 	current: ThresholdConfig | null,
 	validateRegex = true,
 ): ThresholdConfig | null {
-	if (raw.trim() === "") {
+	const isBlank = validateRegex ? raw === "" : raw.trim() === "";
+	if (isBlank) {
 		if (current && key in current) {
 			const next = { ...current };
 			delete next[key];

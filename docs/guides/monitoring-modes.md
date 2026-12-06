@@ -134,8 +134,7 @@ Watches one value inside a JSON response.
 - The **JSON path is required** (e.g. `$.data.price`, `$.results[0].status`, `$.items[*].price`).
 - Supports `GET` or `POST` (with `request_body` for GraphQL / RPC JSON payloads) and encrypted custom `request_headers` (`Authorization`, `X-API-Key`, etc. — stripped automatically on cross-origin redirects and never exposed in read/export payloads).
 - The URL must return JSON.
-- Gets a **value-history chart**.
-- Thresholds: `value_below`, `value_above`, `percent_change`.
+- Scalar numeric values get a **value-history chart** and support numeric thresholds (`value_below`, `value_above`, `percent_change`); `[*]` wildcard array projections are for change tracking / keyword rules only and do not chart a single series.
 
 ### `rss_feed`
 

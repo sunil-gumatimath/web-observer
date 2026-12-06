@@ -63,4 +63,48 @@ describe("Tier 2.2 JSON API request helpers and UI", () => {
       '{"query":"{ status }"}',
     );
   });
+
+  it("HttpRequestFields keeps clearing and replacing stored headers mutually exclusive", () => {
+    const onClearChange = vi.fn();
+    const onHeadersRawChange = vi.fn();
+
+    const { rerender } = render(
+      <HttpRequestFields
+        httpMethod="GET"
+        onHttpMethodChange={vi.fn()}
+        headersRaw="X-Bad-Line"
+        onHeadersRawChange={onHeadersRawChange}
+        configuredHeaderNames={["Authorization"]}
+        clearStoredHeaders={false}
+        onClearStoredHeadersChange={onClearChange}
+        requestBody=""
+        onRequestBodyChange={vi.fn()}
+      />,
+    );
+
+    // Toggling clear ON wipes header text so invalid text cannot block clearing
+    fireEvent.click(screen.getByLabelText(/Clear stored headers/i));
+    expect(onClearChange).toHaveBeenCalledWith(true);
+    expect(onHeadersRawChange).toHaveBeenCalledWith("");
+
+    // Typing replacement headers when clear was checked automatically unchecks clear
+    rerender(
+      <HttpRequestFields
+        httpMethod="GET"
+        onHttpMethodChange={vi.fn()}
+        headersRaw=""
+        onHeadersRawChange={onHeadersRawChange}
+        configuredHeaderNames={["Authorization"]}
+        clearStoredHeaders={true}
+        onClearStoredHeadersChange={onClearChange}
+        requestBody=""
+        onRequestBodyChange={vi.fn()}
+      />,
+    );
+    fireEvent.change(screen.getByLabelText(/Custom request headers/i), {
+      target: { value: "Authorization: Bearer new-tok" },
+    });
+    expect(onHeadersRawChange).toHaveBeenCalledWith("Authorization: Bearer new-tok");
+    expect(onClearChange).toHaveBeenCalledWith(false);
+  });
 });

@@ -132,7 +132,43 @@ _FORBIDDEN_REQUEST_HEADERS = frozenset(
         "proxy-connection",
     }
 )
-_POST_DISALLOWED_MODES = frozenset({"visual", "readme", "site_links"})
+_POST_DISALLOWED_MODES = frozenset({"visual", "readme", "site_links", "security_scan"})
+
+
+def validate_http_request_policy(
+    *,
+    mode: str | None,
+    url: str | None,
+    js_required: bool | None,
+    http_method: str | None,
+    request_body: str | None,
+    request_headers: dict[str, str] | None,
+) -> None:
+    """Validate HTTP method, body, and custom header compatibility for a monitor."""
+    from app.services.fetcher import has_credential_headers
+
+    method = (http_method or "GET").strip().upper()
+    if method == "POST":
+        if js_required or mode in _POST_DISALLOWED_MODES:
+            raise ValueError(
+                "http_method='POST' is only supported on plain HTTP monitors without JS rendering"
+            )
+    elif request_body is not None and request_body != "":
+        raise ValueError("request_body requires http_method='POST'")
+
+    if request_headers:
+        if js_required or mode in _POST_DISALLOWED_MODES:
+            raise ValueError(
+                "request_headers are only supported on plain HTTP monitors without JS rendering"
+            )
+        if (
+            url
+            and url.strip().lower().startswith("http://")
+            and has_credential_headers(request_headers)
+        ):
+            raise ValueError(
+                "Credential request headers (such as Authorization or Cookie) require an https:// URL"
+            )
 
 
 def _clean_http_method(v: object) -> str:
@@ -320,6 +356,9 @@ def _validate_selector_list(selectors: list[str] | None) -> list[str] | None:
         return None
     if len(selectors) > _MAX_IGNORE_SELECTORS:
         raise ValueError(f"at most {_MAX_IGNORE_SELECTORS} selectors allowed")
+    from selectolax.parser import HTMLParser
+
+    probe = HTMLParser("<p></p>")
     cleaned: list[str] = []
     for raw in selectors:
         sel = str(raw or "").strip()
@@ -327,8 +366,30 @@ def _validate_selector_list(selectors: list[str] | None) -> list[str] | None:
             continue
         if len(sel) > MAX_SELECTOR_LEN:
             raise ValueError(f"selector longer than {MAX_SELECTOR_LEN} characters")
+        try:
+            probe.css(sel)
+        except Exception as exc:  # noqa: BLE001
+            raise ValueError(f"invalid CSS selector {sel!r}: {exc}") from exc
         cleaned.append(sel)
     return cleaned or None
+
+
+_JSON_WILDCARD_NUMERIC_KEYS = ("value_below", "value_above", "percent_change")
+
+
+def validate_json_wildcard_numeric_rules(
+    mode: str | None, css_selector: str | None, alert_config: dict | None
+) -> None:
+    """Reject numeric thresholds on [*] wildcard JSONPaths that evaluate to arrays."""
+    if mode != "json_field" or "[*]" not in (css_selector or ""):
+        return
+    if not isinstance(alert_config, dict):
+        return
+    if any(k in alert_config for k in _JSON_WILDCARD_NUMERIC_KEYS):
+        raise ValueError(
+            "Numeric threshold rules (value_below, value_above, percent_change) "
+            "require a scalar JSONPath without [*] wildcards"
+        )
 
 
 def _validate_alert_config(cfg: dict | None) -> dict | None:
@@ -368,7 +429,7 @@ def _validate_alert_config(cfg: dict | None) -> dict | None:
     for key in _KEYWORD_ALERT_KEYS:
         if key in cfg:
             raw_kw = cfg[key]
-            if not isinstance(raw_kw, str) or not raw_kw.strip():
+            if not isinstance(raw_kw, str) or not any(part.strip() for part in raw_kw.split(",")):
                 raise ValueError(f"alert_config.{key} must be a non-empty keyword string")
             if len(raw_kw) > _MAX_REGEX_PATTERN_LEN:
                 raise ValueError(
@@ -559,13 +620,15 @@ class MonitorCreate(BaseModel):
         if self.mode == "visual":
             self.js_required = True
             self.screenshots_enabled = True
-        if self.http_method == "POST":
-            if self.js_required or self.mode in _POST_DISALLOWED_MODES:
-                raise ValueError(
-                    "http_method='POST' is only supported on plain HTTP monitors without JS rendering"
-                )
-        elif self.request_body is not None and self.request_body != "":
-            raise ValueError("request_body requires http_method='POST'")
+        validate_http_request_policy(
+            mode=self.mode,
+            url=self.url,
+            js_required=self.js_required,
+            http_method=self.http_method,
+            request_body=self.request_body,
+            request_headers=self.request_headers,
+        )
+        validate_json_wildcard_numeric_rules(self.mode, self.css_selector, self.alert_config)
         if self.schedule_interval_minutes is None:
             # Product price checks default to daily; everything else is hourly.
             self.schedule_interval_minutes = 1440 if self.mode == "product_price" else 60

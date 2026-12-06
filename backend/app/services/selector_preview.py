@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import re
+import threading
 from dataclasses import dataclass
 
 from selectolax.parser import HTMLParser
@@ -21,6 +22,9 @@ PREVIEW_TIMEOUT_SECONDS = 20
 PREVIEW_MAX_BYTES = 1_500_000
 PREVIEW_MAX_CHARS = 1_000_000
 _TRUNCATED_MARKER = "\n…[preview truncated]\n"
+# Cap concurrent headless browser previews per API worker process to prevent
+# simultaneous Chromium launches from exhausting memory or thread pools.
+_JS_PREVIEW_SEMAPHORE = threading.BoundedSemaphore(2)
 
 # Tags that must never reach the preview renderer. ``style``/``link`` are
 # included: page CSS would leak out of the preview container and restyle the
@@ -118,11 +122,20 @@ def fetch_selector_preview(url: str, *, js_required: bool = False) -> SelectorPr
     """Fetch ``url`` and return sanitized preview HTML for element picking."""
     try:
         if js_required:
-            result = fetch_url_browser(
-                url,
-                timeout_seconds=PREVIEW_TIMEOUT_SECONDS,
-                max_response_bytes=PREVIEW_MAX_BYTES,
-            )
+            if not _JS_PREVIEW_SEMAPHORE.acquire(blocking=False):
+                raise PreviewError(
+                    "preview_busy",
+                    "Another JS selector preview is already rendering; retry in a few seconds",
+                )
+            try:
+                result = fetch_url_browser(
+                    url,
+                    timeout_seconds=PREVIEW_TIMEOUT_SECONDS,
+                    max_response_bytes=PREVIEW_MAX_BYTES,
+                    allow_cf_failover=False,
+                )
+            finally:
+                _JS_PREVIEW_SEMAPHORE.release()
         else:
             result = fetch_url(
                 url,

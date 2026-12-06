@@ -74,25 +74,25 @@ def resolve_json_path(data: Any, path: str) -> Any:
     if not p:
         return data
 
-    # Split on . but keep [n] / [-n] / [*] indices
-    tokens: list[str] = []
+    # Split on . but keep [n] / [-n] / [*] indices with bracket-vs-dot origin
+    tokens: list[tuple[str, bool]] = []
     for part in p.split("."):
         # e.g. items[0], items[-1], items[*], or items[0][1]
         m = re.findall(r"([^\[\]]+)|\[(-?\d+|\*)\]", part)
         for name, idx in m:
             if name:
-                tokens.append(name)
+                tokens.append((name, False))
             if idx != "":
-                tokens.append(idx)
+                tokens.append((idx, idx == "*"))
 
     return _walk_json_tokens(data, tokens, path)
 
 
-def _walk_json_tokens(cur: Any, tokens: list[str], path: str) -> Any:
-    for idx, tok in enumerate(tokens):
+def _walk_json_tokens(cur: Any, tokens: list[tuple[str, bool]], path: str) -> Any:
+    for idx, (tok, is_wildcard) in enumerate(tokens):
         if cur is None:
             raise ExtractionError("selector_not_found", f"Path not found near '{tok}' in {path}")
-        if tok == "*":
+        if is_wildcard:
             if not isinstance(cur, list):
                 raise ExtractionError(
                     "selector_not_found", f"Wildcard [*] requires array near '{tok}' in {path}"
@@ -100,7 +100,7 @@ def _walk_json_tokens(cur: Any, tokens: list[str], path: str) -> Any:
             rest = tokens[idx + 1 :]
             if not rest:
                 return list(cur)
-            has_nested_wildcard = "*" in rest
+            has_nested_wildcard = any(w for _, w in rest)
             collected: list[Any] = []
             for item in cur:
                 val = _walk_json_tokens(item, rest, path)

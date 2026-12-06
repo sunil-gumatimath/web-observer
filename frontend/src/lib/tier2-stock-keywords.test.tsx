@@ -34,9 +34,9 @@ describe("Tier 2.1 stock tracking and keyword alert controls", () => {
 
     const includeInput = screen.getByLabelText(/Must include keywords/i);
     // Contains unclosed bracket '[' — valid plain keyword, would fail RegExp compilation
-    fireEvent.change(includeInput, { target: { value: "[in stock], pre-order" } });
+    fireEvent.change(includeInput, { target: { value: "[in stock, pre-order" } });
     expect(onChange).toHaveBeenCalledWith({
-      keyword_must_include: "[in stock], pre-order",
+      keyword_must_include: "[in stock, pre-order",
     });
   });
 });

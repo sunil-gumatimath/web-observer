@@ -432,14 +432,9 @@ def _capture_screenshot_inline(
                 page.wait_for_timeout(1500)
 
                 if wait_selector:
-                    try:
-                        page.wait_for_selector(
-                            wait_selector, state="attached", timeout=min(15_000, timeout_ms)
-                        )
-                    except PlaywrightTimeout:
-                        logger.debug(
-                            "wait_selector_timeout selector=%s url=%s", wait_selector, validated.url
-                        )
+                    page.wait_for_selector(
+                        wait_selector, state="attached", timeout=min(15_000, timeout_ms)
+                    )
 
                 nav_status = response.status if response is not None else 200
                 resp_headers = dict(response.headers) if response is not None else {}
@@ -785,9 +780,11 @@ def capture_with_provider_fallback(
             max_height_px=max_height_px,
         )
     except FetchError as exc:
-        # A missing clip selector is a content/selector outcome ("region
-        # missing"), not a transient block — do not burn provider credits on it.
-        if exc.code == "clip_selector_not_found":
+        # Missing clip regions and monitors relying on wait/ignore selectors
+        # cannot be faithfully served by the generic screenshot fallback.
+        has_wait = bool((wait_selector or "").strip())
+        has_ignore = any(str(s or "").strip() for s in (ignore_selectors or []))
+        if exc.code == "clip_selector_not_found" or has_wait or has_ignore:
             raise
         from app.services import context_dev
 

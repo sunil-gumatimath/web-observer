@@ -178,6 +178,9 @@ def run_browser_check(run_id: str) -> None:
 
             wait_sel = getattr(monitor, "wait_selector", None)
             primary_kwargs = {"wait_selector": wait_sel} if wait_sel else None
+            is_scoped_page = bool((monitor.css_selector or "").strip()) or bool(
+                monitor.ignore_selectors
+            )
 
             def _browser_fetch() -> FetchResult:
                 return fetch_page_with_provider_fallback(
@@ -188,6 +191,7 @@ def run_browser_check(run_id: str) -> None:
                     respect_robots=False,
                     primary=fetch_url_browser,
                     primary_kwargs=primary_kwargs,
+                    allow_provider_fallback=not is_scoped_page,
                 )
 
             if monitor.mode == "product_price":

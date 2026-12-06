@@ -23,6 +23,7 @@ export function VisualDiff({
   // The src that failed to load, if any. Storing the URL (not the side) means
   // a new comparison clears the failure automatically.
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const [failedDiffSrc, setFailedDiffSrc] = useState<string | null>(null);
   // Screenshots can be captured *after* the change row appears (alert
   // screenshots run on the browser queue), so a 404 is often temporary.
   // Retrying with a cache-busting query re-attempts the load.
@@ -66,6 +67,7 @@ export function VisualDiff({
 
   const retry = useCallback(() => {
     setFailedSrc(null);
+    setFailedDiffSrc(null);
     setAttempt((n) => n + 1);
   }, []);
 
@@ -88,6 +90,12 @@ export function VisualDiff({
       if (before && el && el.complete && el.naturalWidth === 0) setFailedSrc(before);
     },
     [before],
+  );
+  const checkDiffRef = useCallback(
+    (el: HTMLImageElement | null) => {
+      if (diffOverlay && el && el.complete && el.naturalWidth === 0) setFailedDiffSrc(diffOverlay);
+    },
+    [diffOverlay],
   );
 
   if (!before || !after) {
@@ -119,26 +127,50 @@ export function VisualDiff({
   const showBeforeLabel = clamped > 12;
   const showAfterLabel = clamped < 88;
   const activeView = diffOverlay ? viewMode : "slider";
+  const diffLoadFailed = Boolean(diffOverlay && failedDiffSrc === diffOverlay);
 
   return (
     <div className="space-y-2">
       {activeView === "diff" && diffOverlay ? (
-        <div
-          role="group"
-          aria-label="Visual pixel-diff highlight"
-          className="relative max-h-[min(65vh,520px)] overflow-x-hidden overflow-y-auto rounded-[12px] border border-[var(--hairline)] bg-[var(--surface-1)]"
-        >
-          <img
-            src={withAttempt(diffOverlay)}
-            alt="Visual pixel-diff highlight"
-            width={1200}
-            height={800}
-            className="block h-auto w-full"
-          />
-          <span className="pointer-events-none absolute top-2 left-2 rounded bg-black/65 px-2 py-0.5 text-xs text-white">
-            Changed regions highlighted in red
-          </span>
-        </div>
+        diffLoadFailed ? (
+          <div className="rounded-[12px] border border-[var(--hairline)] bg-[var(--surface-1)] p-4 text-center text-xs text-[var(--muted)]">
+            <p>
+              The pixel-diff highlight image could not be loaded — the signed URL may have expired.
+            </p>
+            <div className="mt-2 flex items-center justify-center gap-2">
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                onClick={() => setViewMode("slider")}
+              >
+                Back to slider
+              </Button>
+              <Button type="button" variant="secondary" size="sm" onClick={retry}>
+                Retry
+              </Button>
+            </div>
+          </div>
+        ) : (
+          <div
+            role="group"
+            aria-label="Visual pixel-diff highlight"
+            className="relative max-h-[min(65vh,520px)] overflow-x-hidden overflow-y-auto rounded-[12px] border border-[var(--hairline)] bg-[var(--surface-1)]"
+          >
+            <img
+              ref={checkDiffRef}
+              src={withAttempt(diffOverlay)}
+              alt="Visual pixel-diff highlight"
+              width={1200}
+              height={800}
+              onError={() => setFailedDiffSrc(diffOverlay)}
+              className="block h-auto w-full"
+            />
+            <span className="pointer-events-none absolute top-2 left-2 rounded bg-black/65 px-2 py-0.5 text-xs text-white">
+              Changed regions highlighted in red
+            </span>
+          </div>
+        )
       ) : (
       <div
         role="group"

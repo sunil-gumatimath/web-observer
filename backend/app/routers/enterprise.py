@@ -654,10 +654,14 @@ def export_monitors(
                     _csv_cell(m.js_required),
                     _csv_cell(bool(getattr(m, "screenshots_enabled", False))),
                     _csv_cell(getattr(m, "http_method", None) or "GET"),
-                    _csv_cell(getattr(m, "request_body", None) or ""),
+                    _csv_cell(
+                        json.dumps(m.request_body)
+                        if getattr(m, "request_body", None) is not None
+                        else ""
+                    ),
                     _csv_cell(getattr(m, "watch_note", None) or ""),
                     _csv_cell(getattr(m, "semantic_trigger", None) or ""),
-                    _csv_cell(",".join(tags_val) if tags_val else ""),
+                    _csv_cell(json.dumps(tags_val) if tags_val else ""),
                     _csv_cell(json.dumps(ignore_sel_val) if ignore_sel_val else ""),
                     _csv_cell(json.dumps(ignore_rx_val) if ignore_rx_val else ""),
                     _csv_cell(json.dumps(alert_cfg_val) if alert_cfg_val else ""),

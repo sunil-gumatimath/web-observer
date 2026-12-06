@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from collections.abc import Sequence
@@ -64,6 +65,8 @@ from app.schemas import (
     SnapshotAccessOut,
     ValueHistoryOut,
     normalize_tags,
+    validate_http_request_policy,
+    validate_json_wildcard_numeric_rules,
 )
 from app.security.ssrf import SSRFError, validate_url_for_fetch
 from app.services.audit import write_audit
@@ -76,6 +79,7 @@ from app.services.branding import (
 )
 from app.services.bulk_import import import_monitors
 from app.services.diffing import unified_diff
+from app.services.fetcher import _origin
 from app.services.pipeline import SNAPSHOT_DB_PREVIEW_CHARS
 from app.services.run_logs import (
     build_run_log_filters,
@@ -854,8 +858,10 @@ def selector_preview(
     try:
         preview = fetch_selector_preview(body.url, js_required=body.js_required)
     except PreviewError as exc:
+        http_status = 429 if exc.code == "preview_busy" else 400
         raise HTTPException(
-            status_code=400, detail={"error_code": exc.code, "message": str(exc)}
+            status_code=http_status,
+            detail={"error_code": exc.code, "message": str(exc)},
         ) from exc
     return SelectorPreviewOut(
         final_url=preview.final_url, html=preview.html, truncated=preview.truncated
@@ -1072,7 +1078,26 @@ def update_monitor(
     # Brand assets (logo/hero/screenshot) belong to the old URL; drop them and
     # re-discover for the new one so the banner never shows another site's brand.
     url_changed = "url" in data and data["url"] != monitor.url
+    if url_changed and _origin(str(data["url"])) != _origin(str(monitor.url)):
+        has_stored_headers = bool(getattr(monitor, "request_headers_ciphertext", None)) or bool(
+            callable(getattr(monitor, "get_request_headers", None))
+            and monitor.get_request_headers()
+        )
+        if has_stored_headers and "request_headers" not in data:
+            db.rollback()
+            raise HTTPException(
+                status_code=400,
+                detail=(
+                    "Changing monitor URL origin requires re-entering or clearing request_headers"
+                ),
+            )
     old_brand_keys = brand_asset_keys(getattr(monitor, "brand", None)) if url_changed else []
+
+    # Record changed field names before mutating ``data`` (header values are
+    # never logged; only the field key is audited).
+    audited_fields = sorted(data.keys())
+    prev_track_stock = bool((getattr(monitor, "alert_config", None) or {}).get("track_stock"))
+    explicit_non_empty_headers = bool(data.get("request_headers"))
 
     if "request_headers" in data:
         monitor.set_request_headers(data.pop("request_headers"))
@@ -1081,6 +1106,13 @@ def update_monitor(
         if key == "tags":
             value = normalize_tags(value)
         setattr(monitor, key, value)
+
+    if (
+        not explicit_non_empty_headers
+        and effective_mode in ("visual", "readme", "site_links", "security_scan")
+        and getattr(monitor, "request_headers_ciphertext", None)
+    ):
+        monitor.set_request_headers(None)
 
     if getattr(monitor, "http_method", "GET") == "GET":
         monitor.request_body = None
@@ -1092,9 +1124,20 @@ def update_monitor(
         monitor.base_interval_minutes = data["schedule_interval_minutes"]
         monitor.consecutive_unchanged = 0
 
+    new_track_stock = bool((getattr(monitor, "alert_config", None) or {}).get("track_stock"))
+    if prev_track_stock != new_track_stock:
+        bumps_config = True
+
     # --- merged-state validation -------------------------------------------
     # The schema validators only see the payload; these checks see the state
     # the monitor is actually about to be stored with.
+    try:
+        validate_json_wildcard_numeric_rules(
+            effective_mode, monitor.css_selector, getattr(monitor, "alert_config", None)
+        )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
     if effective_mode in ("list_items", "json_field"):
         if not (monitor.css_selector or "").strip():
             db.rollback()
@@ -1118,14 +1161,20 @@ def update_monitor(
                 f"{effective_mode} monitors fetch over plain HTTP; js_required is not supported"
             ),
         )
-    if (getattr(monitor, "http_method", "GET") or "GET").upper() == "POST" and (
-        monitor.js_required or effective_mode in ("visual", "readme", "site_links")
-    ):
-        db.rollback()
-        raise HTTPException(
-            status_code=400,
-            detail="http_method='POST' is only supported on plain HTTP monitors without JS rendering",
+    get_hdrs = getattr(monitor, "get_request_headers", None)
+    effective_headers = get_hdrs() if callable(get_hdrs) else None
+    try:
+        validate_http_request_policy(
+            mode=effective_mode,
+            url=getattr(monitor, "url", None),
+            js_required=getattr(monitor, "js_required", False),
+            http_method=getattr(monitor, "http_method", "GET"),
+            request_body=getattr(monitor, "request_body", None),
+            request_headers=effective_headers,
         )
+    except ValueError as exc:
+        db.rollback()
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     if bumps_config:
         monitor.config_version += 1
@@ -1161,7 +1210,7 @@ def update_monitor(
         resource_type="monitor",
         resource_id=str(monitor_id),
         meta={
-            "fields": sorted(data.keys()),
+            "fields": audited_fields,
             "config_version": monitor.config_version,
         },
     )
@@ -2045,6 +2094,17 @@ def get_change(
             else:
                 ahash_threshold = settings.visual_ahash_threshold
                 phash_threshold = settings.visual_phash_threshold
+            recorded_thresh = re.search(
+                r"\b(phash|ahash)\b[^)]*\bthreshold=(\d+)",
+                change.diff_summary or "",
+            )
+            if recorded_thresh is not None:
+                metric_kind = recorded_thresh.group(1)
+                metric_val = int(recorded_thresh.group(2))
+                if metric_kind == "phash":
+                    phash_threshold = metric_val
+                else:
+                    ahash_threshold = metric_val
             _v_summary, v_diff = visual_diff_summary(
                 prev_text,
                 new_text,

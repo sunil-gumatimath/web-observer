@@ -268,7 +268,11 @@ export function HttpRequestFields({
 								<input
 									type="checkbox"
 									checked={clearStoredHeaders}
-									onChange={(e) => onClearStoredHeadersChange(e.target.checked)}
+									onChange={(e) => {
+										const checked = e.target.checked;
+										onClearStoredHeadersChange(checked);
+										if (checked) onHeadersRawChange("");
+									}}
 								/>
 								<span>Clear stored headers</span>
 							</label>
@@ -282,7 +286,13 @@ export function HttpRequestFields({
 					autoComplete="off"
 					spellCheck={false}
 					value={headersRaw}
-					onChange={(e) => onHeadersRawChange(e.target.value)}
+					onChange={(e) => {
+						const val = e.target.value;
+						onHeadersRawChange(val);
+						if (val && clearStoredHeaders && onClearStoredHeadersChange) {
+							onClearStoredHeadersChange(false);
+						}
+					}}
 					placeholder={"Authorization: Bearer your-token\nX-API-Key: your-key"}
 					aria-invalid={headerProblem ? true : undefined}
 				/>

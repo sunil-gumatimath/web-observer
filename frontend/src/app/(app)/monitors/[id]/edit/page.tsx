@@ -310,7 +310,9 @@ export default function EditMonitorPage() {
 		setError(null);
 		try {
 			const parsedHeaders =
-				mode === "json_field" ? parseHeadersInput(headersRaw) : { headers: null, error: null };
+				mode === "json_field" && !clearStoredHeaders
+					? parseHeadersInput(headersRaw)
+					: { headers: null, error: null };
 			if (parsedHeaders.error) {
 				setError(parsedHeaders.error);
 				setSaving(false);
@@ -331,17 +333,18 @@ export default function EditMonitorPage() {
 					mode === "visual" || (needsJs(mode) && jsRequired)
 						? waitSelector.trim() || null
 						: null,
+				...(clearStoredHeaders ? { request_headers: {} } : {}),
 				...(mode === "json_field"
 					? {
 							http_method: httpMethod,
 							request_body: httpMethod === "POST" ? requestBody || null : null,
-							...(clearStoredHeaders
-								? { request_headers: {} }
-								: parsedHeaders.headers
-									? { request_headers: parsedHeaders.headers }
-									: {}),
+							...(!clearStoredHeaders && parsedHeaders.headers
+								? { request_headers: parsedHeaders.headers }
+								: {}),
 						}
-					: { http_method: "GET" as const, request_body: null }),
+					: mode !== monitor?.mode
+						? { http_method: "GET" as const, request_body: null }
+						: {}),
 				screenshots_enabled: mode === "visual" ? true : screenshotsEnabled,
 				tags: parseTagsInput(tagsRaw),
 				watch_note: watchNote.trim() || null,
