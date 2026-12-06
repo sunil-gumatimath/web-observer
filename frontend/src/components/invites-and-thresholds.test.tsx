@@ -38,6 +38,10 @@ describe("ThresholdEditor flap_max_alerts (#64)", () => {
     fireEvent.change(input, { target: { value: "0" } });
     expect(onChange).not.toHaveBeenCalled();
     expect(screen.getByText("Enter a valid number (at least 1).")).toBeTruthy();
+    expect(input.getAttribute("aria-invalid")).toBe("true");
+    expect(
+      document.getElementById(input.getAttribute("aria-describedby") ?? "")?.textContent,
+    ).toContain("Enter a valid number (at least 1).");
 
     fireEvent.change(input, { target: { value: "2" } });
     expect(onChange).toHaveBeenCalledWith({ flap_max_alerts: 2 });

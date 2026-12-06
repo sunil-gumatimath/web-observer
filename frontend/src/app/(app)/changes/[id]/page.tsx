@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import {
 	Badge,
 	Button,
+	buttonClass,
 	Card,
 	CategoryBadge,
 	ErrorBox,
@@ -47,12 +48,20 @@ export default function ChangeDetailPage() {
 	const [monitor, setMonitor] = useState<Monitor | null>(null);
 	const [aiSummariesEnabled, setAiSummariesEnabled] = useState(false);
 	const [assistantError, setAssistantError] = useState<string | null>(null);
+	const [reloadNonce, setReloadNonce] = useState(0);
 	const isListDiff = LIST_DIFF_MODES.includes(
 		(monitor?.mode ?? change?.mode) as MonitorMode,
 	);
 	useEffect(() => {
 		let cancelled = false;
 		(async () => {
+			setLoading(true);
+			setError(null);
+			setChange(null);
+			setPrevSnap(null);
+			setNewSnap(null);
+			setRun(null);
+			setMonitor(null);
 			try {
 				const ws = await ensureWorkspace();
 				let settingsError: string | null = null;
@@ -98,7 +107,7 @@ export default function ChangeDetailPage() {
 		return () => {
 			cancelled = true;
 		};
-	}, [params.id]);
+	}, [params.id, reloadNonce]);
 
 	async function toggleNoise() {
 		if (!workspaceId || !change) return;
@@ -122,8 +131,31 @@ export default function ChangeDetailPage() {
 	}
 
 	if (loading) return <Spinner />;
-	if (error && !change) return <ErrorBox message={error} />;
-	if (!change) return <ErrorBox message="Change not found" />;
+	if (error && !change) {
+		return (
+			<div className="space-y-3">
+				<ErrorBox message={error} />
+				<div className="flex flex-wrap gap-2">
+					<Button type="button" variant="secondary" size="sm" onClick={() => setReloadNonce((n) => n + 1)}>
+						Retry
+					</Button>
+					<Link href="/changes" className={buttonClass({ variant: "ghost", size: "sm" })}>
+						Back to changes
+					</Link>
+				</div>
+			</div>
+		);
+	}
+	if (!change) {
+		return (
+			<div className="space-y-3">
+				<ErrorBox message="Change not found" />
+				<Link href="/changes" className={buttonClass({ variant: "ghost", size: "sm" })}>
+					Back to changes
+				</Link>
+			</div>
+		);
+	}
 
 	return (
 		<div>
@@ -159,10 +191,8 @@ export default function ChangeDetailPage() {
 						>
 							{change.is_noise ? "Unmark noise" : "Mark as noise"}
 						</Button>
-						<Link href={`/monitors/${change.monitor_id}`}>
-							<Button type="button" variant="ghost">
-								Back to monitor
-							</Button>
+						<Link href={`/monitors/${change.monitor_id}`} className={buttonClass({ variant: "ghost" })}>
+							Back to monitor
 						</Link>
 					</>
 				}
@@ -205,7 +235,7 @@ export default function ChangeDetailPage() {
 					<div className="mb-5 overflow-hidden rounded-[12px] border border-[var(--hairline)] bg-[var(--surface-1)] p-4">
 						<div className="flex items-center justify-between gap-2 text-xs font-semibold uppercase tracking-wider text-[var(--primary)]">
 							<div className="flex items-center gap-2">
-								<svg className="h-4 w-4 text-[var(--primary)]" viewBox="0 0 24 24" fill="currentColor">
+								<svg className="h-4 w-4 text-[var(--primary)]" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
 									<path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z"/>
 								</svg>
 								<span>AI Change Summary</span>

@@ -122,7 +122,7 @@ export function ConfirmButton({
 
 			{open ? (
 				<div
-					className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
+					className="fixed inset-0 z-50 flex items-center justify-center overscroll-contain bg-black/60 p-4 backdrop-blur-sm"
 					role="dialog"
 					aria-modal="true"
 					aria-label={title}
@@ -179,7 +179,7 @@ export function ConfirmButton({
 							</p>
 						) : null}
 						{error ? (
-							<p className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-700 dark:text-rose-200">
+							<p role="alert" className="mt-3 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-700 dark:text-rose-200">
 								{error}
 							</p>
 						) : null}

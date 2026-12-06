@@ -22,10 +22,10 @@ export default function SignInPage() {
 	// there is no hosted sign-in to render without a ClerkProvider.
 	if (!config.clerkEnabled) {
 		return (
-			<main className="relative flex min-h-screen flex-col items-center justify-center gap-6 overflow-hidden px-4 py-12 text-center">
+			<main id="main-content" className="relative flex min-h-screen flex-col items-center justify-center gap-6 overflow-hidden px-4 py-12 text-center">
 				<div className="pointer-events-none absolute inset-0 hero-grid" />
 				<div className="relative z-10">
-					<h1 className="font-display text-2xl text-[var(--fg)]">Sign-in is disabled</h1>
+					<h1 className="font-display text-2xl text-balance text-[var(--fg)]">Sign-in is disabled</h1>
 					<p className="mx-auto mt-2 max-w-sm text-sm text-[var(--muted)]">
 						{config.devModeEnabled
 							? "This environment runs without Clerk (dev internal-token auth). Head straight to the dashboard."
@@ -38,14 +38,21 @@ export default function SignInPage() {
 						>
 							Go to dashboard
 						</Link>
-					) : null}
+					) : (
+						<Link
+							href="/"
+							className="btn-linear btn-linear-secondary mt-6"
+						>
+							Back home
+						</Link>
+					)}
 				</div>
 			</main>
 		);
 	}
 
 	return (
-		<main className="relative flex min-h-screen flex-col items-center justify-center gap-8 overflow-hidden px-4 py-12">
+		<main id="main-content" className="relative flex min-h-screen flex-col items-center justify-center gap-8 overflow-hidden px-4 py-12">
 			<div className="pointer-events-none absolute inset-0 hero-grid" />
 			<div className="relative z-10 text-center">
 				<Link
@@ -54,7 +61,7 @@ export default function SignInPage() {
 				>
 					<Logo iconSize={36} />
 				</Link>
-				<h1 className="mt-4 font-display text-2xl text-[var(--fg)]">Welcome back</h1>
+				<h1 className="mt-4 font-display text-2xl text-balance text-[var(--fg)]">Welcome back</h1>
 				<p className="mt-1 text-sm text-[var(--muted)]">Sign in to manage your monitors</p>
 			</div>
 			<div className="relative z-10 w-full max-w-md">

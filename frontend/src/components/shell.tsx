@@ -123,12 +123,12 @@ function ClerkUserControls() {
 }
 
 /** Workspace switcher — switch between workspaces you belong to. */
-function WorkspaceSwitcher() {
+function WorkspaceSwitcher({ className }: { className?: string }) {
 	if (!config.clerkEnabled) return null;
-	return <ClerkWorkspaceSwitcher />;
+	return <ClerkWorkspaceSwitcher className={className} />;
 }
 
-function ClerkWorkspaceSwitcher() {
+function ClerkWorkspaceSwitcher({ className }: { className?: string }) {
 	const [workspaces, setWorkspaces] = useState<Array<{ id: string; name: string }> | null>(null);
 	const [current, setCurrent] = useState("");
 	const { isLoaded, isSignedIn } = useAuth();
@@ -154,7 +154,10 @@ function ClerkWorkspaceSwitcher() {
 		<select
 			aria-label="Switch workspace"
 			value={current}
-			className="hidden max-w-[10rem] rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] px-2 py-1 text-xs text-[var(--fg)] sm:block"
+			className={cn(
+				"rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] px-2 py-1 text-xs text-[var(--fg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]",
+				className ?? "hidden max-w-[10rem] sm:block",
+			)}
 			onChange={(e) => {
 				const id = e.target.value;
 				setCurrent(id);
@@ -234,13 +237,14 @@ export function AppShell({ children }: { children: ReactNode }) {
 				<div className="mx-auto flex h-full max-w-6xl items-center justify-between gap-4 px-4" suppressHydrationWarning>
 					<div className="flex items-center gap-4" suppressHydrationWarning>
 						<HeaderLogo />
-						<nav className="hidden items-center gap-1 lg:flex" suppressHydrationWarning>
+						<nav aria-label="Primary" className="hidden items-center gap-1 lg:flex" suppressHydrationWarning>
 							{visibleNav.map((item) => {
 								const active = item.match(pathname);
 								return (
 									<Link
 										key={item.href}
 										href={item.href}
+										aria-current={active ? "page" : undefined}
 										onMouseEnter={() => prefetchRouteData(item.href)}
 										onFocus={() => prefetchRouteData(item.href)}
 										className={cn("nav-link", active && "nav-link-active")}
@@ -261,7 +265,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 						</div>
 						<button
 							type="button"
-							className="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--muted)] transition hover:text-[var(--fg)] hover:bg-[var(--surface-2)] active:bg-[var(--surface-3)] lg:hidden"
+							className="inline-flex h-8 w-8 items-center justify-center rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] text-[var(--muted)] transition hover:text-[var(--fg)] hover:bg-[var(--surface-2)] active:bg-[var(--surface-3)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] lg:hidden"
 							onClick={() => setOpen((v) => !v)}
 							aria-label="Toggle menu"
 							aria-expanded={open}
@@ -274,6 +278,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 									viewBox="0 0 24 24"
 									stroke="currentColor"
 									strokeWidth={1.75}
+									aria-hidden="true"
 								>
 									<path
 										strokeLinecap="round"
@@ -288,6 +293,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 									viewBox="0 0 24 24"
 									stroke="currentColor"
 									strokeWidth={1.75}
+									aria-hidden="true"
 								>
 									<path
 										strokeLinecap="round"
@@ -303,16 +309,17 @@ export function AppShell({ children }: { children: ReactNode }) {
 				{open ? (
 					<div
 						id="mobile-nav"
-						className="border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3 lg:hidden"
+						className="overscroll-contain border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3 lg:hidden"
 						suppressHydrationWarning
 					>
-						<nav className="flex flex-col gap-1" suppressHydrationWarning>
+						<nav aria-label="Mobile navigation" className="flex flex-col gap-1" suppressHydrationWarning>
 							{visibleNav.map((item) => {
 								const active = item.match(pathname);
 								return (
 									<Link
 										key={item.href}
 										href={item.href}
+										aria-current={active ? "page" : undefined}
 										onClick={() => setOpen(false)}
 										className={cn(
 											"nav-link flex min-h-[36px] items-center px-3",
@@ -324,7 +331,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 								);
 							})}
 						</nav>
-						<div className="mt-3 flex items-center border-t border-[var(--hairline)] pt-3 sm:hidden" suppressHydrationWarning>
+						<div className="mt-3 flex flex-col gap-2 border-t border-[var(--hairline)] pt-3 sm:hidden" suppressHydrationWarning>
+							<WorkspaceSwitcher className="block w-full max-w-none" />
 							<ClerkAuthControls />
 						</div>
 					</div>
@@ -332,6 +340,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 			</header>
 
 			<main
+				id="main-content"
 				className="mx-auto max-w-6xl px-4 py-8"
 				suppressHydrationWarning
 			>

@@ -73,6 +73,7 @@ export function AuditLogsPanel({ workspaceId }: { workspaceId: string }) {
             {logs.map((log) => (
               <div
                 key={log.id}
+                style={{ contentVisibility: "auto", containIntrinsicSize: "0 56px" }}
                 className="flex flex-wrap items-start justify-between gap-3 py-3 first:pt-0 last:pb-0"
               >
                 <div className="min-w-0 flex-1">
@@ -94,8 +95,11 @@ export function AuditLogsPanel({ workspaceId }: { workspaceId: string }) {
                     </pre>
                   ) : null}
                 </div>
-                <div className="text-right text-xs text-[var(--ink-subtle)]">
-                  {new Date(log.created_at).toLocaleString()}
+                <div className="text-right text-xs tabular-nums text-[var(--ink-subtle)]" suppressHydrationWarning>
+                  {new Intl.DateTimeFormat(undefined, {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  }).format(new Date(log.created_at))}
                 </div>
               </div>
             ))}

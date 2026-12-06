@@ -5,6 +5,7 @@ import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
 import {
 	Badge,
 	Button,
+	buttonClass,
 	EmptyState,
 	ErrorBox,
 	Input,
@@ -52,15 +53,36 @@ export default function LogsPage() {
 			)?.data
 		: undefined;
 
+	const initialParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+	const rawOutcome = initialParams?.get("outcome");
+	const initialOutcome: Outcome =
+		rawOutcome === "success" || rawOutcome === "failed" || rawOutcome === "changed" || rawOutcome === "all"
+			? rawOutcome
+			: "all";
+	const parsedLimit = Number(initialParams?.get("limit"));
+	const initialLimit = Number.isFinite(parsedLimit) && parsedLimit >= PAGE_SIZE ? parsedLimit : PAGE_SIZE;
+
 	const [workspaceId, setWorkspaceId] = useState<string | null>(initialWs);
 	const [monitors, setMonitors] = useState<Monitor[]>(initialMonitors ?? []);
 	const [rows, setRows] = useState<MonitorRunLog[]>(initialLogs?.items ?? []);
 	const [total, setTotal] = useState(initialLogs?.total ?? 0);
-	const [outcome, setOutcome] = useState<Outcome>("all");
-	const [monitorFilter, setMonitorFilter] = useState<string>("all");
-	const [dateFrom, setDateFrom] = useState("");
-	const [dateTo, setDateTo] = useState("");
-	const [limit, setLimit] = useState(PAGE_SIZE);
+	const [outcome, setOutcome] = useState<Outcome>(initialOutcome);
+	const [monitorFilter, setMonitorFilter] = useState<string>(() => initialParams?.get("monitor") ?? "all");
+	const [dateFrom, setDateFrom] = useState(() => initialParams?.get("from") ?? "");
+	const [dateTo, setDateTo] = useState(() => initialParams?.get("to") ?? "");
+	const [limit, setLimit] = useState(initialLimit);
+
+	useEffect(() => {
+		if (typeof window === "undefined") return;
+		const params = new URLSearchParams();
+		if (outcome !== "all") params.set("outcome", outcome);
+		if (monitorFilter !== "all") params.set("monitor", monitorFilter);
+		if (dateFrom) params.set("from", dateFrom);
+		if (dateTo) params.set("to", dateTo);
+		if (limit !== PAGE_SIZE) params.set("limit", String(limit));
+		const qs = params.toString();
+		window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
+	}, [outcome, monitorFilter, dateFrom, dateTo, limit]);
 	const [loading, setLoading] = useState(!initialLogs);
 	const [error, setError] = useState<string | null>(null);
 	const [refreshTick, setRefreshTick] = useState(0);
@@ -223,6 +245,10 @@ export default function LogsPage() {
 							if (cached) {
 								setRows(cached.data.items);
 								setTotal(cached.data.total);
+							} else {
+								setRows([]);
+								setTotal(0);
+								setLoading(true);
 							}
 						}
 					}}
@@ -299,8 +325,8 @@ export default function LogsPage() {
 						title="No runs yet"
 						body="Runs appear here the moment a check is queued — manual or scheduled."
 						action={
-							<Link href="/monitors/new">
-								<Button type="button">Create a monitor</Button>
+							<Link href="/monitors/new" className={buttonClass()}>
+								Create a monitor
 							</Link>
 						}
 					/>
@@ -327,6 +353,7 @@ export default function LogsPage() {
 								{rows.map((r) => (
 									<tr
 										key={r.id}
+										style={{ contentVisibility: "auto", containIntrinsicSize: "0 48px" }}
 										className="transition hover:bg-[var(--surface-2)]"
 									>
 										<td className="max-w-xs px-4 py-3">
@@ -357,10 +384,10 @@ export default function LogsPage() {
 												<span className="text-[var(--ink-tertiary)]">—</span>
 											)}
 										</td>
-										<td className="px-4 py-3 text-[var(--ink-muted)]">
+										<td className="px-4 py-3 tabular-nums text-[var(--ink-muted)]">
 											{r.http_status ?? "—"}
 										</td>
-										<td className="px-4 py-3 text-[var(--ink-muted)]">
+										<td className="px-4 py-3 tabular-nums text-[var(--ink-muted)]">
 											{r.latency_ms != null ? `${r.latency_ms}ms` : "—"}
 										</td>
 										<td

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { Badge, Button, Card, Input, Label, SectionTitle, Select } from "@/components/ui";
+import { ConfirmButton } from "@/components/confirm-dialog";
 import { api } from "@/lib/api";
 import { fetchCached, readCache, writeCache } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
@@ -92,8 +93,8 @@ export function TeamInvites({ workspaceId }: { workspaceId: string }) {
 
       <div className="flex flex-wrap items-end gap-3">
         <div>
-          <Label>Role</Label>
-          <Select value={role} onChange={(e) => setRole(e.target.value)}>
+          <Label htmlFor="invite-role">Role</Label>
+          <Select id="invite-role" name="invite_role" value={role} onChange={(e) => setRole(e.target.value)}>
             {ROLES.map((r) => (
               <option key={r} value={r}>
                 {r}
@@ -102,9 +103,12 @@ export function TeamInvites({ workspaceId }: { workspaceId: string }) {
           </Select>
         </div>
         <div>
-          <Label>Max uses</Label>
+          <Label htmlFor="invite-max-uses">Max uses</Label>
           <Input
+            id="invite-max-uses"
+            name="max_uses"
             type="number"
+            inputMode="numeric"
             min={1}
             max={100}
             value={maxUses}
@@ -113,9 +117,12 @@ export function TeamInvites({ workspaceId }: { workspaceId: string }) {
           />
         </div>
         <div>
-          <Label>Expires (days)</Label>
+          <Label htmlFor="invite-expires-days">Expires (days)</Label>
           <Input
+            id="invite-expires-days"
+            name="expires_days"
             type="number"
+            inputMode="numeric"
             min={1}
             max={365}
             value={expiresDays}
@@ -157,9 +164,16 @@ export function TeamInvites({ workspaceId }: { workspaceId: string }) {
                 </span>
                 <span className="text-xs text-[var(--ink-subtle)] font-mono">{inv.token_prefix}…</span>
               </div>
-              <Button type="button" variant="ghost" size="sm" onClick={() => revoke(inv.id)}>
+              <ConfirmButton
+                variant="ghost"
+                size="sm"
+                confirmLabel="Revoke"
+                title="Revoke invite link?"
+                body="Anyone with this link will no longer be able to join the workspace."
+                onConfirm={() => revoke(inv.id)}
+              >
                 Revoke
-              </Button>
+              </ConfirmButton>
             </div>
           ))
         )}

@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import {
 	Badge,
 	Button,
+	buttonClass,
 	Card,
 	CategoryBadge,
 	ErrorBox,
@@ -60,10 +61,13 @@ export default function RunLogDetailPage() {
 	const [changeLoading, setChangeLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(true);
+	const [reloadNonce, setReloadNonce] = useState(0);
 
 	useEffect(() => {
 		let cancelled = false;
 		(async () => {
+			setLoading(true);
+			setError(null);
 			try {
 				const ws = await ensureWorkspace();
 				const detail = await api.getRunDetail(ws, params.id);
@@ -99,7 +103,7 @@ export default function RunLogDetailPage() {
 		return () => {
 			cancelled = true;
 		};
-	}, [params.id]);
+	}, [params.id, reloadNonce]);
 
 	if (loading) {
 		return (
@@ -120,7 +124,14 @@ export default function RunLogDetailPage() {
 				</Link>
 			</div>
 
-			{error ? <ErrorBox message={error} /> : null}
+			{error ? (
+				<div className="space-y-3">
+					<ErrorBox message={error} />
+					<Button type="button" variant="secondary" size="sm" onClick={() => setReloadNonce((n) => n + 1)}>
+						Retry
+					</Button>
+				</div>
+			) : null}
 
 			{run ? (
 				<>
@@ -131,10 +142,8 @@ export default function RunLogDetailPage() {
 							<div className="flex items-center gap-2">
 								{statusBadge(run.status)}
 								{monitor ? (
-									<Link href={`/monitors/${monitor.id}`}>
-										<Button type="button" variant="secondary" size="sm">
-											Open monitor
-										</Button>
+									<Link href={`/monitors/${monitor.id}`} className={buttonClass({ variant: "secondary", size: "sm" })}>
+										Open monitor
 									</Link>
 								) : null}
 							</div>
@@ -160,9 +169,13 @@ export default function RunLogDetailPage() {
 								)}
 							</InfoRow>
 							<InfoRow label="Status">{statusBadge(run.status)}</InfoRow>
-							<InfoRow label="HTTP status">{run.http_status ?? "—"}</InfoRow>
+							<InfoRow label="HTTP status">
+								<span className="tabular-nums">{run.http_status ?? "—"}</span>
+							</InfoRow>
 							<InfoRow label="Response time">
-								{run.latency_ms != null ? `${run.latency_ms} ms` : "—"}
+								<span className="tabular-nums">
+									{run.latency_ms != null ? `${run.latency_ms} ms` : "—"}
+								</span>
 							</InfoRow>
 							<InfoRow label="Content changed">
 								{run.changed ? (

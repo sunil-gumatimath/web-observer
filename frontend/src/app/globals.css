@@ -299,6 +299,7 @@ body {
 h1, h2, h3 {
   font-family: var(--font-display);
   letter-spacing: var(--tracking-display);
+  text-wrap: balance;
 }
 
 ::selection {
@@ -331,6 +332,12 @@ h1, h2, h3 {
   a:hover:not(.btn-linear):not([class*="btn"]) {
     color: var(--accent-hover);
   }
+
+  a:focus-visible {
+    outline: 2px solid var(--ring-focus, rgba(94, 106, 210, 0.7));
+    outline-offset: 2px;
+    border-radius: var(--radius-sm);
+  }
 }
 
 /* Form controls & shared surfaces — Linear rules */
@@ -349,7 +356,7 @@ h1, h2, h3 {
     opacity: 0.8;
   }
 
-  .field:focus {
+  .field:focus-visible {
     border-color: var(--hairline-strong);
     box-shadow: var(--focus-ring);
   }
@@ -386,6 +393,12 @@ h1, h2, h3 {
   .nav-link:hover {
     color: var(--fg);
     background: var(--surface-2);
+  }
+
+  .nav-link:focus-visible {
+    outline: none;
+    box-shadow: var(--focus-ring);
+    color: var(--fg);
   }
 
   .nav-link-active {

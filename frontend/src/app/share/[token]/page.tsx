@@ -21,20 +21,23 @@ function friendlyShareError(err: unknown): string {
 export default function PublicSharePage() {
   const params = useParams<{ token: string }>();
   const token = params?.token ?? "";
-  const [data, setData] = useState<PublicShare | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const [state, setState] = useState<{
+    token: string;
+    data: PublicShare | null;
+    error: string | null;
+  }>({ token: "", data: null, error: null });
 
   useEffect(() => {
     if (!token) return;
     let cancelled = false;
-    setData(null);
-    setError(null);
     api
       .getPublicShare(token)
-      .then((d) => { if (!cancelled) setData(d); })
+      .then((d) => {
+        if (!cancelled) setState({ token, data: d, error: null });
+      })
       .catch((e) => {
         if (!cancelled) {
-          setError(friendlyShareError(e));
+          setState({ token, data: null, error: friendlyShareError(e) });
         }
       });
     return () => {
@@ -42,11 +45,14 @@ export default function PublicSharePage() {
     };
   }, [token]);
 
+  const data = state.token === token ? state.data : null;
+  const error = state.token === token ? state.error : null;
+
   if (error) {
     return (
-      <main className="mx-auto max-w-2xl px-4 py-16 text-center">
-        <h1 className="text-xl font-semibold text-[var(--ink)]">Link unavailable</h1>
-        <p className="mt-2 text-sm text-[var(--ink-muted)]">{error}</p>
+      <main id="main-content" className="mx-auto max-w-2xl px-4 py-16 text-center">
+        <h1 className="text-xl font-semibold text-balance text-[var(--ink)]">Link unavailable</h1>
+        <p className="mt-2 text-sm text-[var(--ink-muted)]" aria-live="polite">{error}</p>
         <Link href="/" className="mt-6 inline-block text-sm text-[var(--primary)] hover:opacity-80">
           Web Observer
         </Link>
@@ -56,7 +62,9 @@ export default function PublicSharePage() {
 
   if (!data) {
     return (
-      <main className="mx-auto max-w-2xl px-4 py-16 text-center text-sm text-[var(--ink-subtle)]">Loading…</main>
+      <main id="main-content" className="mx-auto max-w-2xl px-4 py-16 text-center text-sm text-[var(--ink-subtle)]" aria-live="polite">
+        Loading…
+      </main>
     );
   }
 
@@ -69,7 +77,7 @@ export default function PublicSharePage() {
   const hostname = brandHostname(data.monitor.url);
 
   return (
-    <main className="mx-auto max-w-3xl px-4 py-10">
+    <main id="main-content" className="mx-auto max-w-3xl px-4 py-10">
       <Link href="/" className="text-sm font-semibold tracking-tight text-[var(--primary)] hover:opacity-80">
         Web Observer
       </Link>
@@ -104,12 +112,12 @@ export default function PublicSharePage() {
                 href={data.monitor.url}
                 target="_blank"
                 rel="noreferrer"
-                className="mt-1 inline-block truncate font-mono text-xs text-[var(--ink-subtle)] hover:text-[var(--primary)]"
+                className="mt-1 inline-block max-w-full truncate font-mono text-xs text-[var(--ink-subtle)] hover:text-[var(--primary)]"
               >
                 {data.monitor.url}
               </a>
             ) : (
-              <span className="mt-1 inline-block truncate font-mono text-xs text-[var(--ink-subtle)]">
+              <span className="mt-1 inline-block max-w-full truncate font-mono text-xs text-[var(--ink-subtle)]">
                 {data.monitor.url}
               </span>
             )}
@@ -149,16 +157,23 @@ export default function PublicSharePage() {
         ) : (
           <div className="space-y-3">
             {data.alerts.map((a) => (
-              <Card key={a.id} className="space-y-2">
+              <Card
+                key={a.id}
+                className="space-y-2"
+                style={{ contentVisibility: "auto", containIntrinsicSize: "0 120px" }}
+              >
                 <div className="flex items-center justify-between gap-3">
                   <Badge tone={a.change_category ? "warn" : "neutral"}>
                     {a.change_category || "change"}
                   </Badge>
                   <span
-                    className="text-xs text-[var(--ink-subtle)] font-mono"
+                    className="text-xs text-[var(--ink-subtle)] font-mono tabular-nums"
                     suppressHydrationWarning
                   >
-                    {new Date(a.created_at).toLocaleString()}
+                    {new Intl.DateTimeFormat(undefined, {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    }).format(new Date(a.created_at))}
                   </span>
                 </div>
                 {a.title ? (

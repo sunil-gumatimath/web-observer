@@ -33,22 +33,17 @@ export default function HomePage() {
     <div
       data-theme="dark"
       className="dark relative min-h-screen bg-[#010102] text-[#f7f8f8] selection:bg-[#5e6ad2]/25 selection:text-white"
-      suppressHydrationWarning
     >
       {/* Top Nav: 56px height, #010102 background, hairline border */}
-      <header
-        className="sticky top-0 z-40 h-14 border-b border-[#23252a] bg-[#010102]/95 backdrop-blur-md"
-        suppressHydrationWarning
-      >
+      <header className="sticky top-0 z-40 h-14 border-b border-[#23252a] bg-[#010102]/95 backdrop-blur-md">
         <div className="mx-auto flex h-full max-w-6xl items-center justify-between gap-2 px-4 sm:px-6">
-          <Link href="/dashboard" className="flex shrink-0 items-center gap-2.5" aria-label="Web Observer home">
+          <Link href="/dashboard" className="flex shrink-0 items-center gap-2.5" aria-label="Web Observer dashboard">
             <Logo iconSize={30} responsiveWordmark />
           </Link>
           <div className="flex items-center gap-1.5 sm:gap-2">
             <Link
               href="/docs"
               className="btn-linear btn-linear-ghost shrink-0 whitespace-nowrap !px-2.5 !py-1 !text-xs text-[#8a8f98] hover:text-[#f7f8f8]"
-              suppressHydrationWarning
             >
               Docs
             </Link>
@@ -56,14 +51,12 @@ export default function HomePage() {
             <Link
               href="/sign-in"
               className="btn-linear btn-linear-secondary shrink-0 whitespace-nowrap !px-2.5 !py-1 !text-xs"
-              suppressHydrationWarning
             >
               Sign in
             </Link>
             <Link
               href="/sign-up"
               className="btn-linear btn-linear-primary shrink-0 whitespace-nowrap !px-2.5 !py-1 !text-xs"
-              suppressHydrationWarning
             >
               Get started
             </Link>
@@ -71,26 +64,22 @@ export default function HomePage() {
         </div>
       </header>
 
-      <main className="relative z-10 mx-auto max-w-6xl px-4 pb-24 sm:px-6" suppressHydrationWarning>
+      <main id="main-content" className="relative z-10 mx-auto max-w-6xl px-4 pb-24 sm:px-6">
         {/* Hero Section */}
         <section className="pb-12 pt-16 sm:pb-16 sm:pt-20">
-          <div className="max-w-[840px]" suppressHydrationWarning>
+          <div className="max-w-[840px]">
             <p className="eyebrow text-[#8a8f98]">Web change detection · high-signal alerts</p>
-            <h1
-              className="mt-4 font-display text-4xl font-semibold leading-[1.05] tracking-[-1.5px] sm:text-6xl sm:tracking-[-2.2px] lg:text-[76px] lg:tracking-[-3.0px] text-[#f7f8f8]"
-              suppressHydrationWarning
-            >
+            <h1 className="mt-4 font-display text-4xl font-semibold text-balance leading-[1.05] tracking-[-1.5px] sm:text-6xl sm:tracking-[-2.2px] lg:text-[76px] lg:tracking-[-3.0px] text-[#f7f8f8]">
               Know the moment pages you care about change.
             </h1>
-            <p className="mt-5 max-w-[54ch] text-base leading-[1.5] tracking-[-0.05px] text-[#d0d6e0] sm:text-lg sm:tracking-[-0.1px]" suppressHydrationWarning>
+            <p className="mt-5 max-w-[54ch] text-base leading-[1.5] tracking-[-0.05px] text-[#d0d6e0] sm:text-lg sm:tracking-[-0.1px]">
               Track public URLs or CSS selectors, get notified as soon as a change is detected, and review clear
               before-and-after diffs. Built for engineers, analysts, and product teams.
             </p>
-            <div className="mt-8 flex flex-wrap items-center gap-3" suppressHydrationWarning>
+            <div className="mt-8 flex flex-wrap items-center gap-3">
               <Link
                 href="/sign-up"
                 className="btn-linear btn-linear-primary !px-4 !py-2.5"
-                suppressHydrationWarning
               >
                 Create free account
                 <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
@@ -98,14 +87,12 @@ export default function HomePage() {
               <Link
                 href="/sign-in"
                 className="btn-linear btn-linear-secondary !px-4 !py-2.5"
-                suppressHydrationWarning
               >
                 Sign in
               </Link>
               <Link
                 href="/dashboard"
                 className="btn-linear btn-linear-ghost text-[#8a8f98] hover:text-[#f7f8f8]"
-                suppressHydrationWarning
               >
                 Go to dashboard →
               </Link>
@@ -154,7 +141,7 @@ export default function HomePage() {
               {/* AI Triage Banner */}
               <div className="rounded-[8px] border border-[#23252a] bg-[#141516] p-3 text-xs leading-relaxed text-[#d0d6e0]">
                 <div className="flex items-center gap-1.5 font-medium text-[#828fff]">
-                  <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z"/></svg>
+                  <svg className="h-3.5 w-3.5" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z"/></svg>
                   <span>AI Change Summary</span>
                 </div>
                 <p className="mt-1 text-[#f7f8f8]">
@@ -239,10 +226,7 @@ export default function HomePage() {
       </main>
 
       {/* Footer (DESIGN.md: footer - 64px 32px padding, #010102 canvas) */}
-      <footer
-        className="relative z-10 border-t border-[#23252a] bg-[#010102] px-6 py-16 sm:px-8"
-        suppressHydrationWarning
-      >
+      <footer className="relative z-10 border-t border-[#23252a] bg-[#010102] px-6 py-16 sm:px-8">
         <div className="mx-auto flex max-w-6xl flex-col gap-8 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-3">
             <Logo compact iconSize={24} />

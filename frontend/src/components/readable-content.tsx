@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui";
 import { resolveImageUrl } from "@/lib/image-md";
 
@@ -82,7 +82,9 @@ function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[]
               key={`img-${keyIndex++}`}
               src={src}
               alt={alt}
-              className="inline-block max-h-6 max-w-24 rounded object-contain align-middle mx-1 border border-[var(--hairline)]"
+              width={96}
+              height={24}
+              className="inline-block max-h-6 max-w-24 w-auto rounded object-contain align-middle mx-1 border border-[var(--hairline)]"
               loading="lazy"
             />
           );
@@ -336,23 +338,43 @@ export function ReadableContent({
   const blocks = useMemo(() => parseBlocks(displayText), [displayText]);
   const wordCount = useMemo(() => prepared.split(/\s+/).filter(Boolean).length, [prepared]);
 
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  function scheduleIdleCopied() {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied("idle");
+      copyTimerRef.current = null;
+    }, 2000);
+  }
+
   function handleCopy() {
     const toCopy = viewMode === "raw" ? rawText : prepared;
     if (!toCopy) return;
     if (!navigator.clipboard?.writeText) {
       setCopied("error");
-      setTimeout(() => setCopied("idle"), 2000);
+      scheduleIdleCopied();
       return;
     }
     navigator.clipboard
       .writeText(toCopy)
       .then(() => {
         setCopied("copied");
-        setTimeout(() => setCopied("idle"), 2000);
+        scheduleIdleCopied();
       })
       .catch(() => {
         setCopied("error");
-        setTimeout(() => setCopied("idle"), 2000);
+        scheduleIdleCopied();
       });
   }
 
@@ -378,11 +400,12 @@ export function ReadableContent({
 
         <div className="flex items-center gap-1.5">
           {/* View mode toggle */}
-          <div className="flex rounded-md border border-[var(--hairline)] bg-[var(--surface-2)] p-0.5 text-xs">
+          <div role="group" aria-label="Content view mode" className="flex rounded-md border border-[var(--hairline)] bg-[var(--surface-2)] p-0.5 text-xs">
             <button
               type="button"
+              aria-pressed={viewMode === "formatted"}
               onClick={() => setViewMode("formatted")}
-              className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+              className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] ${
                 viewMode === "formatted"
                   ? "bg-[var(--surface-1)] text-[var(--ink)] shadow-xs"
                   : "text-[var(--ink-subtle)] hover:text-[var(--ink)]"
@@ -392,8 +415,9 @@ export function ReadableContent({
             </button>
             <button
               type="button"
+              aria-pressed={viewMode === "raw"}
               onClick={() => setViewMode("raw")}
-              className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors ${
+              className={`rounded-[4px] px-2.5 py-1 font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] ${
                 viewMode === "raw"
                   ? "bg-[var(--surface-1)] text-[var(--ink)] shadow-xs"
                   : "text-[var(--ink-subtle)] hover:text-[var(--ink)]"
@@ -439,10 +463,16 @@ export function ReadableContent({
                     ? "text-base font-semibold text-[var(--ink)] pt-1"
                     : "text-sm font-semibold text-[var(--ink)]";
 
+                const HeadingTag = (`h${Math.min(6, Math.max(2, block.level + 1))}`) as
+                  | "h2"
+                  | "h3"
+                  | "h4"
+                  | "h5"
+                  | "h6";
                 return (
-                  <div key={i} className={headingClasses}>
+                  <HeadingTag key={i} className={headingClasses}>
                     {renderInlineMarkdown(block.text, baseUrl)}
-                  </div>
+                  </HeadingTag>
                 );
               }
 
@@ -503,6 +533,8 @@ export function ReadableContent({
                     <img
                       src={src}
                       alt={block.alt}
+                      width={800}
+                      height={450}
                       loading="lazy"
                       className="mx-auto max-h-80 w-auto max-w-full rounded object-contain"
                     />
@@ -516,18 +548,27 @@ export function ReadableContent({
               }
 
               if (block.type === "table") {
+                const hasHeader = block.rows.length > 1;
+                const bodyRows = hasHeader ? block.rows.slice(1) : block.rows;
                 return (
                   <div key={i} className="my-2 overflow-x-auto rounded-lg border border-[var(--hairline)]">
                     <table className="w-full text-left text-sm border-collapse">
+                      {hasHeader ? (
+                        <thead>
+                          <tr className="border-b border-[var(--hairline)] bg-[var(--surface-2)] font-semibold text-[var(--ink)]">
+                            {block.rows[0].map((cell, cIdx) => (
+                              <th key={cIdx} scope="col" className="px-3.5 py-2.5 align-top text-[13.5px]">
+                                {renderInlineMarkdown(cell, baseUrl)}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                      ) : null}
                       <tbody>
-                        {block.rows.map((row, rIdx) => (
+                        {bodyRows.map((row, rIdx) => (
                           <tr
                             key={rIdx}
-                            className={`border-b border-[var(--hairline)] last:border-b-0 ${
-                              rIdx === 0 && block.rows.length > 1
-                                ? "bg-[var(--surface-2)] font-semibold text-[var(--ink)]"
-                                : "hover:bg-[var(--surface-2)] text-[var(--ink-muted)]"
-                            }`}
+                            className="border-b border-[var(--hairline)] last:border-b-0 hover:bg-[var(--surface-2)] text-[var(--ink-muted)]"
                           >
                             {row.map((cell, cIdx) => (
                               <td key={cIdx} className="px-3.5 py-2.5 align-top text-[13.5px]">

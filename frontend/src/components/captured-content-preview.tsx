@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { Badge, Button, Card, ModeBadge, SegmentedControl } from "@/components/ui";
 import { ReadableContent } from "@/components/readable-content";
@@ -42,6 +42,9 @@ function ScreenshotViewportImage({
       <img
         src={src}
         alt={alt}
+        width={1200}
+        height={800}
+        loading="lazy"
         className="w-full h-auto object-contain mx-auto block"
         onError={() => setImgError(true)}
       />
@@ -59,6 +62,15 @@ export function CapturedContentPreview({
   const [copied, setCopied] = useState<string | null>(null);
   const [filterQuery, setFilterQuery] = useState("");
   const [readmeView, setReadmeView] = useState<"rendered" | "raw">("rendered");
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const rawText = snapshot?.normalized_text || "";
   const mode = monitor.mode;
@@ -89,22 +101,32 @@ export function CapturedContentPreview({
     return idleText;
   }
 
+  function scheduleClearCopied() {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied(null);
+      copyTimerRef.current = null;
+    }, 2000);
+  }
+
   function copyToClipboard(text: string, label: string = "default") {
     if (!text) return;
     if (!navigator.clipboard?.writeText) {
       setCopied(`error:${label}`);
-      setTimeout(() => setCopied(null), 2000);
+      scheduleClearCopied();
       return;
     }
     navigator.clipboard
       .writeText(text)
       .then(() => {
         setCopied(label);
-        setTimeout(() => setCopied(null), 2000);
+        scheduleClearCopied();
       })
       .catch(() => {
         setCopied(`error:${label}`);
-        setTimeout(() => setCopied(null), 2000);
+        scheduleClearCopied();
       });
   }
 
@@ -246,8 +268,11 @@ export function CapturedContentPreview({
             {sha256 ? <span>sha256: <span className="text-[var(--fg)]">{sha256.slice(0, 16)}…</span></span> : null}
           </div>
           {snapshot.created_at ? (
-            <span suppressHydrationWarning>
-              Captured {new Date(snapshot.created_at).toLocaleTimeString()}
+            <span className="tabular-nums" suppressHydrationWarning>
+              Captured{" "}
+              {new Intl.DateTimeFormat(undefined, { timeStyle: "medium" }).format(
+                new Date(snapshot.created_at),
+              )}
             </span>
           ) : null}
         </div>
@@ -309,7 +334,10 @@ export function CapturedContentPreview({
           {isRemoved ? (
             <div className="rounded-lg border border-[var(--warning)]/30 bg-[var(--warning)]/10 p-5">
               <div className="flex items-start gap-3">
-                <span className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--warning)]/20 text-sm font-bold text-[var(--warning)]">
+                <span
+                  aria-hidden="true"
+                  className="flex size-7 shrink-0 items-center justify-center rounded-full bg-[var(--warning)]/20 text-sm font-bold text-[var(--warning)]"
+                >
                   !
                 </span>
                 <div>
@@ -342,10 +370,14 @@ export function CapturedContentPreview({
 
               {snapshot.created_at ? (
                 <div
-                  className="text-right sm:self-end text-xs text-[var(--ink-subtle)]"
+                  className="text-right sm:self-end text-xs tabular-nums text-[var(--ink-subtle)]"
                   suppressHydrationWarning
                 >
-                  Updated {new Date(snapshot.created_at).toLocaleString()}
+                  Updated{" "}
+                  {new Intl.DateTimeFormat(undefined, {
+                    dateStyle: "medium",
+                    timeStyle: "short",
+                  }).format(new Date(snapshot.created_at))}
                 </div>
               ) : null}
             </div>
@@ -488,10 +520,14 @@ export function CapturedContentPreview({
           <div className="border-b border-[var(--hairline)] bg-[var(--surface-2)] px-4 py-2">
             <input
               type="text"
-              placeholder={`Filter ${urls.length} URLs…`}
+              name="url_filter"
+              aria-label={`Filter ${urls.length} URLs`}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder={`Filter ${urls.length} URLs`}
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
-              className="w-full rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 text-xs text-[var(--fg)] placeholder:text-[var(--ink-subtle)] focus:outline-hidden focus:border-[var(--primary)]"
+              className="w-full rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 text-xs text-[var(--fg)] placeholder:text-[var(--ink-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] focus-visible:border-[var(--primary)]"
             />
           </div>
         ) : null}
@@ -501,8 +537,9 @@ export function CapturedContentPreview({
           {filtered.length > 0 ? (
             filtered.map((url, idx) => (
               <div
-                key={idx}
-                className="flex items-center justify-between gap-3 px-4 py-2 hover:bg-[var(--surface-2)] transition"
+                key={`${url}-${idx}`}
+                style={{ contentVisibility: "auto", containIntrinsicSize: "0 36px" }}
+                className="flex items-center justify-between gap-3 px-4 py-2 hover:bg-[var(--surface-2)] transition-colors"
               >
                 <a
                   href={url}
@@ -518,19 +555,24 @@ export function CapturedContentPreview({
                     href={url}
                     target="_blank"
                     rel="noreferrer"
-                    className="p-1 text-[var(--ink-subtle)] hover:text-[var(--primary)] text-xs"
+                    aria-label={`Open ${url}`}
+                    className="rounded p-1 text-[var(--ink-subtle)] hover:text-[var(--primary)] text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
                     title="Open link"
                   >
-                    ↗
+                    <span aria-hidden="true">↗</span>
                   </a>
                   <button
                     type="button"
                     onClick={() => copyToClipboard(url, `url-${idx}`)}
-                    className="p-1 text-[var(--ink-subtle)] hover:text-[var(--ink)] text-xs"
+                    aria-label={`Copy ${url}`}
+                    className="rounded p-1 text-[var(--ink-subtle)] hover:text-[var(--ink)] text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
                     title="Copy URL"
                   >
-                    {copied === `url-${idx}` ? "✓" : "📋"}
+                    <span aria-hidden="true">{copied === `url-${idx}` ? "✓" : "📋"}</span>
                   </button>
+                  <span role="status" className="sr-only">
+                    {copied === `url-${idx}` ? "Copied to clipboard" : ""}
+                  </span>
                 </div>
               </div>
             ))

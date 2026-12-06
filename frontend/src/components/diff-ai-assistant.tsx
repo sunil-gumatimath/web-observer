@@ -1,7 +1,7 @@
 "use client";
 
 import dynamic from "next/dynamic";
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { Components } from "react-markdown";
 import { Button } from "@/components/ui";
 import { api } from "@/lib/api";
@@ -138,27 +138,47 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
     void askAi(input);
   };
 
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const scheduleIdleCopied = () => {
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied("idle");
+      copyTimerRef.current = null;
+    }, 2000);
+  };
+
   const handleCopy = () => {
     if (!completion) return;
     if (!navigator.clipboard?.writeText) {
       setCopied("error");
-      setTimeout(() => setCopied("idle"), 2000);
+      scheduleIdleCopied();
       return;
     }
     navigator.clipboard
       .writeText(completion)
       .then(() => {
         setCopied("copied");
-        setTimeout(() => setCopied("idle"), 2000);
+        scheduleIdleCopied();
       })
       .catch(() => {
         setCopied("error");
-        setTimeout(() => setCopied("idle"), 2000);
+        scheduleIdleCopied();
       });
   };
 
   return (
-    <div className="rounded-[12px] border border-[var(--hairline)] bg-[var(--surface-1)] overflow-hidden transition-all duration-150">
+    <div className="rounded-[12px] border border-[var(--hairline)] bg-[var(--surface-1)] overflow-hidden transition-colors duration-150">
       {/* Header bar */}
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-[var(--hairline)]">
         <div className="flex items-center gap-2.5">
@@ -185,6 +205,7 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
         <Button
           size="sm"
           variant={isOpen ? "secondary" : "primary"}
+          aria-expanded={isOpen}
           onClick={() => setIsOpen(!isOpen)}
           className="text-xs shrink-0"
         >
@@ -210,7 +231,7 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
                 type="button"
                 disabled={isLoading}
                 onClick={() => handleQuickPrompt(prompt)}
-                className="rounded-[6px] border border-[var(--hairline)] bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--fg)] hover:border-[var(--hairline-strong)] disabled:opacity-50 transition-colors"
+                className="rounded-[6px] border border-[var(--hairline)] bg-[var(--surface-2)] px-2.5 py-1 text-xs font-medium text-[var(--ink-muted)] hover:text-[var(--fg)] hover:border-[var(--hairline-strong)] disabled:opacity-50 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
               >
                 {prompt} →
               </button>
@@ -218,34 +239,36 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
           </div>
 
           {/* Response Container */}
-          {completion ? (
-            <div className="rounded-[8px] border border-[var(--hairline)] bg-[var(--canvas)] p-3.5 shadow-xs">
-              <div className="flex items-center justify-between pb-2 mb-2 border-b border-[var(--hairline)] text-xs text-[var(--muted)]">
-                <span className="font-medium text-[var(--primary-hover)] flex items-center gap-1.5">
-                  <span className="size-1.5 rounded-full bg-[var(--primary)]" />
-                  {activePrompt ? `Analysis: "${activePrompt}"` : "AI Intelligence Analysis"}
-                </span>
-                <div className="flex items-center gap-2">
-                  <Button size="sm" variant="ghost" onClick={handleCopy} className="text-xs h-6 px-2">
-                    {copied === "copied" ? "✓ Copied" : copied === "error" ? "Copy failed" : "Copy"}
-                  </Button>
+          <div aria-live="polite">
+            {completion ? (
+              <div className="rounded-[8px] border border-[var(--hairline)] bg-[var(--canvas)] p-3.5 shadow-xs">
+                <div className="flex items-center justify-between pb-2 mb-2 border-b border-[var(--hairline)] text-xs text-[var(--muted)]">
+                  <span className="font-medium text-[var(--primary-hover)] flex items-center gap-1.5">
+                    <span className="size-1.5 rounded-full bg-[var(--primary)]" />
+                    {activePrompt ? `Analysis: "${activePrompt}"` : "AI Intelligence Analysis"}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <Button size="sm" variant="ghost" onClick={handleCopy} className="text-xs h-6 px-2">
+                      {copied === "copied" ? "✓ Copied" : copied === "error" ? "Copy failed" : "Copy"}
+                    </Button>
+                  </div>
+                </div>
+                <div className="text-sm leading-relaxed text-[var(--fg)]">
+                  <LazyAiMarkdown>{completion}</LazyAiMarkdown>
                 </div>
               </div>
-              <div className="text-sm leading-relaxed text-[var(--fg)]">
-                <LazyAiMarkdown>{completion}</LazyAiMarkdown>
+            ) : isLoading ? (
+              <div className="rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-2)] p-4 text-center">
+                <div className="flex items-center justify-center gap-2 text-xs text-[var(--primary-hover)] font-medium">
+                  <div className="size-1.5 rounded-full bg-[var(--primary)] animate-pulse motion-reduce:animate-none" />
+                  <span>AI Analyst is preparing analysis…</span>
+                </div>
               </div>
-            </div>
-          ) : isLoading ? (
-            <div className="rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-2)] p-4 text-center">
-              <div className="flex items-center justify-center gap-2 text-xs text-[var(--primary-hover)] font-medium">
-                <div className="size-1.5 rounded-full bg-[var(--primary)] animate-pulse" />
-                <span>AI Analyst is preparing analysis…</span>
-              </div>
-            </div>
-          ) : null}
+            ) : null}
+          </div>
 
           {error && (
-            <div className="rounded-[6px] border border-red-500/30 bg-red-500/10 p-2.5 text-xs text-red-400">
+            <div role="alert" className="rounded-[6px] border border-rose-500/30 bg-rose-500/10 p-2.5 text-xs text-rose-700 dark:text-rose-300">
               Analysis error: {error}
             </div>
           )}
@@ -253,9 +276,12 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
           {/* Input Form */}
           <form onSubmit={handleFormSubmit} className="flex gap-2 pt-1">
             <input
+              name="ai_question"
+              aria-label="Ask anything about this diff"
+              autoComplete="off"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask anything about this diff (e.g. security risks, executive summary, pricing changes)..."
+              placeholder="Ask anything about this diff (e.g. security risks, executive summary, pricing changes)"
               maxLength={2000}
               disabled={isLoading}
               className="field flex-1 text-xs"

@@ -157,7 +157,7 @@ export function OnboardingChecklist({
         aria-label="Onboarding progress"
       >
         <div
-          className="h-full rounded-full bg-[var(--fg)] transition-all"
+          className="h-full rounded-full bg-[var(--fg)] transition-[width] motion-reduce:transition-none"
           style={{ width: `${(100 * doneCount) / steps.length}%` }}
         />
       </div>

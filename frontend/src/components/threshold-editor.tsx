@@ -236,26 +236,31 @@ export function ThresholdEditor({
 							<Label htmlFor={`threshold-${key}`}>{meta.label}</Label>
 							<Input
 								id={`threshold-${key}`}
+								name={`threshold_${key}`}
 								type="number"
-								inputMode="decimal"
+								inputMode={meta.kind === "int" ? "numeric" : "decimal"}
+								autoComplete="off"
 								value={drafts[key]}
 								min={meta.min}
 								step={meta.step}
 								placeholder={meta.placeholder}
 								aria-invalid={error ? true : undefined}
+								aria-describedby={`threshold-${key}-msg`}
 								onChange={(e) =>
 									setNumeric(key, e.target.value, meta.kind === "int")
 								}
 							/>
-							{error ? (
-								<p className="mt-1 text-xs text-rose-600 dark:text-rose-400">
-									{error}
-								</p>
-							) : (
-								<p className="mt-1 text-xs text-[var(--ink-subtle)]">
-									{helpFor(meta, mode)}
-								</p>
-							)}
+							<p
+								id={`threshold-${key}-msg`}
+								aria-live="polite"
+								className={
+									error
+										? "mt-1 text-xs text-rose-600 dark:text-rose-400"
+										: "mt-1 text-xs text-[var(--ink-subtle)]"
+								}
+							>
+								{error ?? helpFor(meta, mode)}
+							</p>
 						</div>
 					);
 				})}
@@ -269,21 +274,27 @@ export function ThresholdEditor({
 							<Label htmlFor={`threshold-${key}`}>{meta.label}</Label>
 							<Input
 								id={`threshold-${key}`}
+								name={`threshold_${key}`}
 								type="text"
+								autoComplete="off"
+								spellCheck={false}
 								value={drafts[key]}
 								placeholder={meta.placeholder}
 								aria-invalid={error ? true : undefined}
+								aria-describedby={`threshold-${key}-msg`}
 								onChange={(e) => setPattern(key, e.target.value)}
 							/>
-							{error ? (
-								<p className="mt-1 text-xs text-rose-600 dark:text-rose-400">
-									{error}
-								</p>
-							) : (
-								<p className="mt-1 text-xs text-[var(--ink-subtle)]">
-									{helpFor(meta, mode)}
-								</p>
-							)}
+							<p
+								id={`threshold-${key}-msg`}
+								aria-live="polite"
+								className={
+									error
+										? "mt-1 text-xs text-rose-600 dark:text-rose-400"
+										: "mt-1 text-xs text-[var(--ink-subtle)]"
+								}
+							>
+								{error ?? helpFor(meta, mode)}
+							</p>
 						</div>
 					);
 				})}

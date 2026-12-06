@@ -18,10 +18,10 @@ export default function GlobalError({
   return (
     <html lang="en">
       <body className="min-h-screen bg-[#010102] text-[#f7f8f8] antialiased">
-        <main className="relative flex min-h-screen flex-col items-center justify-center gap-6 overflow-hidden px-4 py-12 text-center">
+        <main id="main-content" className="relative flex min-h-screen flex-col items-center justify-center gap-6 overflow-hidden px-4 py-12 text-center">
           <div className="relative z-10">
             <p className="eyebrow">Something went wrong</p>
-            <h1 className="mt-2 font-display text-3xl text-[#f7f8f8]">
+            <h1 className="mt-2 font-display text-3xl text-balance text-[#f7f8f8]">
               Application error
             </h1>
             <p className="mx-auto mt-2 max-w-md text-sm text-[#8a8f98]">

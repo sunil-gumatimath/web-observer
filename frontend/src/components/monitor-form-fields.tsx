@@ -49,6 +49,8 @@ export function IgnoreRulesFields({
 				</div>
 				<Textarea
 					id={ignoreId}
+					name="ignore_selectors"
+					autoComplete="off"
 					rows={3}
 					value={ignoreSelectors}
 					onChange={(e) => onIgnoreSelectorsChange(e.target.value)}
@@ -61,6 +63,8 @@ export function IgnoreRulesFields({
 				</Label>
 				<Textarea
 					id={regexId}
+					name="ignore_regexes"
+					autoComplete="off"
 					rows={3}
 					value={ignoreRegexes}
 					onChange={(e) => onIgnoreRegexesChange(e.target.value)}
@@ -92,7 +96,7 @@ export function ScreenshotsToggleField({
 				checked={isVisual ? true : checked}
 				disabled={isVisual}
 				onChange={(e) => onChange(e.target.checked)}
-				className="h-4 w-4 rounded-[4px] border-[var(--hairline-strong)] bg-[var(--surface-1)] text-[var(--primary)] focus:ring-[var(--primary-focus)]"
+				className="h-4 w-4 rounded-[4px] border-[var(--hairline-strong)] bg-[var(--surface-1)] text-[var(--primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
 			/>
 			<span>
 				<span>Capture screenshots on changes</span>
@@ -120,6 +124,8 @@ export function TagsField({
 			<Label htmlFor={id}>Tags (optional)</Label>
 			<Input
 				id={id}
+				name="tags"
+				autoComplete="off"
 				value={value}
 				onChange={(e) => onChange(e.target.value)}
 				placeholder="e.g. pricing, competitor, tier-1"
@@ -150,16 +156,20 @@ export function TimeoutSecondsField({
 			</Label>
 			<Input
 				id={id}
+				name="timeout_seconds"
 				type="number"
+				inputMode="numeric"
+				autoComplete="off"
 				min={MIN_TIMEOUT_SEC}
 				max={MAX_TIMEOUT_SEC}
 				required={!allowEmpty}
+				aria-invalid={problem ? true : undefined}
 				value={value}
 				onChange={(e) => onChange(e.target.value)}
 				placeholder={allowEmpty ? "Leave blank to keep current (default 30s)" : "30"}
 			/>
 			{problem ? (
-				<p className="mt-1 text-xs text-[var(--warning)]">{problem}</p>
+				<p aria-live="polite" className="mt-1 text-xs text-[var(--warning)]">{problem}</p>
 			) : (
 				<p className="mt-1 text-xs text-[var(--ink-subtle)]">
 					How long each check waits for the target page to respond ({MIN_TIMEOUT_SEC}–
