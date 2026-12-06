@@ -42,6 +42,7 @@ export function ThemeToggle({ className }: { className?: string }) {
         strokeLinejoin="round"
         aria-hidden="true"
       >
+        <rect x="2.5" y="4" width="19" height="13" rx="2" />
         <path d="M8 21h8M12 17v4" />
       </svg>
     ) : current === "dark" ? (

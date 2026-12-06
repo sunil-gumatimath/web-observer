@@ -570,6 +570,9 @@ export function CapturedContentPreview({
                   >
                     <span aria-hidden="true">{copied === `url-${idx}` ? "✓" : "📋"}</span>
                   </button>
+                  <span role="status" className="sr-only">
+                    {copied === `url-${idx}` ? "Copied to clipboard" : ""}
+                  </span>
                 </div>
               </div>
             ))

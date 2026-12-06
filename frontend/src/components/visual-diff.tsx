@@ -206,7 +206,7 @@ export function VisualDiff({
           onChange={(e) => setPos(Math.min(100, Math.max(0, Number(e.target.value))))}
           aria-label="Comparison position"
           aria-valuetext={`${Math.round(clamped)} percent before`}
-          className="absolute bottom-2 left-1/2 w-1/2 -translate-x-1/2 accent-[var(--primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
+          className="absolute bottom-2 left-1/2 w-1/2 -translate-x-1/2 accent-[var(--primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--canvas)]"
         />
       </div>
       {beforeCaption || afterCaption ? (

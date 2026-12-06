@@ -245,19 +245,22 @@ export function ThresholdEditor({
 								step={meta.step}
 								placeholder={meta.placeholder}
 								aria-invalid={error ? true : undefined}
+								aria-describedby={`threshold-${key}-msg`}
 								onChange={(e) =>
 									setNumeric(key, e.target.value, meta.kind === "int")
 								}
 							/>
-							{error ? (
-								<p aria-live="polite" className="mt-1 text-xs text-rose-600 dark:text-rose-400">
-									{error}
-								</p>
-							) : (
-								<p className="mt-1 text-xs text-[var(--ink-subtle)]">
-									{helpFor(meta, mode)}
-								</p>
-							)}
+							<p
+								id={`threshold-${key}-msg`}
+								aria-live="polite"
+								className={
+									error
+										? "mt-1 text-xs text-rose-600 dark:text-rose-400"
+										: "mt-1 text-xs text-[var(--ink-subtle)]"
+								}
+							>
+								{error ?? helpFor(meta, mode)}
+							</p>
 						</div>
 					);
 				})}
@@ -278,17 +281,20 @@ export function ThresholdEditor({
 								value={drafts[key]}
 								placeholder={meta.placeholder}
 								aria-invalid={error ? true : undefined}
+								aria-describedby={`threshold-${key}-msg`}
 								onChange={(e) => setPattern(key, e.target.value)}
 							/>
-							{error ? (
-								<p aria-live="polite" className="mt-1 text-xs text-rose-600 dark:text-rose-400">
-									{error}
-								</p>
-							) : (
-								<p className="mt-1 text-xs text-[var(--ink-subtle)]">
-									{helpFor(meta, mode)}
-								</p>
-							)}
+							<p
+								id={`threshold-${key}-msg`}
+								aria-live="polite"
+								className={
+									error
+										? "mt-1 text-xs text-rose-600 dark:text-rose-400"
+										: "mt-1 text-xs text-[var(--ink-subtle)]"
+								}
+							>
+								{error ?? helpFor(meta, mode)}
+							</p>
 						</div>
 					);
 				})}

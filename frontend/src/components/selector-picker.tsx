@@ -440,7 +440,7 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 								onKeyDown={(e) => {
 									if (e.key === "Enter") {
 										e.preventDefault();
-										void loadPreview();
+										if (!loading) void loadPreview();
 									}
 								}}
 								placeholder="https://example.com/jobs"
@@ -463,15 +463,11 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 							<div
 								ref={previewRef}
 								tabIndex={0}
+								role="group"
 								aria-label="Rendered page preview for element selection"
 								onMouseOver={onHover}
 								onMouseOut={clearHover}
 								onClickCapture={onPreviewInteract}
-								onKeyDown={(e) => {
-									if (e.key === "Enter" || e.key === " ") {
-										onPreviewInteract(e as unknown as React.MouseEvent<HTMLDivElement>);
-									}
-								}}
 								onSubmit={stopSubmit}
 								className="max-h-[45vh] overflow-auto rounded-[8px] border border-[var(--hairline)] bg-[var(--canvas)] p-4 text-[var(--ink)]"
 							/>

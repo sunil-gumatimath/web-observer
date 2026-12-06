@@ -169,7 +169,7 @@ export function ActivityCard({
 			<div className="mt-4">
 				<div
 					className={`flex items-end gap-1 ${loading ? "opacity-60" : ""}`}
-					role="img"
+					role="group"
 					aria-label={`Changes per day, last ${range} days`}
 				>
 					{view.days.map((d) => {
@@ -179,6 +179,7 @@ export function ActivityCard({
 							<div
 								key={d.date}
 								tabIndex={0}
+								role="img"
 								aria-label={tooltipFor(d.label, d.total, d.byCategory)}
 								title={tooltipFor(d.label, d.total, d.byCategory)}
 								className={`flex-1 overflow-hidden rounded-sm transition-opacity focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] ${

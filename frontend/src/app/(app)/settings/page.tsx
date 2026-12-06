@@ -370,6 +370,7 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
 
   const [err, setErr] = useState<string | null>(null);
   const [creatingKey, setCreatingKey] = useState(false);
+  const [keyNameError, setKeyNameError] = useState(false);
   const [creatingWebhook, setCreatingWebhook] = useState(false);
 
   const [deliveries, setDeliveries] = useState<WebhookDelivery[]>(initialDeliveries ?? []);
@@ -506,8 +507,18 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
               autoComplete="off"
               placeholder="e.g. CI/CD or CLI"
               value={apiKeyName}
-              onChange={(e) => setApiKeyName(e.target.value)}
+              aria-invalid={keyNameError || undefined}
+              aria-describedby={keyNameError ? "key-name-error" : undefined}
+              onChange={(e) => {
+                setApiKeyName(e.target.value);
+                setKeyNameError(false);
+              }}
             />
+            {keyNameError ? (
+              <p id="key-name-error" className="mt-1 text-xs text-rose-600 dark:text-rose-400">
+                Enter a key label.
+              </p>
+            ) : null}
           </div>
           <div className="min-w-36">
             <Label htmlFor="key-role">Role</Label>
@@ -527,9 +538,10 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
             disabled={creatingKey}
             onClick={async () => {
               if (!apiKeyName.trim()) {
-                setErr("Enter a key label first.");
+                setKeyNameError(true);
                 return;
               }
+              setKeyNameError(false);
               setErr(null);
               setCreatingKey(true);
               try {
@@ -634,6 +646,11 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
               placeholder="https://example.com/webhooks/monitor-the-web"
               value={webhookUrl}
               aria-describedby="wh-hint"
+              aria-invalid={
+                webhookUrl.trim() !== "" && !webhookUrl.trim().startsWith("https://")
+                  ? true
+                  : undefined
+              }
               onChange={(e) => setWebhookUrl(e.target.value)}
             />
             <Button
