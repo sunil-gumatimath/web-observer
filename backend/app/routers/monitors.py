@@ -1161,8 +1161,9 @@ def update_monitor(
                 f"{effective_mode} monitors fetch over plain HTTP; js_required is not supported"
             ),
         )
-    get_hdrs = getattr(monitor, "get_request_headers", None)
-    effective_headers = get_hdrs() if callable(get_hdrs) else None
+    effective_headers: dict[str, str] | None = (
+        monitor.get_request_headers() if hasattr(monitor, "get_request_headers") else None
+    )
     try:
         validate_http_request_policy(
             mode=effective_mode,
