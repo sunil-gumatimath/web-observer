@@ -307,7 +307,7 @@ export default function SettingsPage() {
                       spellCheck={false}
                       value={wsDraft}
                       onChange={(e) => setWsDraft(e.target.value)}
-                      placeholder="UUID…"
+                      placeholder="UUID"
                       className="font-mono text-xs"
                     />
                   </div>
@@ -346,7 +346,7 @@ export default function SettingsPage() {
   );
 }
 
-/** Shared style for inline "loading…" / empty placeholders. */
+/** Shared style for inline "loading" / empty placeholders. */
 const EMPTY_PLACEHOLDER =
   "rounded-[8px] border border-dashed border-[var(--hairline-strong)] px-3 py-6 text-center text-xs text-[var(--ink-subtle)]";
 
@@ -504,7 +504,7 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
               id="key-name"
               name="api_key_name"
               autoComplete="off"
-              placeholder="e.g. CI/CD or CLI…"
+              placeholder="e.g. CI/CD or CLI"
               value={apiKeyName}
               onChange={(e) => setApiKeyName(e.target.value)}
             />
@@ -631,7 +631,7 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
               type="url"
               autoComplete="off"
               spellCheck={false}
-              placeholder="https://example.com/webhooks/monitor-the-web…"
+              placeholder="https://example.com/webhooks/monitor-the-web"
               value={webhookUrl}
               aria-describedby="wh-hint"
               onChange={(e) => setWebhookUrl(e.target.value)}

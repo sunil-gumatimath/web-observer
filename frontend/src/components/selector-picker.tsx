@@ -443,7 +443,7 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 										void loadPreview();
 									}
 								}}
-								placeholder="https://example.com/jobs…"
+								placeholder="https://example.com/jobs"
 							/>
 							<Button type="button" onClick={loadPreview} disabled={loading}>
 								{loading ? "Loading…" : html ? "Reload" : "Load preview"}

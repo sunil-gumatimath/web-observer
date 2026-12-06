@@ -480,7 +480,7 @@ export default function AlertsPage() {
 					type="search"
 					value={query}
 					onChange={(e) => setQuery(e.target.value)}
-					placeholder="Search alerts…"
+					placeholder="Search alerts"
 					aria-label="Search alerts"
 					className="h-9 w-full max-w-xs"
 				/>

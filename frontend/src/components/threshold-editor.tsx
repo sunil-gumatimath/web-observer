@@ -29,7 +29,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	price_below: {
 		key: "price_below",
 		label: "Alert when price drops below",
-		placeholder: "e.g. 49.99…",
+		placeholder: "e.g. 49.99",
 		help: "Only alert when the detected price is below this amount.",
 		kind: "float",
 		step: "any",
@@ -37,7 +37,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	price_above: {
 		key: "price_above",
 		label: "Alert when price rises above",
-		placeholder: "e.g. 199.99…",
+		placeholder: "e.g. 199.99",
 		help: "Only alert when the detected price is above this amount.",
 		kind: "float",
 		step: "any",
@@ -45,7 +45,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	value_below: {
 		key: "value_below",
 		label: "Alert when value drops below",
-		placeholder: "e.g. 49.99…",
+		placeholder: "e.g. 49.99",
 		help: "Only alert when the watched value is below this amount.",
 		kind: "float",
 		step: "any",
@@ -53,7 +53,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	value_above: {
 		key: "value_above",
 		label: "Alert when value rises above",
-		placeholder: "e.g. 199.99…",
+		placeholder: "e.g. 199.99",
 		help: "Only alert when the watched value is above this amount.",
 		kind: "float",
 		step: "any",
@@ -61,7 +61,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	percent_change: {
 		key: "percent_change",
 		label: "Minimum change (%)",
-		placeholder: "e.g. 5…",
+		placeholder: "e.g. 5",
 		help: (mode) =>
 			mode === "product_price"
 				? "Only alert when the price moves by at least this percent since the last check."
@@ -75,7 +75,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	list_min_added: {
 		key: "list_min_added",
 		label: "Min. items added",
-		placeholder: "e.g. 1…",
+		placeholder: "e.g. 1",
 		help: "Only alert when at least this many items were added.",
 		kind: "int",
 		min: "0",
@@ -84,7 +84,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	list_min_removed: {
 		key: "list_min_removed",
 		label: "Min. items removed",
-		placeholder: "e.g. 1…",
+		placeholder: "e.g. 1",
 		help: "Only alert when at least this many items were removed.",
 		kind: "int",
 		min: "0",
@@ -93,7 +93,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	min_diff_chars: {
 		key: "min_diff_chars",
 		label: "Min. changed characters",
-		placeholder: "e.g. 50…",
+		placeholder: "e.g. 50",
 		help: (mode) =>
 			mode === "visual"
 				? "Ignore tiny visual changes — only alert when the perceptual screenshot difference reaches this distance (0–256, DCT perceptual hash)."
@@ -105,21 +105,21 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	regex_must_match: {
 		key: "regex_must_match",
 		label: "New content must match",
-		placeholder: "e.g. \\bprice\\b…",
+		placeholder: "e.g. \\bprice\\b",
 		help: "Only alert when the new content matches this pattern.",
 		kind: "regex",
 	},
 	regex_must_not_match: {
 		key: "regex_must_not_match",
 		label: "New content must not match",
-		placeholder: "e.g. \\bout of stock\\b…",
+		placeholder: "e.g. \\bout of stock\\b",
 		help: "Skip the alert when the new content matches this pattern.",
 		kind: "regex",
 	},
 	cooldown_minutes: {
 		key: "cooldown_minutes",
 		label: "Quiet period after alert (min)",
-		placeholder: "e.g. 180…",
+		placeholder: "e.g. 180",
 		help: "After an alert, skip further notifications for this many minutes. Changes are still recorded.",
 		kind: "float",
 		min: "0",
@@ -128,7 +128,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	flap_window_minutes: {
 		key: "flap_window_minutes",
 		label: "Flap window (min)",
-		placeholder: "e.g. 60…",
+		placeholder: "e.g. 60",
 		help: "Look-back window for flapping detection — use together with max alerts.",
 		kind: "float",
 		min: "0",
@@ -137,7 +137,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 	flap_max_alerts: {
 		key: "flap_max_alerts",
 		label: "Max alerts in flap window",
-		placeholder: "e.g. 3…",
+		placeholder: "e.g. 3",
 		help: "Bundle notifications when this many alerts fire inside the flap window (page flipping between states).",
 		kind: "int",
 		min: "1",

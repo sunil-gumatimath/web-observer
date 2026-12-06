@@ -292,7 +292,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
               spellCheck={false}
               aria-label="Custom LLM base URL"
               className="mt-2"
-              placeholder="https://your-gateway.example.com/v1…"
+              placeholder="https://your-gateway.example.com/v1"
               value={llmBase}
               onChange={(e) => {
                 dirtyRef.current.llmBase = true;
@@ -336,7 +336,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
               spellCheck={false}
               aria-label="Custom LLM model"
               className="mt-2"
-              placeholder="custom/model-name e.g. openai/gpt-4o-mini…"
+              placeholder="custom/model-name e.g. openai/gpt-4o-mini"
               value={llmModel}
               onChange={(e) => {
                 dirtyRef.current.llmModel = true;
@@ -384,7 +384,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
             type="email"
             autoComplete="off"
             spellCheck={false}
-            placeholder="alerts@yourdomain.com…"
+            placeholder="alerts@yourdomain.com"
             value={emailFrom}
             onChange={(e) => {
               dirtyRef.current.emailFrom = true;

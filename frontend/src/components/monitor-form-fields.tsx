@@ -54,7 +54,7 @@ export function IgnoreRulesFields({
 					rows={3}
 					value={ignoreSelectors}
 					onChange={(e) => onIgnoreSelectorsChange(e.target.value)}
-					placeholder={".cookie-banner\n#ads…"}
+					placeholder={".cookie-banner\n#ads"}
 				/>
 			</div>
 			<div className="mt-3">
@@ -68,7 +68,7 @@ export function IgnoreRulesFields({
 					rows={3}
 					value={ignoreRegexes}
 					onChange={(e) => onIgnoreRegexesChange(e.target.value)}
-					placeholder={"Price updated .* ago\nLast (login|visited): .*…"}
+					placeholder={"Price updated .* ago\nLast (login|visited): .*"}
 				/>
 				<p className="mt-1 text-xs text-[var(--ink-subtle)]">
 					Matched text is stripped before diffing — useful for timestamps or volatile
@@ -128,7 +128,7 @@ export function TagsField({
 				autoComplete="off"
 				value={value}
 				onChange={(e) => onChange(e.target.value)}
-				placeholder="e.g. pricing, competitor, tier-1…"
+				placeholder="e.g. pricing, competitor, tier-1"
 			/>
 			<p className="mt-1 text-xs text-[var(--ink-subtle)]">
 				Comma-separated, up to {MAX_TAGS} tags (lowercased automatically).
@@ -166,7 +166,7 @@ export function TimeoutSecondsField({
 				aria-invalid={problem ? true : undefined}
 				value={value}
 				onChange={(e) => onChange(e.target.value)}
-				placeholder={allowEmpty ? "Leave blank to keep current (default 30s)…" : "30"}
+				placeholder={allowEmpty ? "Leave blank to keep current (default 30s)" : "30"}
 			/>
 			{problem ? (
 				<p aria-live="polite" className="mt-1 text-xs text-[var(--warning)]">{problem}</p>

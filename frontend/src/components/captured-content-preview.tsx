@@ -524,7 +524,7 @@ export function CapturedContentPreview({
               aria-label={`Filter ${urls.length} URLs`}
               autoComplete="off"
               spellCheck={false}
-              placeholder={`Filter ${urls.length} URLs…`}
+              placeholder={`Filter ${urls.length} URLs`}
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
               className="w-full rounded-md border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-1.5 text-xs text-[var(--fg)] placeholder:text-[var(--ink-subtle)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)] focus-visible:border-[var(--primary)]"

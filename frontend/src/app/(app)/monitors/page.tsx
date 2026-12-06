@@ -319,7 +319,7 @@ export default function MonitorsPage() {
 					<div className="mb-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
 						<Input
 							type="search"
-							placeholder="Search name or URL…"
+							placeholder="Search name or URL"
 							aria-label="Search monitors"
 							value={query}
 							onChange={(e) => setQuery(e.target.value)}

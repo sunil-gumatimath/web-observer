@@ -296,7 +296,7 @@ export default function NewMonitorPage() {
 								required
 								value={name}
 								onChange={(e) => setName(e.target.value)}
-								placeholder="e.g. My monitor name…"
+								placeholder="e.g. My monitor name"
 							/>
 						</div>
 						<div>
@@ -321,7 +321,7 @@ export default function NewMonitorPage() {
 								value={url}
 								onBlur={() => lookupBrand()}
 								onChange={(e) => setUrl(e.target.value)}
-								placeholder={isReadmeMode(mode) ? "owner/repo or https://github.com/owner/repo…" : "https://example.com/pricing or example.com…"}
+								placeholder={isReadmeMode(mode) ? "owner/repo or https://github.com/owner/repo" : "https://example.com/pricing or example.com"}
 							/>
 							{isReadmeMode(mode) ? (
 								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
@@ -502,7 +502,7 @@ export default function NewMonitorPage() {
 								spellCheck={false}
 								value={email}
 								onChange={(e) => setEmail(e.target.value)}
-								placeholder="you@company.com…"
+								placeholder="you@company.com"
 							/>
 						</div>
 						{needsJs(mode) ? (
@@ -594,7 +594,7 @@ export default function NewMonitorPage() {
 										autoComplete="off"
 										value={watchNote}
 										onChange={(e) => setWatchNote(e.target.value)}
-										placeholder="e.g. Only care about pricing plan changes…"
+										placeholder="e.g. Only care about pricing plan changes"
 									/>
 									<p className="mt-1 text-xs text-[var(--ink-subtle)]">
 										Focuses AI summaries and helps you remember intent.
@@ -608,7 +608,7 @@ export default function NewMonitorPage() {
 										autoComplete="off"
 										value={semanticTrigger}
 										onChange={(e) => setSemanticTrigger(e.target.value)}
-										placeholder="e.g. Alert only if pricing increases or a new tier is added…"
+										placeholder="e.g. Alert only if pricing increases or a new tier is added"
 									/>
 									<p className="mt-1 text-xs text-[var(--ink-subtle)]">
 										Requires a configured LLM. Non-matching changes are filtered out; if AI evaluation is unavailable or fails, the change is allowed through (fail-open).
@@ -836,7 +836,7 @@ function SitemapDiscovery({
 								required
 								value={siteUrl}
 								onChange={(e) => setSiteUrl(e.target.value)}
-								placeholder="https://example.com/…"
+								placeholder="https://example.com/"
 								className="flex-1"
 							/>
 							<Button type="submit" disabled={discovering}>

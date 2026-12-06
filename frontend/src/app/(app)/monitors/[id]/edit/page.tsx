@@ -354,7 +354,7 @@ export default function EditMonitorPage() {
 							value={url}
 							onBlur={() => lookupBrand()}
 							onChange={(e) => setUrl(e.target.value)}
-							placeholder={isReadmeMode(mode) ? "owner/repo or https://github.com/owner/repo…" : undefined}
+							placeholder={isReadmeMode(mode) ? "owner/repo or https://github.com/owner/repo" : undefined}
 						/>
 						{isReadmeMode(mode) ? (
 							<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">

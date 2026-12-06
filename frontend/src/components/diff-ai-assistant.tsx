@@ -281,7 +281,7 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
               autoComplete="off"
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Ask anything about this diff (e.g. security risks, executive summary, pricing changes)…"
+              placeholder="Ask anything about this diff (e.g. security risks, executive summary, pricing changes)"
               maxLength={2000}
               disabled={isLoading}
               className="field flex-1 text-xs"
