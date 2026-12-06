@@ -46,9 +46,10 @@ from app.services.extract import (
     extract_main_markdown,
     extract_markdown,
     extract_price,
+    extract_selector_markdown,
 )
 from app.services.fetcher import FetchResult
-from app.services.storage import StorageError, put_bytes, snapshot_object_key
+from app.services.storage import StorageError, get_bytes, put_bytes, snapshot_object_key
 from app.services.structured import (
     diff_lists,
     extract_html_list,
@@ -132,11 +133,13 @@ def extract_normalized(
                     exc,
                 )
         try:
+            track_stock = bool((getattr(monitor, "alert_config", None) or {}).get("track_stock"))
             return (
                 extract_price(
                     result.text,
                     css_selector=monitor.css_selector,
                     ignore_selectors=ignore_selectors,
+                    track_stock=track_stock,
                 ),
                 None,
             )
@@ -231,6 +234,32 @@ def extract_normalized(
             ),
             None,
         )
+
+    page_selector = (monitor.css_selector or "").strip()
+    if page_selector:
+        text = extract_selector_markdown(
+            result.text,
+            page_selector,
+            ignore_selectors=ignore_selectors,
+            ignore_regexes=ignore_regexes,
+        )
+        logger.info(
+            "page_content_extract path=selector code=%s len=%s",
+            EXTRACT_CODE_VERSION,
+            len(text),
+        )
+        return text, None
+
+    from app.services.extract import extract_plain_text, is_plain_text_content_type
+
+    if is_plain_text_content_type(result.content_type):
+        text = extract_plain_text(result.text, ignore_regexes=ignore_regexes)
+        logger.info(
+            "page_content_extract path=plain_text code=%s len=%s",
+            EXTRACT_CODE_VERSION,
+            len(text),
+        )
+        return text, None
 
     # page_content (default): main content as markdown when detectable
     # (webdog `useMainContentOnly` parity — strips nav/boilerplate), falling
@@ -1355,6 +1384,69 @@ def _enqueue_alert_screenshot(change_id: object, monitor: Monitor) -> None:
         logger.warning("screenshot_enqueue_failed change_id=%s error=%s", change_id, exc)
 
 
+def _store_visual_diff_overlay_by_ids(
+    db: Session,
+    *,
+    monitor_id: uuid.UUID,
+    run_id: uuid.UUID | None,
+    prev_snapshot_id: uuid.UUID | None,
+    prev_run_id: uuid.UUID | None,
+    new_png: bytes,
+) -> None:
+    """Best-effort: generate and upload a highlighted pixel-diff PNG overlay."""
+    if not new_png or run_id is None:
+        return
+    try:
+        from app.services.visual import (
+            MAX_SCREENSHOT_BYTES,
+            build_visual_diff_png,
+            encode_bounded_screenshot,
+        )
+
+        prev_png: bytes | None = None
+        if prev_snapshot_id is not None:
+            prev_snap = db.get(Snapshot, prev_snapshot_id)
+            if prev_snap is not None and prev_snap.raw_object_key:
+                prev_png = get_bytes(prev_snap.raw_object_key)
+        if prev_png is None and prev_run_id is not None:
+            prev_png = get_bytes(f"screenshots/{monitor_id}/{prev_run_id}.png")
+        if not prev_png:
+            return
+        diff_png = build_visual_diff_png(prev_png, new_png)
+        if not diff_png:
+            return
+        encoded = encode_bounded_screenshot(diff_png, max_bytes=MAX_SCREENSHOT_BYTES)
+        if encoded is None:
+            return
+        diff_bytes, diff_ctype = encoded
+        put_bytes(
+            key=f"screenshots/{monitor_id}/{run_id}.diff.png",
+            data=diff_bytes,
+            content_type=diff_ctype,
+        )
+    except Exception as exc:  # noqa: BLE001 - pixel-diff overlay is advisory
+        logger.debug("visual_diff_overlay_skipped run_id=%s error=%s", run_id, exc)
+
+
+def _store_visual_diff_overlay(
+    db: Session,
+    monitor: Monitor,
+    run: MonitorRun,
+    ctx: _ChangeContext,
+    new_png: bytes,
+) -> None:
+    if monitor.mode != "visual":
+        return
+    _store_visual_diff_overlay_by_ids(
+        db,
+        monitor_id=monitor.id,
+        run_id=run.id,
+        prev_snapshot_id=ctx.prev_snapshot_id,
+        prev_run_id=getattr(ctx.prev_run, "id", None),
+        new_png=new_png,
+    )
+
+
 def apply_fetch_result(
     db: Session,
     *,
@@ -1419,6 +1511,11 @@ def apply_fetch_result(
         # it and re-open a transaction - and the AI actor must be enqueued
         # with the session idle and the change already durable.
         screenshots_enabled = monitor.screenshots_enabled
+        monitor_mode = monitor.mode
+        monitor_id = monitor.id
+        run_id = run.id
+        prev_snapshot_id = ctx.prev_snapshot_id
+        prev_run_id = getattr(ctx.prev_run, "id", None)
         # Fenced terminal write: only lands while the run is still RUNNING.
         if not _commit_terminal_success(db, run):
             db.rollback()
@@ -1429,6 +1526,15 @@ def apply_fetch_result(
             )
         if screenshots_enabled:
             _enqueue_alert_screenshot(change_id, monitor)
+        if monitor_mode == "visual":
+            _store_visual_diff_overlay_by_ids(
+                db,
+                monitor_id=monitor_id,
+                run_id=run_id,
+                prev_snapshot_id=prev_snapshot_id,
+                prev_run_id=prev_run_id,
+                new_png=result.content,
+            )
         from app.workers.ai_enrich import enrich_change_event
 
         try:
@@ -1481,6 +1587,8 @@ def apply_fetch_result(
 
     if monitor.screenshots_enabled:
         _enqueue_alert_screenshot(change.id, monitor)
+    if monitor.mode == "visual":
+        _store_visual_diff_overlay(db, monitor, run, ctx, result.content)
 
     # enqueue webhook deliveries after commit
     if webhook_ids:

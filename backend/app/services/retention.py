@@ -137,9 +137,10 @@ def _delete_runs_orm(
         run_id = getattr(run, "id", None)
         monitor_id = getattr(run, "monitor_id", None)
         if run_id is not None and monitor_id is not None:
-            screenshot_key = f"screenshots/{monitor_id}/{run_id}.png"
-            if object_exists(screenshot_key):
-                screenshot_keys.append(screenshot_key)
+            for suffix in (".png", ".diff.png"):
+                screenshot_key = f"screenshots/{monitor_id}/{run_id}{suffix}"
+                if object_exists(screenshot_key):
+                    screenshot_keys.append(screenshot_key)
     deleted_ok = _delete_objects_batch(screenshot_keys)
     for run in old_runs_orm:
         db.delete(run)
@@ -248,7 +249,7 @@ def purge_expired_snapshots(
         purged: list[Snapshot] = []
         referenced_cleared = False
         candidate_keys: list[str] = []
-        snap_keys: list[tuple[Snapshot, str | None, str | None, str | None, bool]] = []
+        snap_keys: list[tuple[Snapshot, str | None, str | None, list[str], bool]] = []
         for snap in batch_snaps:
             is_ref = snap.id in referenced
             if is_ref:
@@ -262,22 +263,23 @@ def purge_expired_snapshots(
                 purged.append(snap)
 
             # Raw HTML snapshot, normalized-text object, and (when present) the
-            # screenshot for this run all live in object storage under different
-            # keys — purge all of them so retention actually frees space.
+            # screenshot + diff overlay for this run all live in object storage
+            # under different keys — purge all of them so retention actually frees space.
             raw_key = snap.raw_object_key or None
             text_key = snap.text_object_key or None
-            shot_key: str | None = None
+            shot_keys: list[str] = []
             if snap.run_id:
-                cand_shot = f"screenshots/{snap.monitor_id}/{snap.run_id}.png"
-                if object_exists(cand_shot):
-                    shot_key = cand_shot
-            for k in (raw_key, text_key, shot_key):
+                for suffix in (".png", ".diff.png"):
+                    cand_shot = f"screenshots/{snap.monitor_id}/{snap.run_id}{suffix}"
+                    if object_exists(cand_shot):
+                        shot_keys.append(cand_shot)
+            for k in (raw_key, text_key, *shot_keys):
                 if k:
                     candidate_keys.append(k)
-            snap_keys.append((snap, raw_key, text_key, shot_key, is_ref))
+            snap_keys.append((snap, raw_key, text_key, shot_keys, is_ref))
 
         deleted_ok = _delete_objects_batch(candidate_keys)
-        for snap, raw_key, text_key, shot_key, clear_keys in snap_keys:
+        for snap, raw_key, text_key, shot_keys, clear_keys in snap_keys:
             if raw_key and raw_key in deleted_ok:
                 objects_deleted += 1
                 if clear_keys:
@@ -286,8 +288,9 @@ def purge_expired_snapshots(
                 objects_deleted += 1
                 if clear_keys:
                     snap.text_object_key = None
-            if shot_key and shot_key in deleted_ok:
-                objects_deleted += 1
+            for shot_key in shot_keys:
+                if shot_key in deleted_ok:
+                    objects_deleted += 1
 
         if purged:
             for i in range(0, len(purged), _IN_CHUNK_SIZE):
@@ -347,9 +350,10 @@ def purge_expired_snapshots(
                 if run_id is None:
                     continue
                 if monitor_id is not None:
-                    screenshot_key = f"screenshots/{monitor_id}/{run_id}.png"
-                    if object_exists(screenshot_key):
-                        run_screenshot_keys.append(screenshot_key)
+                    for suffix in (".png", ".diff.png"):
+                        screenshot_key = f"screenshots/{monitor_id}/{run_id}{suffix}"
+                        if object_exists(screenshot_key):
+                            run_screenshot_keys.append(screenshot_key)
                 old_run_ids.append(run_id)
 
             if run_screenshot_keys:

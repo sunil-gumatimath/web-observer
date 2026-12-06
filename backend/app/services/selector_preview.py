@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from selectolax.parser import HTMLParser
 
 from app.security.ssrf import SSRFError
+from app.services.browser_fetch import fetch_url_browser
 from app.services.fetcher import FetchError, fetch_url
 
 logger = logging.getLogger(__name__)
@@ -113,15 +114,22 @@ def sanitize_preview_html(html: str, base_url: str) -> str:
     return _inject_base(html, base_url)
 
 
-def fetch_selector_preview(url: str) -> SelectorPreview:
+def fetch_selector_preview(url: str, *, js_required: bool = False) -> SelectorPreview:
     """Fetch ``url`` and return sanitized preview HTML for element picking."""
     try:
-        result = fetch_url(
-            url,
-            timeout_seconds=PREVIEW_TIMEOUT_SECONDS,
-            max_response_bytes=PREVIEW_MAX_BYTES,
-            respect_robots=False,  # explicit user-driven preview, not crawling
-        )
+        if js_required:
+            result = fetch_url_browser(
+                url,
+                timeout_seconds=PREVIEW_TIMEOUT_SECONDS,
+                max_response_bytes=PREVIEW_MAX_BYTES,
+            )
+        else:
+            result = fetch_url(
+                url,
+                timeout_seconds=PREVIEW_TIMEOUT_SECONDS,
+                max_response_bytes=PREVIEW_MAX_BYTES,
+                respect_robots=False,  # explicit user-driven preview, not crawling
+            )
     except FetchError as exc:
         raise PreviewError(exc.code, exc.message) from exc
     except SSRFError as exc:

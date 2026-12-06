@@ -237,12 +237,25 @@ def run_http_check(run_id: str) -> None:
                 started_delta = time.perf_counter() - started
                 logger.debug("security_scan_fetch_failed latency=%.2fs", started_delta)
                 raise
+        req_kwargs: dict[str, object] = {}
+        method = (getattr(monitor, "http_method", "GET") or "GET").strip().upper()
+        if method != "GET":
+            req_kwargs["http_method"] = method
+        req_body = getattr(monitor, "request_body", None)
+        if req_body is not None and method == "POST":
+            req_kwargs["request_body"] = req_body
+        get_hdrs = getattr(monitor, "get_request_headers", None)
+        custom_hdrs = get_hdrs() if callable(get_hdrs) else None
+        if custom_hdrs:
+            req_kwargs["request_headers"] = custom_hdrs
+
         if monitor.mode == "page_content":
             return fetch_page_with_provider_fallback(
                 monitor.url,
                 monitor_mode=monitor.mode,
                 timeout_seconds=monitor.timeout_seconds,
                 max_response_bytes=monitor.max_response_bytes,
+                primary_kwargs=req_kwargs or None,
             )
         if monitor.mode == "product_price":
             return fetch_product_price_with_provider(
@@ -253,6 +266,7 @@ def run_http_check(run_id: str) -> None:
                     max_response_bytes=monitor.max_response_bytes,
                     respect_robots=True,
                     mode=monitor.mode,
+                    **req_kwargs,  # type: ignore[arg-type]
                 ),
             )
         return fetch_url(
@@ -261,6 +275,7 @@ def run_http_check(run_id: str) -> None:
             max_response_bytes=monitor.max_response_bytes,
             respect_robots=True,
             mode=monitor.mode,
+            **req_kwargs,  # type: ignore[arg-type]
         )
 
     execute_monitored_run(

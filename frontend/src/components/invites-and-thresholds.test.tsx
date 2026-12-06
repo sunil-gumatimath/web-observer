@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { TeamInvites } from "./team-invites";
 import { ThresholdEditor } from "./threshold-editor";
 
@@ -13,6 +13,10 @@ vi.mock("@/lib/api", () => ({
 }));
 
 describe("TeamInvites role options (#63)", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it("does not offer owner in the invite role dropdown", async () => {
     render(<TeamInvites workspaceId="ws-1" />);
     const select = screen.getByRole("combobox");
@@ -28,6 +32,10 @@ describe("TeamInvites role options (#63)", () => {
 });
 
 describe("ThresholdEditor flap_max_alerts (#64)", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
   it("sets min=1, shows an error for 0 without committing, and commits >= 1", () => {
     const onChange = vi.fn();
     render(<ThresholdEditor mode="page_content" value={null} onChange={onChange} />);
@@ -45,5 +53,20 @@ describe("ThresholdEditor flap_max_alerts (#64)", () => {
 
     fireEvent.change(input, { target: { value: "2" } });
     expect(onChange).toHaveBeenCalledWith({ flap_max_alerts: 2 });
+  });
+
+  it("renders visual perceptual distance label and placeholder for visual mode", () => {
+    render(<ThresholdEditor mode="visual" value={null} onChange={vi.fn()} />);
+
+    const visualInput = screen.getByLabelText("Visual threshold (pHash distance)") as HTMLInputElement;
+    expect(visualInput.placeholder).toBe("e.g. 8");
+    expect(screen.queryByLabelText("Min. changed characters")).toBeNull();
+  });
+
+  it("renders Min. changed characters label and placeholder for text modes", () => {
+    render(<ThresholdEditor mode="page_content" value={null} onChange={vi.fn()} />);
+
+    const textInput = screen.getByLabelText("Min. changed characters") as HTMLInputElement;
+    expect(textInput.placeholder).toBe("e.g. 50");
   });
 });

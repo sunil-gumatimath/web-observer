@@ -84,11 +84,18 @@ from app.services.run_logs import (
 )
 from app.services.selector_preview import PreviewError, fetch_selector_preview
 from app.services.sitemap import SitemapError, discover_sitemap_urls, name_from_url
-from app.services.storage import StorageError, delete_object, get_bytes, presigned_get_url
+from app.services.storage import (
+    StorageError,
+    delete_object,
+    get_bytes,
+    object_exists,
+    presigned_get_url,
+)
 from app.services.structured import (
     PREVIEW_TRUNCATION_MARKER,
     diff_lists,
     items_from_normalized,
+    strip_item_identities,
     strip_preview_marker,
 )
 from app.services.usage import QuotaExceeded, assert_can_run_check, usage_snapshot
@@ -524,6 +531,7 @@ def create_monitor(
         url=readme_url,
         mode=body.mode,
         css_selector=body.css_selector,
+        wait_selector=body.wait_selector,
         schedule_interval_minutes=body.schedule_interval_minutes,
         timezone=body.timezone,
         next_run_at=now,
@@ -539,8 +547,11 @@ def create_monitor(
         alert_config=body.alert_config,
         tags=normalize_tags(body.tags),
         screenshots_enabled=body.screenshots_enabled,
+        http_method=body.http_method,
+        request_body=body.request_body if body.http_method == "POST" else None,
         base_interval_minutes=body.schedule_interval_minutes,
     )
+    monitor.set_request_headers(body.request_headers)
     db.add(monitor)
     db.flush()
     db.add(
@@ -804,6 +815,7 @@ def monitor_brand_info(
 
 class SelectorPreviewIn(BaseModel):
     url: str
+    js_required: bool = False
 
 
 class SelectorPreviewOut(BaseModel):
@@ -840,7 +852,7 @@ def selector_preview(
             status_code=400, detail={"error_code": exc.code, "message": str(exc)}
         ) from exc
     try:
-        preview = fetch_selector_preview(body.url)
+        preview = fetch_selector_preview(body.url, js_required=body.js_required)
     except PreviewError as exc:
         raise HTTPException(
             status_code=400, detail={"error_code": exc.code, "message": str(exc)}
@@ -965,6 +977,7 @@ def update_monitor(
         "enabled",
         "js_required",
         "screenshots_enabled",
+        "http_method",
     ):
         if _non_null_field in data and data[_non_null_field] is None:
             db.rollback()
@@ -993,6 +1006,10 @@ def update_monitor(
         "mode",
         "css_selector",
         "js_required",
+        "wait_selector",
+        "http_method",
+        "request_headers",
+        "request_body",
         "ignore_selectors",
         "ignore_regexes",
     }
@@ -1057,10 +1074,16 @@ def update_monitor(
     url_changed = "url" in data and data["url"] != monitor.url
     old_brand_keys = brand_asset_keys(getattr(monitor, "brand", None)) if url_changed else []
 
+    if "request_headers" in data:
+        monitor.set_request_headers(data.pop("request_headers"))
+
     for key, value in data.items():
         if key == "tags":
             value = normalize_tags(value)
         setattr(monitor, key, value)
+
+    if getattr(monitor, "http_method", "GET") == "GET":
+        monitor.request_body = None
 
     if url_changed:
         monitor.brand = None
@@ -1094,6 +1117,14 @@ def update_monitor(
             detail=(
                 f"{effective_mode} monitors fetch over plain HTTP; js_required is not supported"
             ),
+        )
+    if (getattr(monitor, "http_method", "GET") or "GET").upper() == "POST" and (
+        monitor.js_required or effective_mode in ("visual", "readme", "site_links")
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=400,
+            detail="http_method='POST' is only supported on plain HTTP monitors without JS rendering",
         )
 
     if bumps_config:
@@ -1998,10 +2029,24 @@ def get_change(
 
     diff = None
     if mode == "visual" and prev_text is not None and new_text is not None:
+        from app.config import get_settings
+        from app.services.pipeline import _visual_region_change, _visual_thresholds
         from app.services.visual import visual_diff_summary
 
-        _v_summary, v_diff = visual_diff_summary(prev_text, new_text)
-        diff = v_diff
+        region_change = _visual_region_change(
+            prev_text, new_text, monitor.css_selector if monitor is not None else None
+        )
+        if region_change is not None:
+            diff = region_change[1]
+        else:
+            ahash_threshold, phash_threshold = _visual_thresholds(monitor, get_settings())
+            _v_summary, v_diff = visual_diff_summary(
+                prev_text,
+                new_text,
+                threshold=ahash_threshold,
+                phash_threshold=phash_threshold,
+            )
+            diff = v_diff
     elif mode in LIST_DIFF_MODES and prev_text is not None and new_text is not None:
         if prev_truncated:
             # Degraded: previous full list unavailable, avoid fabricating item-level diff
@@ -2028,6 +2073,11 @@ def get_change(
     elif new_text is not None:
         diff = unified_diff("", new_text)
 
+    if prev_text is not None:
+        prev_text = strip_item_identities(prev_text)
+    if new_text is not None:
+        new_text = strip_item_identities(new_text)
+
     has_shots = mode == "visual" or (monitor is not None and bool(monitor.screenshots_enabled))
     screenshot_url = (
         _resolve_screenshot_url(change.monitor_id, change.run_id, new_raw_key)
@@ -2039,6 +2089,13 @@ def get_change(
         if (has_shots or is_screenshot_asset_key(prev_raw_key))
         else None
     )
+    diff_screenshot_url: str | None = None
+    if mode == "visual" and change.run_id is not None:
+        diff_key = f"screenshots/{change.monitor_id}/{change.run_id}.diff.png"
+        if object_exists(diff_key):
+            diff_screenshot_url = _resolve_screenshot_url(
+                change.monitor_id, change.run_id, diff_key
+            )
 
     return ChangeEventDetail(
         id=change.id,
@@ -2060,6 +2117,7 @@ def get_change(
         is_read=bool(getattr(change, "is_read", False)),
         screenshot_url=screenshot_url,
         previous_screenshot_url=previous_screenshot_url,
+        diff_screenshot_url=diff_screenshot_url,
         created_at=change.created_at,
         diff=diff,
         previous_text=prev_text,
@@ -2344,7 +2402,7 @@ def get_snapshot(
         if truncated:
             full_text = full_text + "\n…[preview truncated – full content unavailable]"
 
-    full_text = _cap_text(full_text)
+    full_text = _cap_text(strip_item_identities(full_text))
 
     return SnapshotAccessOut(
         id=snap.id,

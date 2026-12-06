@@ -254,12 +254,80 @@ def _is_ignored_tracker_url(url: str) -> bool:
     return host in _IGNORED_TRACKER_HOSTS
 
 
+def _mask_ignore_selectors(page, ignore_selectors: list[str] | None) -> None:
+    """Hide volatile DOM regions before taking a visual screenshot."""
+    safe: list[str] = []
+    for raw in (ignore_selectors or [])[:20]:
+        sel = str(raw or "").strip()
+        if not sel or len(sel) > 300 or any(ch in sel for ch in ("\r", "\n", "\x00")):
+            continue
+        safe.append(sel)
+    if not safe:
+        return
+    try:
+        page.evaluate(
+            """(selectors) => {
+                for (const sel of selectors) {
+                    try {
+                        for (const el of document.querySelectorAll(sel)) {
+                            el.style.setProperty('visibility', 'hidden', 'important');
+                        }
+                    } catch (e) {}
+                }
+            }""",
+            safe,
+        )
+    except Exception as exc:  # noqa: BLE001 - best-effort mask
+        logger.debug("visual_ignore_mask_failed error=%s", exc)
+
+
+def build_visual_diff_png(prev_png: bytes, new_png: bytes) -> bytes | None:
+    """Render a pixel-diff highlight PNG highlighting changed regions in red.
+
+    Returns ``None`` when both images are pixel-identical.
+    """
+    try:
+        from PIL import Image, ImageChops
+    except ImportError:
+        return None
+    if not prev_png or not new_png:
+        return None
+
+    with Image.open(io.BytesIO(prev_png)) as im1_raw, Image.open(io.BytesIO(new_png)) as im2_raw:
+        im1 = im1_raw.convert("RGB")
+        im2 = im2_raw.convert("RGB")
+        if im1.size != im2.size:
+            w = max(im1.width, im2.width)
+            h = max(im1.height, im2.height)
+            bg = (245, 245, 245)
+            p1 = Image.new("RGB", (w, h), bg)
+            p1.paste(im1, (0, 0))
+            p2 = Image.new("RGB", (w, h), bg)
+            p2.paste(im2, (0, 0))
+            im1, im2 = p1, p2
+
+        diff = ImageChops.difference(im1, im2)
+        r_ch, g_ch, b_ch = diff.split()
+        max_diff = ImageChops.lighter(r_ch, ImageChops.lighter(g_ch, b_ch))
+        mask = max_diff.point(lambda px: 175 if px > 12 else 0)
+        if mask.getbbox() is None:
+            return None
+
+        red_overlay = Image.new("RGB", im2.size, (239, 68, 68))
+        highlighted = Image.composite(red_overlay, im2, mask)
+        out = io.BytesIO()
+        highlighted.save(out, format="PNG")
+        return out.getvalue()
+
+
 def _capture_screenshot_inline(
     url: str,
     *,
     timeout_seconds: int = 45,
     full_page: bool = True,
     clip_selector: str | None = None,
+    wait_selector: str | None = None,
+    ignore_selectors: list[str] | None = None,
     allow_public_assets: bool = False,
     extract_html: bool = False,
     max_height_px: int | None = None,
@@ -362,6 +430,16 @@ def _capture_screenshot_inline(
                 # Sites with long-lived connections never reach networkidle.
                 page.wait_for_timeout(1500)
 
+                if wait_selector:
+                    try:
+                        page.wait_for_selector(
+                            wait_selector, state="attached", timeout=min(15_000, timeout_ms)
+                        )
+                    except PlaywrightTimeout:
+                        logger.debug(
+                            "wait_selector_timeout selector=%s url=%s", wait_selector, validated.url
+                        )
+
                 nav_status = response.status if response is not None else 200
                 resp_headers = dict(response.headers) if response is not None else {}
                 page_html = page.content()
@@ -380,6 +458,9 @@ def _capture_screenshot_inline(
                 if extract_html:
                     captured_html = page_html[:256_000]
                     final_nav_url = page.url
+
+                if ignore_selectors:
+                    _mask_ignore_selectors(page, ignore_selectors)
 
                 if clip_selector:
                     loc = page.locator(clip_selector).first
@@ -473,6 +554,8 @@ def _capture_screenshot_subprocess(
     timeout_seconds: int = 45,
     full_page: bool = True,
     clip_selector: str | None = None,
+    wait_selector: str | None = None,
+    ignore_selectors: list[str] | None = None,
     allow_public_assets: bool = False,
     extract_html: bool = False,
     max_height_px: int | None = None,
@@ -501,6 +584,12 @@ def _capture_screenshot_subprocess(
         ]
         if clip_selector:
             cmd.extend(["--clip-selector", clip_selector])
+        if wait_selector:
+            cmd.extend(["--wait-selector", wait_selector])
+        for sel in (ignore_selectors or [])[:20]:
+            cleaned_sel = str(sel or "").strip()
+            if cleaned_sel:
+                cmd.extend(["--ignore-selector", cleaned_sel])
         if allow_public_assets:
             cmd.append("--allow-public-assets")
         if extract_html:
@@ -584,6 +673,8 @@ def capture_screenshot(
     timeout_seconds: int = 45,
     full_page: bool = True,
     clip_selector: str | None = None,
+    wait_selector: str | None = None,
+    ignore_selectors: list[str] | None = None,
     allow_public_assets: bool = False,
     extract_html: bool = False,
     max_height_px: int | None = None,
@@ -612,6 +703,8 @@ def capture_screenshot(
             timeout_seconds=timeout_seconds,
             full_page=full_page,
             clip_selector=clip_selector,
+            wait_selector=wait_selector,
+            ignore_selectors=ignore_selectors,
             allow_public_assets=allow_public_assets,
             extract_html=extract_html,
             max_height_px=max_height_px,
@@ -621,6 +714,8 @@ def capture_screenshot(
         timeout_seconds=timeout_seconds,
         full_page=full_page,
         clip_selector=clip_selector,
+        wait_selector=wait_selector,
+        ignore_selectors=ignore_selectors,
         allow_public_assets=allow_public_assets,
         extract_html=extract_html,
         max_height_px=max_height_px,
@@ -669,6 +764,8 @@ def capture_with_provider_fallback(
     timeout_seconds: int = 45,
     full_page: bool = True,
     clip_selector: str | None = None,
+    wait_selector: str | None = None,
+    ignore_selectors: list[str] | None = None,
     allow_public_assets: bool = False,
     extract_html: bool = False,
     max_height_px: int | None = None,
@@ -680,6 +777,8 @@ def capture_with_provider_fallback(
             timeout_seconds=timeout_seconds,
             full_page=full_page,
             clip_selector=clip_selector,
+            wait_selector=wait_selector,
+            ignore_selectors=ignore_selectors,
             allow_public_assets=allow_public_assets,
             extract_html=extract_html,
             max_height_px=max_height_px,

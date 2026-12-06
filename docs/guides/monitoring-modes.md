@@ -18,14 +18,14 @@ differently.
 
 | Mode | Extracts | Diff shape | Fetch path | `css_selector` | Value chart | Thresholds |
 | ---- | -------- | ---------- | ---------- | -------------- | ----------- | ---------- |
-| `page_content` | Main content rendered to markdown, falling back to the whole page | Line-by-line unified diff | HTTP or browser | optional | no | `percent_change`, `min_diff_chars`, `regex_must_match`, `regex_must_not_match` |
+| `page_content` | Main content rendered to markdown (falling back to whole page), or raw plain-text files (`robots.txt`, `llms.txt`, YAML, CSV) | Line-by-line unified diff | HTTP or browser (`wait_selector` optional) | optional | no | `percent_change`, `min_diff_chars`, `keyword_*`, `regex_*` |
 | `site_links` | Sitemap URL inventory | Item set (added / removed URLs) | **plain HTTP only** | no | no | `list_min_added`, `list_min_removed` |
-| `product_price` | First price-like token, normalized (e.g. `USD 19.99`) | Value change | HTTP or browser | optional (price scope) | **yes** | `price_below`, `price_above`, `percent_change` |
-| `list_items` | CSS-selector matches as `[text](href)` | Item set (added / removed) | HTTP or browser | **required** | no | `list_min_added`, `list_min_removed` |
-| `json_field` | One value at a JSONPath-style path | Value change | HTTP or browser | **required** (JSON path) | **yes** | `value_below`, `value_above`, `percent_change` |
+| `product_price` | First price-like token, normalized (e.g. `USD 19.99`), optionally with stock availability | Value change | HTTP or browser | optional (price scope) | **yes** | `track_stock`, `price_below`, `price_above`, `percent_change` |
+| `list_items` | CSS-selector matches as `[text](href)` | Item set (added / removed) | HTTP or browser (`wait_selector` optional) | **required** | no | `list_min_added`, `list_min_removed` |
+| `json_field` | One value or array projection (`$.items[*].price`) at a JSONPath-style path | Value change | HTTP (`GET`/`POST` + encrypted headers) | **required** (JSON path) | **yes** | `value_below`, `value_above`, `percent_change` |
 | `rss_feed` | RSS/Atom item list, matched on GUID/link | Item set (added / removed entries) | **plain HTTP only** | no | no | `list_min_added`, `list_min_removed` |
 | `readme` | `README.md` of a GitHub repo (default branch or `/tree/<branch>`) | Line-by-line markdown diff | **plain HTTP only** | no | no | common only |
-| `visual` | Full-page screenshot, perceptual hash | Screenshot similarity (pHash) | **browser only** | optional (clip region) | no | common only (no regex filters) |
+| `visual` | Full-page or clipped screenshot, perceptual hash + pixel-diff overlay | Screenshot similarity (pHash) | **browser only** (`wait_selector` & `ignore_selectors` masks) | optional (clip region) | no | common only (no regex/keyword filters) |
 | `security_scan` | Cloudflare URL Scanner verdict + technology inventory | Item set (added / removed facts) | **Cloudflare edge only** | no | no | common + `list_min_added`, `list_min_removed` |
 | `html_meta` | Title, allow-listed meta tags, canonical/alternate links, JSON-LD types, external script URLs | Item set (added / removed facts) | **plain HTTP only** | no | no | common + `list_min_added`, `list_min_removed` |
 
@@ -42,6 +42,8 @@ These six keys are accepted on any monitor, on top of the per-mode keys above
 | Key | Effect |
 | --- | ------ |
 | `min_diff_chars` | Minimum size of the change. For `visual` it means the **perceptual distance** (pHash, or aHash for legacy snapshots) instead of a character count, and it *is* the comparison threshold, so a larger value means a coarser comparison (fewer alerts), the opposite direction to the other modes. |
+| `keyword_must_include` | New content must contain at least one comma-separated plain keyword/phrase (case-insensitive). |
+| `keyword_must_exclude` | If new content contains any comma-separated plain keyword/phrase, suppress the alert. |
 | `regex_must_match` | The new content must match this pattern, otherwise the change is held back. |
 | `regex_must_not_match` | If the new content matches this pattern, the change is held back. |
 | `cooldown_minutes` | Quiet period after a signal alert, no further notifications for this monitor. |
@@ -64,9 +66,12 @@ One caveat:
 
 The default. Fetches the page, detects and converts its main content to
 markdown, and falls back to the whole body when main content cannot be
-identified. It then drops the noise (ignored selectors and ignore regexes
-configured per monitor) and diffs the result line by line. Changes outside
-detected main content are not watched.
+identified. When the server returns a line-oriented plain-text response
+(`text/plain`, `text/markdown`, `text/csv`, `text/yaml`, e.g. `robots.txt` or
+`llms.txt`), the text is preserved cleanly without HTML parsing while still
+applying `ignore_regexes`. When an optional `css_selector` is set on HTML pages,
+extraction is scoped to matching elements instead of the whole page, and
+JS-rendered monitors can set `wait_selector` to wait for SPA nodes first.
 
 - Use **Ignore selectors** / **Ignore regexes** to hide cookie banners, ad
   slots, and CSRF tokens so they don't fire false alerts.
@@ -102,13 +107,13 @@ Scans the page for the first price-like token and normalizes it
 - Defaults to a **daily** schedule, price pages rarely move faster than that
   and each browser check burns quota.
 - Use the optional CSS selector to scope the price search
-  (e.g. `#price, .product-price`) and avoid picking up a cross-sell widget.
-  The selector (and any ignore selectors) always win over the optional
-  Context.dev structured-price provider, with a selector configured the
-  price is read locally first and the provider is only consulted if that
-  finds nothing, so scoping keeps working when the provider key is set.
+  (e.g. `#price, .product-price`) and **Ignore selectors** to drop noisy
+  cross-sell blocks. Both are honoured locally first, and the optional
+  Context.dev structured-price provider is only consulted when unscoped (or if
+  a scoped selector finds nothing).
 - Gets a **value-history chart** on the monitor page.
-- Thresholds: `price_below`, `price_above`, `percent_change`.
+- Enable **Track stock availability** (`track_stock`) in alert rules to also detect `In stock` / `Out of stock` / `Pre-order` transitions (even if the price stays unchanged or hides when sold out).
+- Thresholds: `track_stock`, `price_below`, `price_above`, `percent_change`.
 
 ### `list_items`
 
@@ -117,7 +122,8 @@ reports what was added or removed, as clickable links.
 
 - The **CSS selector is required** (e.g. `.post-list li a`). Use the
   point-and-click **selector picker** on the New/Edit monitor form to write it
-  for you.
+  for you, and **Ignore selectors** to strip noisy badges or timestamps inside
+  items.
 - Thresholds: `list_min_added`, `list_min_removed`, e.g. alert only when at
   least 3 entries were added.
 
@@ -125,7 +131,8 @@ reports what was added or removed, as clickable links.
 
 Watches one value inside a JSON response.
 
-- The **JSON path is required** (e.g. `$.data.price`, `$.results[0].status`).
+- The **JSON path is required** (e.g. `$.data.price`, `$.results[0].status`, `$.items[*].price`).
+- Supports `GET` or `POST` (with `request_body` for GraphQL / RPC JSON payloads) and encrypted custom `request_headers` (`Authorization`, `X-API-Key`, etc. — stripped automatically on cross-origin redirects and never exposed in read/export payloads).
 - The URL must return JSON.
 - Gets a **value-history chart**.
 - Thresholds: `value_below`, `value_above`, `percent_change`.
@@ -164,7 +171,9 @@ Renders the page in a browser and compares screenshots perceptually.
   hamming distance). Snapshots captured before the pHash path existed still use
   the legacy 64-bit aHash (`VISUAL_AHASH_THRESHOLD=5`).
 - The optional CSS selector clips the comparison to one region (e.g. `#hero`),
-  which is the cheapest way to stop a rotating banner from firing alerts. If
+  and `ignore_selectors` hide dynamic elements (cookie banners, live clocks) before
+  capture without shifting layout. `wait_selector` lets SPAs finish rendering before capture.
+- When a visual change fires, a highlighted **pixel-diff overlay** (`.diff.png`) is generated so you can switch between the side-by-side slider and changed-pixel highlights. If
   the region disappears after a baseline exists, the change is reported as
   **watched region missing** (and "region restored" when it comes back) rather
   than failing every run; on the first check a selector that matches

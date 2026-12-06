@@ -5,6 +5,8 @@ import { Button, ErrorBox, Input, Label } from "@/components/ui";
 import { api } from "@/lib/api";
 import { ensureWorkspace } from "@/lib/workspace";
 import { fromDomElement, synthesizeSelector } from "@/lib/selector";
+import { needsJs } from "@/lib/modes";
+import type { MonitorMode } from "@/lib/types";
 
 interface Picked {
 	selector: string;
@@ -15,6 +17,8 @@ interface Picked {
 interface SelectorPickerProps {
 	open: boolean;
 	initialUrl: string;
+	mode?: MonitorMode;
+	initialJsRequired?: boolean;
 	onClose: () => void;
 	onPick: (selector: string) => void;
 }
@@ -227,9 +231,17 @@ export function buildSanitizedPreviewFragment(html: string, doc: Document = docu
 }
 
 /** Visual element picker: load a proxied page preview, click an element,
- *  get back a resilient CSS selector for list_items monitors. */
-export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPickerProps) {
+ *  get back a resilient CSS selector for selector-scoped monitors. */
+export function SelectorPicker({
+	open,
+	initialUrl,
+	mode = "list_items",
+	initialJsRequired = false,
+	onClose,
+	onPick,
+}: SelectorPickerProps) {
 	const [url, setUrl] = useState(initialUrl);
+	const [renderWithJs, setRenderWithJs] = useState(initialJsRequired);
 	const [loading, setLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [html, setHtml] = useState<string | null>(null);
@@ -252,6 +264,7 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 	if (pickerKey !== lastPickerKey) {
 		setLastPickerKey(pickerKey);
 		setUrl(initialUrl);
+		setRenderWithJs(initialJsRequired);
 		setHtml(null);
 		setFinalUrl(null);
 		setTruncated(false);
@@ -388,7 +401,9 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 		setPicked(null);
 		try {
 			const ws = await ensureWorkspace();
-			const preview = await api.selectorPreview(ws, candidate);
+			const preview = renderWithJs
+				? await api.selectorPreview(ws, candidate, true)
+				: await api.selectorPreview(ws, candidate);
 			setHtml(preview.html);
 			setFinalUrl(preview.final_url);
 			setTruncated(preview.truncated);
@@ -449,6 +464,17 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 								{loading ? "Loading…" : html ? "Reload" : "Load preview"}
 							</Button>
 						</div>
+						{needsJs(mode) || mode === "visual" ? (
+							<label className="mt-2 flex cursor-pointer items-center gap-2 text-xs text-[var(--ink-subtle)]">
+								<input
+									type="checkbox"
+									checked={renderWithJs}
+									onChange={(e) => setRenderWithJs(e.target.checked)}
+									className="h-3.5 w-3.5 rounded-[4px] border-[var(--hairline-strong)] bg-[var(--surface-1)] text-[var(--primary)] focus:ring-[var(--primary-focus)]"
+								/>
+								<span>Render with JavaScript (slower, for SPAs)</span>
+							</label>
+						) : null}
 					</div>
 
 					{error ? <ErrorBox message={error} /> : null}
@@ -494,8 +520,9 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 									) : null}
 									{picked.matches !== 1 ? (
 										<p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
-											Matches several elements — list mode watches all of them. Click a more
-											specific element for a tighter selector.
+											{mode === "list_items"
+												? "Matches several elements — list mode watches all of them. Click a more specific element for a tighter selector."
+												: "Matches several elements — extraction will combine or pick from all matching elements. Click a more specific element for a single target."}
 										</p>
 									) : null}
 									<div className="mt-2 flex gap-2">
@@ -511,8 +538,9 @@ export function SelectorPicker({ open, initialUrl, onClose, onPick }: SelectorPi
 						</>
 					) : (
 						<p className="text-sm text-[var(--ink-subtle)]">
-							Load a preview of the page, then click the element holding the links you want to
-							watch — the CSS selector fills in automatically.
+							{mode === "list_items"
+								? "Load a preview of the page, then click the element holding the links you want to watch — the CSS selector fills in automatically."
+								: "Load a preview of the page, then click the element or section you want to watch — the CSS selector fills in automatically."}
 						</p>
 					)}
 				</div>

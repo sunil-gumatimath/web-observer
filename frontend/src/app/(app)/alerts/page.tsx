@@ -800,6 +800,16 @@ export default function AlertsPage() {
 																? screenshotUrl(null, diffDetail.screenshot_url)
 																: null
 													}
+													diffOverlay={
+														diffDetail.diff_screenshot_url
+															? diffDetail.run_id
+																? screenshotUrl(
+																		`screenshots/${a.monitor_id}/${diffDetail.run_id}.diff.png`,
+																		diffDetail.diff_screenshot_url,
+																	)
+																: screenshotUrl(null, diffDetail.diff_screenshot_url)
+															: null
+													}
 												/>
 												{diffDetail.diff ? (
 													<details className="rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] p-3 text-xs">

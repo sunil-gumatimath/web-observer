@@ -133,6 +133,15 @@ export function needsJs(mode: MonitorMode): boolean {
 }
 
 export function showsIgnore(mode: MonitorMode): boolean {
+	return (
+		mode === "page_content" ||
+		mode === "list_items" ||
+		mode === "product_price" ||
+		mode === "visual"
+	);
+}
+
+export function showsIgnoreRegexes(mode: MonitorMode): boolean {
 	return mode === "page_content";
 }
 
@@ -140,9 +149,20 @@ export function isReadmeMode(mode: MonitorMode): boolean {
 	return mode === "readme";
 }
 
-/** Modes that use the `css_selector` column for something other than a path. */
+/** Modes that use the `css_selector` column (selector or JSON path). */
 export function showsSelector(mode: MonitorMode): boolean {
-	return mode === "list_items" || mode === "json_field" || mode === "product_price" || mode === "visual";
+	return (
+		mode === "page_content" ||
+		mode === "list_items" ||
+		mode === "json_field" ||
+		mode === "product_price" ||
+		mode === "visual"
+	);
+}
+
+/** True when the mode supports the visual HTML element picker. */
+export function supportsElementPicker(mode: MonitorMode): boolean {
+	return showsSelector(mode) && mode !== "json_field";
 }
 
 /** True when the mode *requires* a css_selector (list selector / JSON path). */
@@ -153,6 +173,8 @@ export function requiresSelector(mode: MonitorMode): boolean {
 /** Label for the css_selector input, per mode. */
 export function selectorLabel(mode: MonitorMode): string {
 	switch (mode) {
+		case "page_content":
+			return "Section CSS selector (optional)";
 		case "json_field":
 			return "JSON path (required for JSON field)";
 		case "list_items":
@@ -169,6 +191,8 @@ export function selectorLabel(mode: MonitorMode): string {
 /** Placeholder for the css_selector input, per mode. */
 export function selectorPlaceholder(mode: MonitorMode): string {
 	switch (mode) {
+		case "page_content":
+			return "main, #pricing, .changelog";
 		case "json_field":
 			return "$.data.price";
 		case "list_items":
@@ -185,6 +209,8 @@ export function selectorPlaceholder(mode: MonitorMode): string {
 /** Helper text under the css_selector input, per mode. */
 export function selectorHelp(mode: MonitorMode): string {
 	switch (mode) {
+		case "page_content":
+			return "Restrict extraction to matching elements instead of the whole page. Leave empty to watch the detected main content.";
 		case "json_field":
 			return "Path to the value to watch, e.g. $.data.price or $.results[0].status.";
 		case "list_items":

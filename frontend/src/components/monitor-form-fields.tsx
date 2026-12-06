@@ -1,12 +1,13 @@
 "use client";
 
-import { Input, Label, Textarea } from "@/components/ui";
+import { Input, Label, Select, Textarea } from "@/components/ui";
 import {
 	applyIgnorePreset,
 	IGNORE_PRESETS,
 	MAX_TAGS,
 	MAX_TIMEOUT_SEC,
 	MIN_TIMEOUT_SEC,
+	parseHeadersInput,
 	timeoutError,
 } from "@/lib/monitor-form";
 import type { MonitorMode } from "@/lib/types";
@@ -17,12 +18,14 @@ export function IgnoreRulesFields({
 	onIgnoreSelectorsChange,
 	ignoreRegexes,
 	onIgnoreRegexesChange,
+	showRegexes = true,
 }: {
 	idPrefix?: string;
 	ignoreSelectors: string;
 	onIgnoreSelectorsChange: (value: string) => void;
 	ignoreRegexes: string;
 	onIgnoreRegexesChange: (value: string) => void;
+	showRegexes?: boolean;
 }) {
 	const ignoreId = `${idPrefix}ignore`;
 	const regexId = `${idPrefix}ignoreRegex`;
@@ -57,24 +60,26 @@ export function IgnoreRulesFields({
 					placeholder={".cookie-banner\n#ads"}
 				/>
 			</div>
-			<div className="mt-3">
-				<Label htmlFor={regexId}>
-					Ignore text by regex (one per line, optional)
-				</Label>
-				<Textarea
-					id={regexId}
-					name="ignore_regexes"
-					autoComplete="off"
-					rows={3}
-					value={ignoreRegexes}
-					onChange={(e) => onIgnoreRegexesChange(e.target.value)}
-					placeholder={"Price updated .* ago\nLast (login|visited): .*"}
-				/>
-				<p className="mt-1 text-xs text-[var(--ink-subtle)]">
-					Matched text is stripped before diffing — useful for timestamps or volatile
-					counters.
-				</p>
-			</div>
+			{showRegexes ? (
+				<div className="mt-3">
+					<Label htmlFor={regexId}>
+						Ignore text by regex (one per line, optional)
+					</Label>
+					<Textarea
+						id={regexId}
+						name="ignore_regexes"
+						autoComplete="off"
+						rows={3}
+						value={ignoreRegexes}
+						onChange={(e) => onIgnoreRegexesChange(e.target.value)}
+						placeholder={"Price updated .* ago\nLast (login|visited): .*"}
+					/>
+					<p className="mt-1 text-xs text-[var(--ink-subtle)]">
+						Matched text is stripped before diffing — useful for timestamps or volatile
+						counters.
+					</p>
+				</div>
+			) : null}
 		</>
 	);
 }
@@ -176,6 +181,140 @@ export function TimeoutSecondsField({
 					{MAX_TIMEOUT_SEC}s).
 				</p>
 			)}
+		</div>
+	);
+}
+
+export function WaitSelectorField({
+	id = "waitSelector",
+	value,
+	onChange,
+}: {
+	id?: string;
+	value: string;
+	onChange: (next: string) => void;
+}) {
+	return (
+		<div>
+			<Label htmlFor={id}>Wait for selector (optional)</Label>
+			<Input
+				id={id}
+				name="wait_selector"
+				autoComplete="off"
+				spellCheck={false}
+				value={value}
+				onChange={(e) => onChange(e.target.value)}
+				placeholder=".price-ready, [data-loaded='true']"
+			/>
+			<p className="mt-1 text-xs text-[var(--ink-subtle)]">
+				CSS selector to wait for before extracting content or taking screenshots on slow SPAs.
+			</p>
+		</div>
+	);
+}
+
+export function HttpRequestFields({
+	idPrefix = "",
+	httpMethod,
+	onHttpMethodChange,
+	headersRaw,
+	onHeadersRawChange,
+	configuredHeaderNames,
+	clearStoredHeaders = false,
+	onClearStoredHeadersChange,
+	requestBody,
+	onRequestBodyChange,
+}: {
+	idPrefix?: string;
+	httpMethod: "GET" | "POST";
+	onHttpMethodChange: (next: "GET" | "POST") => void;
+	headersRaw: string;
+	onHeadersRawChange: (next: string) => void;
+	configuredHeaderNames?: string[] | null;
+	clearStoredHeaders?: boolean;
+	onClearStoredHeadersChange?: (clear: boolean) => void;
+	requestBody: string;
+	onRequestBodyChange: (next: string) => void;
+}) {
+	const headerProblem = headersRaw.trim() ? parseHeadersInput(headersRaw).error : null;
+	const methodId = `${idPrefix}httpMethod`;
+	const headersId = `${idPrefix}requestHeaders`;
+	const bodyId = `${idPrefix}requestBody`;
+
+	return (
+		<div className="space-y-4 rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-2)] p-3.5">
+			<div>
+				<Label htmlFor={methodId}>HTTP method</Label>
+				<Select
+					id={methodId}
+					name="http_method"
+					value={httpMethod}
+					onChange={(e) => onHttpMethodChange(e.target.value === "POST" ? "POST" : "GET")}
+				>
+					<option value="GET">GET (default)</option>
+					<option value="POST">POST (GraphQL / JSON body)</option>
+				</Select>
+			</div>
+
+			<div>
+				<Label htmlFor={headersId}>Custom request headers (optional)</Label>
+				{configuredHeaderNames && configuredHeaderNames.length > 0 ? (
+					<div className="mb-2 flex flex-wrap items-center justify-between gap-2 rounded-[6px] border border-[var(--hairline)] bg-[var(--surface-1)] px-2.5 py-1.5 text-xs">
+						<span className="text-[var(--ink-subtle)]">
+							Stored headers: {configuredHeaderNames.join(", ")}
+						</span>
+						{onClearStoredHeadersChange ? (
+							<label className="flex cursor-pointer items-center gap-1.5 text-[var(--fg)]">
+								<input
+									type="checkbox"
+									checked={clearStoredHeaders}
+									onChange={(e) => onClearStoredHeadersChange(e.target.checked)}
+								/>
+								<span>Clear stored headers</span>
+							</label>
+						) : null}
+					</div>
+				) : null}
+				<Textarea
+					id={headersId}
+					name="request_headers"
+					rows={2}
+					autoComplete="off"
+					spellCheck={false}
+					value={headersRaw}
+					onChange={(e) => onHeadersRawChange(e.target.value)}
+					placeholder={"Authorization: Bearer your-token\nX-API-Key: your-key"}
+					aria-invalid={headerProblem ? true : undefined}
+				/>
+				{headerProblem ? (
+					<p aria-live="polite" className="mt-1 text-xs text-[var(--warning)]">
+						{headerProblem}
+					</p>
+				) : (
+					<p className="mt-1 text-xs text-[var(--ink-subtle)]">
+						One <code>Header: Value</code> per line. Encrypted at rest; never sent to external hosts on redirect.
+					</p>
+				)}
+			</div>
+
+			{httpMethod === "POST" ? (
+				<div>
+					<Label htmlFor={bodyId}>Request body (POST)</Label>
+					<Textarea
+						id={bodyId}
+						name="request_body"
+						rows={3}
+						autoComplete="off"
+						spellCheck={false}
+						value={requestBody}
+						onChange={(e) => onRequestBodyChange(e.target.value)}
+						placeholder={'{"query": "{ status { state } }"}'}
+					/>
+					<p className="mt-1 text-xs text-[var(--ink-subtle)]">
+						Sent as the POST payload. Defaults to Content-Type: application/json when not overridden.
+					</p>
+				</div>
+			) : null}
 		</div>
 	);
 }

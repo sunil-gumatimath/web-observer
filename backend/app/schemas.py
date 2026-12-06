@@ -113,6 +113,82 @@ def _assert_readme_url(url: str) -> str:
         raise ValueError(str(exc)) from exc
 
 
+_MAX_REQUEST_HEADERS = 10
+_MAX_HEADER_NAME_LEN = 64
+_MAX_HEADER_VALUE_LEN = 2048
+_MAX_REQUEST_BODY_LEN = 65_536
+_HEADER_NAME_RE = re.compile(r"^[A-Za-z0-9-]+$")
+_FORBIDDEN_REQUEST_HEADERS = frozenset(
+    {
+        "host",
+        "content-length",
+        "transfer-encoding",
+        "connection",
+        "upgrade",
+        "te",
+        "trailer",
+        "keep-alive",
+        "proxy-authorization",
+        "proxy-connection",
+    }
+)
+_POST_DISALLOWED_MODES = frozenset({"visual", "readme", "site_links"})
+
+
+def _clean_http_method(v: object) -> str:
+    if not isinstance(v, str):
+        raise ValueError("http_method must be GET or POST")
+    method = v.strip().upper()
+    if method not in {"GET", "POST"}:
+        raise ValueError("http_method must be GET or POST")
+    return method
+
+
+def sanitize_request_headers(raw: object) -> dict[str, str] | None:
+    """Validate and clean custom HTTP headers; rejects CRLF, Host, and oversize values."""
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError("request_headers must be an object mapping header names to values")
+    if len(raw) > _MAX_REQUEST_HEADERS:
+        raise ValueError(f"at most {_MAX_REQUEST_HEADERS} custom request headers allowed")
+    cleaned: dict[str, str] = {}
+    seen_lower: set[str] = set()
+    for raw_k, raw_v in raw.items():
+        if not isinstance(raw_k, str) or not isinstance(raw_v, str):
+            raise ValueError("request_headers keys and values must be strings")
+        k = raw_k.strip()
+        v = raw_v.strip()
+        if not k or len(k) > _MAX_HEADER_NAME_LEN or not _HEADER_NAME_RE.fullmatch(k):
+            raise ValueError(f"invalid request header name: {k!r}")
+        low = k.lower()
+        if low in _FORBIDDEN_REQUEST_HEADERS:
+            raise ValueError(f"request header {k!r} cannot be overridden")
+        if low in seen_lower:
+            raise ValueError(f"duplicate request header name: {k!r}")
+        if len(v) > _MAX_HEADER_VALUE_LEN or any(c in v for c in ("\r", "\n", "\x00")):
+            raise ValueError(f"invalid value for request header {k!r}")
+        seen_lower.add(low)
+        cleaned[k] = v
+    return cleaned
+
+
+def _clean_optional_selector(v: object) -> str | None:
+    """Trim optional selector input; blank -> None, reject control chars & overlong values."""
+    if v is None:
+        return None
+    if not isinstance(v, str):
+        raise ValueError("selector must be a string")
+    s = v.strip()
+    if not s:
+        return None
+    if any(ch in s for ch in ("\r", "\n", "\x00")):
+        raise ValueError("selector contains invalid control characters")
+    if len(s) > MAX_SELECTOR_LEN:
+        raise ValueError(f"selector longer than {MAX_SELECTOR_LEN} characters")
+    return s
+
+
 # ---- User-supplied caps (DoS boundaries) ------------------------------------
 _MAX_IGNORE_REGEX_PATTERNS = 20
 _MAX_REGEX_PATTERN_LEN = 256
@@ -123,6 +199,8 @@ _MAX_IGNORE_SELECTORS = 20
 MAX_SELECTOR_LEN = 300
 MAX_URL_LEN = 2048
 _REGEX_ALERT_KEYS = ("regex_must_match", "regex_must_not_match")
+_KEYWORD_ALERT_KEYS = ("keyword_must_include", "keyword_must_exclude")
+_BOOL_ALERT_KEYS = ("track_stock",)
 # Numeric alert_config thresholds are validated at the API boundary: stored
 # rows created before this cap are still handled defensively in conditional.py.
 # bool is rejected explicitly (isinstance(True, int) is True in Python).
@@ -287,6 +365,18 @@ def _validate_alert_config(cfg: dict | None) -> dict | None:
                 raise ValueError(f"alert_config.{key} must be >= {_INT_ALERT_MIN[key]}")
         elif value < 0:
             raise ValueError(f"alert_config.{key} must be >= 0")
+    for key in _KEYWORD_ALERT_KEYS:
+        if key in cfg:
+            raw_kw = cfg[key]
+            if not isinstance(raw_kw, str) or not raw_kw.strip():
+                raise ValueError(f"alert_config.{key} must be a non-empty keyword string")
+            if len(raw_kw) > _MAX_REGEX_PATTERN_LEN:
+                raise ValueError(
+                    f"alert_config.{key} longer than {_MAX_REGEX_PATTERN_LEN} characters"
+                )
+    for key in _BOOL_ALERT_KEYS:
+        if key in cfg and not isinstance(cfg[key], bool):
+            raise ValueError(f"alert_config.{key} must be a boolean")
     return cfg
 
 
@@ -359,6 +449,13 @@ class MonitorCreate(BaseModel):
     url: str = Field(max_length=MAX_URL_LEN)
     mode: str = "page_content"
     css_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
+    wait_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
+
+    @field_validator("wait_selector", mode="before")
+    @classmethod
+    def _clean_wait_selector(cls, v: object) -> str | None:
+        return _clean_optional_selector(v)
+
     schedule_interval_minutes: int | None = Field(default=None, ge=1)
     timezone: str = Field(default="UTC", max_length=64)
     timeout_seconds: int = Field(default=30, ge=5, le=120)
@@ -370,7 +467,21 @@ class MonitorCreate(BaseModel):
     ignore_selectors: list[str] | None = None
     ignore_regexes: list[str] | None = None
     screenshots_enabled: bool = False
+    http_method: str = "GET"
+    request_headers: dict[str, str] | None = None
+    request_body: str | None = Field(default=None, max_length=_MAX_REQUEST_BODY_LEN)
     alert_config: dict | None = None
+
+    @field_validator("http_method", mode="before")
+    @classmethod
+    def _check_http_method(cls, v: object) -> str:
+        return _clean_http_method("GET" if v is None else v)
+
+    @field_validator("request_headers")
+    @classmethod
+    def _check_request_headers(cls, v: object) -> dict[str, str] | None:
+        return sanitize_request_headers(v)
+
     tags: list[str] | None = Field(default=None, max_length=10)
     # If true, enqueue an initial check in the same request (avoids a second
     # round-trip from the frontend). The worker still re-validates the URL.
@@ -448,6 +559,13 @@ class MonitorCreate(BaseModel):
         if self.mode == "visual":
             self.js_required = True
             self.screenshots_enabled = True
+        if self.http_method == "POST":
+            if self.js_required or self.mode in _POST_DISALLOWED_MODES:
+                raise ValueError(
+                    "http_method='POST' is only supported on plain HTTP monitors without JS rendering"
+                )
+        elif self.request_body is not None and self.request_body != "":
+            raise ValueError("request_body requires http_method='POST'")
         if self.schedule_interval_minutes is None:
             # Product price checks default to daily; everything else is hourly.
             self.schedule_interval_minutes = 1440 if self.mode == "product_price" else 60
@@ -459,6 +577,13 @@ class MonitorUpdate(BaseModel):
     url: str | None = Field(default=None, max_length=MAX_URL_LEN)
     mode: str | None = None
     css_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
+    wait_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
+
+    @field_validator("wait_selector", mode="before")
+    @classmethod
+    def _clean_wait_selector(cls, v: object) -> str | None:
+        return _clean_optional_selector(v)
+
     schedule_interval_minutes: int | None = Field(default=None, ge=1)
     timezone: str | None = Field(default=None, max_length=64)
     timeout_seconds: int | None = Field(default=None, ge=5, le=120)
@@ -470,7 +595,23 @@ class MonitorUpdate(BaseModel):
     ignore_selectors: list[str] | None = None
     ignore_regexes: list[str] | None = None
     screenshots_enabled: bool | None = None
+    http_method: str | None = None
+    request_headers: dict[str, str] | None = None
+    request_body: str | None = Field(default=None, max_length=_MAX_REQUEST_BODY_LEN)
     alert_config: dict | None = None
+
+    @field_validator("http_method", mode="before")
+    @classmethod
+    def _check_update_http_method(cls, v: object) -> str | None:
+        if v is None:
+            return None
+        return _clean_http_method(v)
+
+    @field_validator("request_headers")
+    @classmethod
+    def _check_update_request_headers(cls, v: object) -> dict[str, str] | None:
+        return sanitize_request_headers(v)
+
     tags: list[str] | None = Field(default=None, max_length=10)
 
     @field_validator("ignore_regexes")
@@ -543,6 +684,13 @@ class MonitorUpdate(BaseModel):
         if self.mode == "visual":
             self.js_required = True
             self.screenshots_enabled = True
+        if (
+            self.http_method == "GET"
+            and "request_body" in self.model_fields_set
+            and self.request_body is not None
+            and self.request_body != ""
+        ):
+            raise ValueError("request_body requires http_method='POST'")
         return self
 
     @model_validator(mode="after")
@@ -573,6 +721,7 @@ class MonitorOut(BaseModel):
     url: str
     mode: str
     css_selector: str | None
+    wait_selector: str | None = None
     schedule_interval_minutes: int
     timezone: str
     next_run_at: datetime
@@ -588,9 +737,17 @@ class MonitorOut(BaseModel):
     consecutive_failures: int = 0
     tags: list[str] | None = None
     screenshots_enabled: bool = False
+    http_method: str = "GET"
+    request_body: str | None = None
+    configured_header_names: list[str] | None = None
     brand: dict | None = None
     created_at: datetime
     latest_change: LatestChangeOut | None = None
+
+    @field_validator("http_method", mode="before")
+    @classmethod
+    def _default_out_http_method(cls, v: object) -> str:
+        return str(v).strip().upper() if isinstance(v, str) and v.strip() else "GET"
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -677,6 +834,7 @@ class ChangeEventDetail(ChangeEventOut):
     mode: str | None = None
     previous_run_id: uuid.UUID | None = None
     previous_screenshot_url: str | None = None
+    diff_screenshot_url: str | None = None
 
 
 class AlertInboxItem(ChangeEventOut):

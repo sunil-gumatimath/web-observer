@@ -151,6 +151,8 @@ describe("NewMonitorPage and EditMonitorPage parity (#118)", () => {
 		// SelectorPicker parity when switching to list_items
 		fireEvent.change(screen.getByLabelText("Mode"), { target: { value: "list_items" } });
 		expect(screen.getByRole("button", { name: "Pick element visually instead" })).toBeTruthy();
+		expect(screen.getByLabelText(/Ignore CSS selectors/)).toBeTruthy();
+		expect(screen.queryByLabelText(/Ignore text by regex/)).toBeNull();
 
 		// Update fields and save
 		fireEvent.change(screen.getByLabelText("List CSS selector (required for List items)"), {
@@ -180,5 +182,85 @@ describe("NewMonitorPage and EditMonitorPage parity (#118)", () => {
 				}),
 			);
 		});
+	});
+
+	it("NewMonitorPage exposes optional CSS selector, visual picker, and ignore selectors per mode", async () => {
+		mocks.getUsage.mockResolvedValue({
+			workspace_id: "ws-1",
+			period_start: "2026-12-01",
+			checks_count: 0,
+			checks_limit: 1000,
+			notifications_count: 0,
+			storage_bytes: 0,
+			max_monitors: 50,
+			min_check_interval_minutes: 5,
+		});
+
+		render(<NewMonitorPage />);
+
+		await waitFor(() => {
+			expect(screen.getByLabelText("Mode")).toBeTruthy();
+		});
+
+		// Default page_content shows optional CSS selector + visual picker
+		expect(screen.getByLabelText("Section CSS selector (optional)")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Pick element visually instead" })).toBeTruthy();
+
+		// Switch to product_price: still has picker + ignore selectors (no ignore regexes)
+		fireEvent.change(screen.getByLabelText("Mode"), { target: { value: "product_price" } });
+		expect(screen.getByLabelText("Price CSS selector (optional)")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Pick element visually instead" })).toBeTruthy();
+		expect(screen.getByLabelText(/Ignore CSS selectors/)).toBeTruthy();
+		expect(screen.queryByLabelText(/Ignore text by regex/)).toBeNull();
+
+		// Switch to visual: has clip CSS selector + visual picker + ignore selectors (masks), no regex rules
+		fireEvent.change(screen.getByLabelText("Mode"), { target: { value: "visual" } });
+		expect(screen.getByLabelText("Clip CSS selector (optional)")).toBeTruthy();
+		expect(screen.getByRole("button", { name: "Pick element visually instead" })).toBeTruthy();
+		expect(screen.getByLabelText(/Ignore CSS selectors/)).toBeTruthy();
+		expect(screen.queryByLabelText(/Ignore text by regex/)).toBeNull();
+	});
+
+	it("starter templates use specialized modes and clear incompatible selectors", async () => {
+		mocks.getUsage.mockResolvedValue({
+			workspace_id: "ws-1",
+			period_start: "2026-12-01",
+			checks_count: 0,
+			checks_limit: 1000,
+			notifications_count: 0,
+			storage_bytes: 0,
+			max_monitors: 50,
+			min_check_interval_minutes: 5,
+		});
+		mocks.createMonitor.mockResolvedValue({ id: "mon-tpl" });
+
+		render(<NewMonitorPage />);
+
+		await waitFor(() => {
+			expect(screen.getByLabelText("Mode")).toBeTruthy();
+		});
+
+		fireEvent.change(screen.getByLabelText("URL"), {
+			target: { value: "https://example.com/feed.xml" },
+		});
+		fireEvent.change(screen.getByLabelText("Mode"), { target: { value: "list_items" } });
+		fireEvent.change(screen.getByLabelText("List CSS selector (required for List items)"), {
+			target: { value: ".old-list li a" },
+		});
+
+		// Click Visual diff template -> switches to visual, forces JS & screenshots, clears list selector
+		fireEvent.click(screen.getByRole("button", { name: "Visual diff" }));
+		expect((screen.getByLabelText("Mode") as HTMLSelectElement).value).toBe("visual");
+		expect(
+			(screen.getByLabelText("Clip CSS selector (optional)") as HTMLInputElement).value,
+		).toBe("");
+		expect(
+			(screen.getByLabelText(/Capture screenshots on changes/) as HTMLInputElement).checked,
+		).toBe(true);
+
+		// Click Changelog template -> switches to rss_feed
+		fireEvent.click(screen.getByRole("button", { name: "Changelog" }));
+		expect((screen.getByLabelText("Mode") as HTMLSelectElement).value).toBe("rss_feed");
+		expect((screen.getByLabelText(/Check interval/) as HTMLInputElement).value).toBe("1440");
 	});
 });

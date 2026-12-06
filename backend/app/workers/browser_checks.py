@@ -133,6 +133,8 @@ def run_browser_check(run_id: str) -> None:
                     monitor.url,
                     timeout_seconds=max(monitor.timeout_seconds, 45),
                     clip_selector=monitor.css_selector,
+                    wait_selector=getattr(monitor, "wait_selector", None),
+                    ignore_selectors=getattr(monitor, "ignore_selectors", None),
                     allow_public_assets=True,
                 )
             except FetchError as exc:
@@ -174,6 +176,9 @@ def run_browser_check(run_id: str) -> None:
                 fetch_product_price_with_provider,
             )
 
+            wait_sel = getattr(monitor, "wait_selector", None)
+            primary_kwargs = {"wait_selector": wait_sel} if wait_sel else None
+
             def _browser_fetch() -> FetchResult:
                 return fetch_page_with_provider_fallback(
                     monitor.url,
@@ -182,6 +187,7 @@ def run_browser_check(run_id: str) -> None:
                     max_response_bytes=monitor.max_response_bytes,
                     respect_robots=False,
                     primary=fetch_url_browser,
+                    primary_kwargs=primary_kwargs,
                 )
 
             if monitor.mode == "product_price":
@@ -304,6 +310,8 @@ def capture_alert_screenshot(change_event_id: str) -> None:
                 timeout_seconds=30,
                 full_page=True,
                 clip_selector=clip,
+                wait_selector=getattr(monitor, "wait_selector", None),
+                ignore_selectors=getattr(monitor, "ignore_selectors", None),
                 allow_public_assets=True,
                 max_height_px=MAX_SCREENSHOT_HEIGHT_PX if monitor.mode != "visual" else None,
             )
@@ -393,6 +401,8 @@ def capture_run_screenshot(run_id: str) -> None:
                 timeout_seconds=30,
                 full_page=True,
                 clip_selector=None,
+                wait_selector=getattr(monitor, "wait_selector", None),
+                ignore_selectors=getattr(monitor, "ignore_selectors", None),
                 allow_public_assets=True,
                 max_height_px=MAX_SCREENSHOT_HEIGHT_PX,
             )

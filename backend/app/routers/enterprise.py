@@ -607,6 +607,8 @@ def export_monitors(
         meta={"format": format, "count": len(monitors)},
     )
     db.commit()
+    import json
+
     if format == "csv":
         buf = io.StringIO()
         w = csv.writer(buf)
@@ -617,12 +619,27 @@ def export_monitors(
                 "url",
                 "mode",
                 "css_selector",
+                "wait_selector",
                 "schedule_interval_minutes",
+                "timezone",
                 "enabled",
                 "js_required",
+                "screenshots_enabled",
+                "http_method",
+                "request_body",
+                "watch_note",
+                "semantic_trigger",
+                "tags",
+                "ignore_selectors",
+                "ignore_regexes",
+                "alert_config",
             ]
         )
         for m in monitors:
+            tags_val = getattr(m, "tags", None)
+            ignore_sel_val = getattr(m, "ignore_selectors", None)
+            ignore_rx_val = getattr(m, "ignore_regexes", None)
+            alert_cfg_val = getattr(m, "alert_config", None)
             w.writerow(
                 [
                     _csv_cell(m.id),
@@ -630,9 +647,20 @@ def export_monitors(
                     _csv_cell(m.url),
                     _csv_cell(m.mode),
                     _csv_cell(m.css_selector or ""),
+                    _csv_cell(m.wait_selector or ""),
                     _csv_cell(m.schedule_interval_minutes),
+                    _csv_cell(getattr(m, "timezone", None) or "UTC"),
                     _csv_cell(m.enabled),
                     _csv_cell(m.js_required),
+                    _csv_cell(bool(getattr(m, "screenshots_enabled", False))),
+                    _csv_cell(getattr(m, "http_method", None) or "GET"),
+                    _csv_cell(getattr(m, "request_body", None) or ""),
+                    _csv_cell(getattr(m, "watch_note", None) or ""),
+                    _csv_cell(getattr(m, "semantic_trigger", None) or ""),
+                    _csv_cell(",".join(tags_val) if tags_val else ""),
+                    _csv_cell(json.dumps(ignore_sel_val) if ignore_sel_val else ""),
+                    _csv_cell(json.dumps(ignore_rx_val) if ignore_rx_val else ""),
+                    _csv_cell(json.dumps(alert_cfg_val) if alert_cfg_val else ""),
                 ]
             )
         return Response(content=buf.getvalue(), media_type="text/csv")
@@ -643,13 +671,23 @@ def export_monitors(
             "url": m.url,
             "mode": m.mode,
             "css_selector": m.css_selector,
+            "wait_selector": m.wait_selector,
             "schedule_interval_minutes": m.schedule_interval_minutes,
+            "timezone": getattr(m, "timezone", None) or "UTC",
             "enabled": m.enabled,
             "js_required": m.js_required,
+            "screenshots_enabled": bool(getattr(m, "screenshots_enabled", False)),
+            "http_method": getattr(m, "http_method", None) or "GET",
+            "request_body": getattr(m, "request_body", None),
+            "watch_note": getattr(m, "watch_note", None),
+            "semantic_trigger": getattr(m, "semantic_trigger", None),
+            "tags": getattr(m, "tags", None),
+            "ignore_selectors": getattr(m, "ignore_selectors", None),
+            "ignore_regexes": getattr(m, "ignore_regexes", None),
+            "alert_config": getattr(m, "alert_config", None),
         }
         for m in monitors
     ]
-    import json
 
     return Response(content=json.dumps(data), media_type="application/json")
 

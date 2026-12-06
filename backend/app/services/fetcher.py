@@ -21,6 +21,12 @@ logger = logging.getLogger(__name__)
 
 MAX_REDIRECTS = 5
 
+_MODE_ACCEPT_HEADERS: dict[str, str] = {
+    "json_field": "application/json, */*;q=0.8",
+    "rss_feed": "application/rss+xml, application/atom+xml, application/xml, text/xml;q=0.9, */*;q=0.8",
+    "site_links": "application/xml, text/xml, text/plain;q=0.9, */*;q=0.8",
+}
+
 # Markers that are effectively unique to Cloudflare's bot-protection pages.
 _STRONG_CF_MARKERS = (
     "cf_chl_opt",
@@ -93,8 +99,15 @@ class FetchResult:
 
 
 @contextmanager
-def _pinned_stream(url: str, *, timeout: httpx.Timeout, headers: dict[str, str]):
-    """Stream GET ``url`` trying each validated IP in turn (SSRF-pinned).
+def _pinned_stream(
+    url: str,
+    *,
+    timeout: httpx.Timeout,
+    headers: dict[str, str],
+    method: str = "GET",
+    content: str | bytes | None = None,
+):
+    """Stream ``url`` trying each validated IP in turn (SSRF-pinned).
 
     Raises SSRFError if the URL/host is blocked, FetchError if every IP fails
     to connect. Non-connect errors (HTTP status, read timeouts, TLS verify
@@ -104,6 +117,9 @@ def _pinned_stream(url: str, *, timeout: httpx.Timeout, headers: dict[str, str])
     ips = resolve_and_validate(url, resolve_dns=True)
     hostname = urlparse(url).hostname or ""
     last_exc: BaseException | None = None
+    stream_kwargs: dict[str, object] = {"follow_redirects": False}
+    if content is not None:
+        stream_kwargs["content"] = content
     for ip in ips:
         transport = PinnedIPTransport(pinned_ip=ip, server_hostname=hostname)
         client = httpx.Client(
@@ -115,10 +131,13 @@ def _pinned_stream(url: str, *, timeout: httpx.Timeout, headers: dict[str, str])
         with client:
             try:
                 if hasattr(client, "stream"):
-                    with client.stream("GET", url, follow_redirects=False) as response:
+                    with client.stream(method, url, **stream_kwargs) as response:
                         yield response
                         return
-                yield client.get(url, follow_redirects=False)
+                if method == "GET" and content is None:
+                    yield client.get(url, follow_redirects=False)
+                else:
+                    yield client.request(method, url, **stream_kwargs)
                 return
             except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
                 last_exc = exc
@@ -274,6 +293,14 @@ def fetch_binary(
             raise FetchError(exc.code, str(exc)) from exc
 
 
+def _origin(url: str) -> tuple[str, str]:
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return (scheme, f"{host}:{port}")
+
+
 def fetch_url(
     url: str,
     *,
@@ -281,6 +308,9 @@ def fetch_url(
     max_response_bytes: int,
     respect_robots: bool = True,
     mode: str | None = None,
+    http_method: str = "GET",
+    request_headers: dict[str, str] | None = None,
+    request_body: str | None = None,
 ) -> FetchResult:
     settings = get_settings()
     user_agent = settings.http_user_agent
@@ -291,8 +321,26 @@ def fetch_url(
     except SSRFError as exc:
         raise FetchError(exc.code, str(exc)) from exc
 
+    active_method = (http_method or "GET").strip().upper()
+    if active_method not in {"GET", "POST"}:
+        raise FetchError("invalid_request", f"Unsupported HTTP method: {active_method}")
+    active_body: str | None = request_body if active_method == "POST" else None
+
     timeout = httpx.Timeout(timeout_seconds, connect=min(10.0, timeout_seconds))
     headers = {"User-Agent": user_agent}
+    accept_header = _MODE_ACCEPT_HEADERS.get(mode or "")
+    if accept_header:
+        headers["Accept"] = accept_header
+    custom_keys: set[str] = set()
+    auto_content_type = False
+    if request_headers:
+        for k, v in request_headers.items():
+            headers[k] = v
+            custom_keys.add(k)
+    if active_method == "POST" and active_body is not None:
+        if not any(k.lower() == "content-type" for k in headers):
+            headers["Content-Type"] = "application/json"
+            auto_content_type = True
     # respect_robots is kept in the signature for compatibility; previously it
     # performed a soft-skip GET /robots.txt on every check without blocking.
     _ = respect_robots
@@ -307,7 +355,18 @@ def fetch_url(
         # _pinned_stream tries each validated IP in turn and enforces
         # max_response_bytes while streaming before buffering the body.
         try:
-            with _pinned_stream(current, timeout=timeout, headers=headers) as response:
+            stream_ctx = (
+                _pinned_stream(current, timeout=timeout, headers=headers)
+                if active_method == "GET" and active_body is None
+                else _pinned_stream(
+                    current,
+                    timeout=timeout,
+                    headers=headers,
+                    method=active_method,
+                    content=active_body,
+                )
+            )
+            with stream_ctx as response:
                 if response.is_redirect:
                     redirects += 1
                     if redirects > MAX_REDIRECTS:
@@ -315,12 +374,22 @@ def fetch_url(
                     location = response.headers.get("location")
                     if not location:
                         raise FetchError("invalid_url", "Redirect without Location header")
+                    prev_origin = _origin(current)
                     next_url = urljoin(current, location)
                     # Re-validate every hop (SSRF + DNS); pin happens next iteration.
                     try:
                         current = validate_url_for_fetch(next_url, resolve_dns=True).url
                     except SSRFError as exc:
                         raise FetchError(exc.code, str(exc)) from exc
+                    if _origin(current) != prev_origin:
+                        for ck in list(custom_keys):
+                            headers.pop(ck, None)
+                        custom_keys.clear()
+                    if response.status_code in (301, 302, 303) and active_method == "POST":
+                        active_method = "GET"
+                        active_body = None
+                        if auto_content_type:
+                            headers.pop("Content-Type", None)
                     continue
 
                 content_type = response.headers.get("content-type", "")
