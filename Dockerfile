@@ -81,9 +81,12 @@ RUN python -m playwright install --with-deps chromium \
 # the version matches the one that produced the build above.
 COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
 
+# Docker Desktop and default container runtimes forbid user namespaces for
+# Chromium's OS sandbox; override to "false" on runtimes that allow them.
 ENV NEXT_TELEMETRY_DISABLED=1 \
     NODE_ENV=production \
-    REDIS_URL=redis://127.0.0.1:6379/0
+    REDIS_URL=redis://127.0.0.1:6379/0 \
+    WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true
 
 # Create the unprivileged runtime user before copying application files so
 # COPY --chown avoids duplicating the /app layer.
@@ -107,7 +110,8 @@ COPY --chown=app:app --from=frontend-build /app/next.config.ts ./next.config.ts
 COPY docker/supervisord.conf /etc/supervisor/conf.d/web-observer.conf
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/wait-for-redis.sh /usr/local/bin/wait-for-redis.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/wait-for-redis.sh
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh /usr/local/bin/wait-for-redis.sh \
+    && chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/wait-for-redis.sh
 
 # Redis persistence lives here.
 VOLUME ["/data"]

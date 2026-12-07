@@ -43,7 +43,9 @@ def test_failure_notice_respects_notification_quota(monkeypatch: pytest.MonkeyPa
 
 
 def test_digest_respects_notification_quota(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(digest, "build_digest_body", lambda db, workspace, since: ("body", 1))
+    monkeypatch.setattr(
+        digest, "build_digest_body", lambda db, workspace, since, until=None: ("body", 1)
+    )
 
     def quota_exceeded(db, workspace):
         raise usage.QuotaExceeded("quota")

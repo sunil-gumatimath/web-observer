@@ -121,29 +121,53 @@ def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) ->
             ),
         )
     ).all()
-    reenqueued: list[str] = []
+    reenqueued: list[uuid.UUID] = []
+    pending_ids: set[uuid.UUID] = set()
+    state_dirty = False
     for d in stuck:
         if d.attempts >= 5:
             d.status = "failed"
             if not d.last_error:
                 d.last_error = f"retries exhausted ({d.attempts} attempts)"
+            state_dirty = True
             logger.warning(
                 "webhook_delivery_attempts_exhausted id=%s attempts=%d", d.id, d.attempts
             )
             continue
-        d.status = "pending"
-        reenqueued.append(str(d.id))
+        if d.status != "pending":
+            d.status = "pending"
+            state_dirty = True
+        else:
+            pending_ids.add(d.id)
+        reenqueued.append(d.id)
     if stuck:
-        db.commit()
+        if state_dirty:
+            db.commit()
         from app.workers.webhooks import deliver_webhook_message
 
+        sent_pending_ids: list[uuid.UUID] = []
         sent_count = 0
         for delivery_id in reenqueued:
             try:
-                deliver_webhook_message.send(delivery_id)
+                deliver_webhook_message.send(str(delivery_id))
                 sent_count += 1
+                if delivery_id in pending_ids:
+                    sent_pending_ids.append(delivery_id)
             except Exception:  # noqa: BLE001
                 logger.exception("webhook_reap_enqueue_failed id=%s", delivery_id)
+        if sent_pending_ids:
+            # Refresh cooldown only for pending rows whose recovery enqueue succeeded,
+            # fenced so we do not touch rows already claimed by a worker.
+            db.execute(
+                sa_update(WebhookDelivery)
+                .where(
+                    WebhookDelivery.id.in_(sent_pending_ids),
+                    WebhookDelivery.status == "pending",
+                    WebhookDelivery.attempts == 0,
+                )
+                .values(updated_at=datetime.now(UTC))
+            )
+            db.commit()
         logger.info("webhook_reaped_stuck count=%d reenqueued=%d", len(stuck), sent_count)
     return len(stuck)
 

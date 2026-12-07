@@ -454,6 +454,88 @@ def test_browser_bounce_restarts_the_reaper_clock(monkeypatch):
     assert run.queued_at > stale
 
 
+def test_http_bounce_restarts_the_reaper_clock(monkeypatch):
+    from contextlib import contextmanager
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import Monitor, MonitorRun, Workspace
+    from app.services import run_reaper
+    from app.workers import browser_checks, checks, run_guard
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    sent: list[str] = []
+    monkeypatch.setattr(
+        browser_checks,
+        "run_browser_check",
+        SimpleNamespace(send=sent.append),
+    )
+
+    @contextmanager
+    def _session():
+        with factory() as db:
+            yield db
+
+    monkeypatch.setattr(run_guard, "SessionLocal", _session)
+
+    stale = datetime.now(UTC) - timedelta(minutes=run_reaper.STUCK_QUEUED_BROWSER_MINUTES + 1)
+    try:
+        with factory() as db:
+            ws = Workspace(name="Bounce WS", plan="free")
+            db.add(ws)
+            db.flush()
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="JS Mon",
+                url="https://example.com",
+                mode="page_content",
+                js_required=True,
+                schedule_interval_minutes=60,
+                timezone="UTC",
+                next_run_at=datetime.now(UTC),
+                enabled=True,
+                config_version=1,
+            )
+            db.add(mon)
+            db.flush()
+            run = MonitorRun(
+                monitor_id=mon.id,
+                workspace_id=ws.id,
+                config_version=1,
+                idempotency_key=f"bounce:{uuid4()}",
+                scheduled_at=stale,
+                queued_at=stale,
+                status=RunStatus.QUEUED.value,
+                attempt=1,
+            )
+            db.add(run)
+            db.commit()
+            run_id = run.id
+
+        checks.run_http_check.fn(str(run_id))
+
+        assert sent == [str(run_id)]
+        with factory() as db:
+            reaped = run_reaper.reap_stuck_runs(db)
+            refreshed = db.get(MonitorRun, run_id)
+            assert reaped == 0
+            assert refreshed is not None
+            assert refreshed.status == RunStatus.QUEUED.value
+            assert refreshed.queued_at is not None
+            assert refreshed.queued_at.replace(tzinfo=UTC) > stale
+    finally:
+        engine.dispose()
+
+
 def test_unanchored_match_ending_at_head_cut_still_matches():
     """An unanchored rule ending right on the 200k cut must not be dropped."""
     from app.services import conditional

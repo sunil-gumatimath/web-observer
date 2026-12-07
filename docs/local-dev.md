@@ -106,7 +106,7 @@ Playwright Chromium is **required** for `js_required` monitors (checks routed to
 
 ## 4. Start the stack: Docker, one container
 
-One image / one container runs the full stack via `docker/supervisord.conf` (API :8002, HTTP+notifications worker, AI enrichment worker, browser worker, scheduler, digest loop, retention loop, frontend :3000, and Redis on `127.0.0.1:6379` inside the container):
+One image / one container runs the full stack via `docker/supervisord.conf` (API :8002, HTTP+notifications worker, AI enrichment worker, browser worker, scheduler, digest loop, retention loop, frontend :3000, and Redis on `127.0.0.1:6379` inside the container). On startup `docker/entrypoint.sh` validates the backend configuration (`APP_ENV`, `SECRET_KEY`, `INTERNAL_API_TOKEN`, `DATABASE_URL`) and runs `python -m app.migrate` (locked `alembic upgrade head`; set `WEB_OBSERVER_SKIP_MIGRATIONS=true` if migrations run as a separate release step). The image sets `WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true` by default for container runtimes without user namespaces (override to `"false"` where user namespaces are enabled):
 
 ```powershell
 ./scripts/docker-up.sh           # build + start (first run takes a few minutes)
@@ -303,8 +303,11 @@ Staging/production are not configured (hosting config removed).
 ## 9. Release basics
 
 - Migrations via Alembic (`alembic upgrade head`), the schema's only source of truth
-  (head revision: `026_monitor_capabilities`)
-- Health/readiness probes (`/health`, `/ready`)
+  (head revision: `027_ai_enrichment_recovery`); container startup applies
+  pending migrations automatically under a Postgres advisory lock unless
+  `WEB_OBSERVER_SKIP_MIGRATIONS=true` is set
+- Health/readiness probes (`/health`, `/ready` — checks DB connectivity and,
+  outside dev/test, verifies `alembic_version` is at head)
 - Prometheus metrics (`/metrics`, rate limited to 30/minute, cached for 30s):
   monitors total, runs and changes in the last 24h, outbox and webhook backlog
 - Optional Sentry error tracking for the API (`SENTRY_DSN`)

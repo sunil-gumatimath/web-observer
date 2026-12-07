@@ -253,6 +253,106 @@ def test_browser_launch_passes_chromium_sandbox_kwarg(monkeypatch) -> None:
     assert captured[0]["chromium_sandbox"] is True
 
 
+def test_browser_and_visual_surface_clear_error_when_chromium_sandbox_fails(monkeypatch) -> None:
+    import sys
+    from types import ModuleType
+
+    from app.services import visual
+
+    class _Chromium:
+        def launch(self, **kw):
+            raise RuntimeError(
+                "BrowserType.launch: Target page, context or browser has been closed\n"
+                "FATAL:zygote_host_impl_linux.cc(127)] No usable sandbox! "
+                "Update your kernel or see https://chromium.googlesource.com/chromium/src/+/main/docs/linux/suid_sandbox_development.md"
+            )
+
+    class _PW:
+        chromium = _Chromium()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    fake_sync_api = ModuleType("playwright.sync_api")
+    fake_sync_api.TimeoutError = TimeoutError  # type: ignore[attr-defined]
+    fake_sync_api.sync_playwright = lambda: _PW()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+    monkeypatch.setattr(
+        bf,
+        "validate_url_for_fetch",
+        lambda url, resolve_dns=True: SimpleNamespace(
+            url=url, hostname="example.com", resolved_ips=["93.184.216.34"]
+        ),
+    )
+    monkeypatch.setattr(
+        visual,
+        "validate_url_for_fetch",
+        lambda url, resolve_dns=True: SimpleNamespace(
+            url=url, hostname="example.com", resolved_ips=["93.184.216.34"]
+        ),
+    )
+    monkeypatch.delenv("WEB_OBSERVER_CHROMIUM_NO_SANDBOX", raising=False)
+
+    with pytest.raises(bf.FetchError) as bf_exc:
+        bf._fetch_url_browser_inline(
+            "https://example.com", timeout_seconds=10, max_response_bytes=1024
+        )
+    assert bf_exc.value.code == "internal_error"
+    assert "WEB_OBSERVER_CHROMIUM_NO_SANDBOX" in str(bf_exc.value)
+
+    with pytest.raises(visual.FetchError) as vis_exc:
+        visual._capture_screenshot_inline("https://example.com", timeout_seconds=10)
+    assert vis_exc.value.code == "internal_error"
+    assert "WEB_OBSERVER_CHROMIUM_NO_SANDBOX" in str(vis_exc.value)
+
+
+def test_browser_launch_does_not_misclassify_no_sandbox_flag_when_sandbox_disabled(
+    monkeypatch,
+) -> None:
+    import sys
+    from types import ModuleType
+
+    class _Chromium:
+        def launch(self, **kw):
+            raise RuntimeError(
+                "BrowserType.launch: Target page, context or browser has been closed\n"
+                "args: [--no-sandbox, --headless]\n"
+                "error while loading shared libraries: libnss3.so: cannot open shared object file"
+            )
+
+    class _PW:
+        chromium = _Chromium()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            pass
+
+    fake_sync_api = ModuleType("playwright.sync_api")
+    fake_sync_api.TimeoutError = TimeoutError  # type: ignore[attr-defined]
+    fake_sync_api.sync_playwright = lambda: _PW()  # type: ignore[attr-defined]
+    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+    monkeypatch.setattr(
+        bf,
+        "validate_url_for_fetch",
+        lambda url, resolve_dns=True: SimpleNamespace(
+            url=url, hostname="example.com", resolved_ips=["93.184.216.34"]
+        ),
+    )
+    monkeypatch.setenv("WEB_OBSERVER_CHROMIUM_NO_SANDBOX", "true")
+
+    with pytest.raises(bf.FetchError) as exc:
+        bf._fetch_url_browser_inline(
+            "https://example.com", timeout_seconds=10, max_response_bytes=1024
+        )
+    assert "libnss3.so" in str(exc.value)
+    assert "WEB_OBSERVER_CHROMIUM_NO_SANDBOX" not in str(exc.value)
+
+
 # ---------------------------------------------------------------------------
 # #133: IPv6 special-purpose ranges + PinnedIPTransport IPv6 bracketing
 # ---------------------------------------------------------------------------
