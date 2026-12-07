@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -71,13 +72,17 @@ def run_migrations(*, settings: Settings | None = None) -> bool:
         engine.dispose()
 
 
+def _redact_url_credentials(message: str) -> str:
+    return re.sub(r"://[^/@\s]+@", "://***@", message)
+
+
 def main() -> int:
     logging.basicConfig(level=logging.INFO)
     try:
         settings = get_settings()
     except Exception as exc:  # noqa: BLE001
         print(
-            f"ERROR: backend configuration invalid: {exc}\n"
+            f"ERROR: backend configuration invalid: {_redact_url_credentials(str(exc))}\n"
             "Hint: mount or create backend/.env from .env.example, or set "
             "APP_ENV, SECRET_KEY, INTERNAL_API_TOKEN, and DATABASE_URL.",
             file=sys.stderr,
@@ -93,7 +98,8 @@ def main() -> int:
         ran = run_migrations(settings=settings)
     except Exception as exc:  # noqa: BLE001
         print(
-            f"ERROR: database preflight/migration failed: {exc}\n"
+            f"ERROR: database preflight/migration failed ({type(exc).__name__}): "
+            f"{_redact_url_credentials(str(exc))}\n"
             "Hint: verify DATABASE_URL in backend/.env or environment and database reachability.",
             file=sys.stderr,
         )

@@ -76,12 +76,13 @@ def launch_pinned_chromium(p, validated, *, args: list[str]):  # type: ignore[no
                 "Chromium OS sandbox cannot start in this container runtime. "
                 "Set WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true or enable unprivileged user namespaces.",
             ) from launch_exc
-        if "no-sandbox" in lowered:
-            raise FetchError(
-                "internal_error",
-                "Chromium OS sandbox cannot start in this container runtime. "
-                "Set WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true or enable unprivileged user namespaces.",
-            ) from launch_exc
+        if chromium_sandbox_enabled():
+            if "no-sandbox" in lowered:
+                raise FetchError(
+                    "internal_error",
+                    "Chromium OS sandbox cannot start in this container runtime. "
+                    "Set WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true or enable unprivileged user namespaces.",
+                ) from launch_exc
         raise
 
 

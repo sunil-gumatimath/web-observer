@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import inspect
 import json
 import logging
 import uuid
@@ -153,18 +152,18 @@ def build_digest_body(
         if until is not None
         else f"Period since {since.isoformat()}"
     )
-    lines = [f"Digest for {workspace.name}", period_line, ""]
+    lines = [f"Digest for {workspace.name}", period_line]
+    if truncated:
+        lines.append(
+            f"(Showing latest {DIGEST_MAX_EVENTS} changes; additional older changes in this window were omitted.)"
+        )
+    lines.append("")
     if briefing:
         lines.append("Executive Briefing:")
         lines.append(briefing)
         lines.append("")
         lines.append("Detailed Changes:")
     lines.extend(bullet_lines)
-    if truncated:
-        lines.append("")
-        lines.append(
-            f"(Showing latest {DIGEST_MAX_EVENTS} changes; additional older changes in this window were omitted.)"
-        )
 
     plain = "\n".join(lines)
     return plain, len(events)
@@ -224,12 +223,14 @@ def enqueue_workspace_digest(
         return []
 
     if until is None and since is not None:
-        days = 7 if getattr(workspace, "digest_cadence", None) == "weekly" else 1
+        if period_key.startswith("weekly:"):
+            days = 7
+        elif period_key.startswith("daily:"):
+            days = 1
+        else:
+            days = 7 if getattr(workspace, "digest_cadence", None) == "weekly" else 1
         until = since + timedelta(days=days)
-    if "until" in inspect.signature(build_digest_body).parameters:
-        body, count = build_digest_body(db, workspace, since=since, until=until)
-    else:
-        body, count = build_digest_body(db, workspace, since=since)
+    body, count = build_digest_body(db, workspace, since=since, until=until)
     if count == 0:
         return []
 

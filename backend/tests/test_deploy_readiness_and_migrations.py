@@ -55,16 +55,26 @@ def test_ready_returns_503_outside_dev_when_unmigrated_or_stale(monkeypatch) -> 
             r_empty = client.get("/ready")
             assert r_empty.status_code == 503
 
-            # 2. Stale schema revision -> 503.
+            # 2. Stale known schema revision -> 503.
             with engine.begin() as conn:
                 conn.execute(
                     text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)")
                 )
-                conn.execute(text("INSERT INTO alembic_version (version_num) VALUES ('026_stale')"))
+                conn.execute(
+                    text(
+                        "INSERT INTO alembic_version (version_num) VALUES ('026_monitor_capabilities')"
+                    )
+                )
             r_stale = client.get("/ready")
             assert r_stale.status_code == 503
 
-            # 3. Migrated to head -> 200.
+            # 3. Ahead/unknown revision (rolling deploy / rollback) -> 200.
+            with engine.begin() as conn:
+                conn.execute(text("UPDATE alembic_version SET version_num = '999_future_revision'"))
+            r_ahead = client.get("/ready")
+            assert r_ahead.status_code == 200
+
+            # 4. Migrated to head -> 200.
             head = _alembic_head()
             with engine.begin() as conn:
                 conn.execute(
@@ -254,10 +264,13 @@ def test_migrate_acquires_postgres_advisory_lock(monkeypatch) -> None:
     assert upgraded == ["head"]
 
 
-def test_migrate_main_preflight_rejects_missing_secrets_outside_dev(monkeypatch, capsys) -> None:
+def test_migrate_main_preflight_rejects_missing_secrets_outside_dev(
+    monkeypatch, capsys, tmp_path
+) -> None:
     from app import migrate
     from app.config import get_settings
 
+    monkeypatch.chdir(tmp_path)
     monkeypatch.delenv("APP_ENV", raising=False)
     monkeypatch.delenv("SECRET_KEY", raising=False)
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
@@ -272,10 +285,11 @@ def test_migrate_main_preflight_rejects_missing_secrets_outside_dev(monkeypatch,
         get_settings.cache_clear()
 
 
-def test_migrate_main_respects_skip_migrations_flag(monkeypatch) -> None:
+def test_migrate_main_respects_skip_migrations_flag(monkeypatch, tmp_path) -> None:
     from app import migrate
     from app.config import get_settings
 
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "prod-secret-key")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token")
@@ -286,5 +300,98 @@ def test_migrate_main_respects_skip_migrations_flag(monkeypatch) -> None:
     try:
         assert migrate.main() == 0
         assert called == []
+    finally:
+        get_settings.cache_clear()
+
+
+def test_migrate_handles_percent_encoded_database_password(monkeypatch, tmp_path) -> None:
+    """A percent-encoded password like p%40ss must not trigger ConfigParser interpolation errors."""
+    import importlib.util
+
+    import alembic.context as alembic_ctx
+    from alembic.runtime.environment import EnvironmentContext
+    from alembic.script import ScriptDirectory
+
+    from app.config import get_settings
+
+    monkeypatch.chdir(tmp_path)
+    encoded_url = "postgresql+psycopg://dbuser:p%40ss%25word@db.example.com:5432/app"
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "prod-secret-key")
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token")
+    monkeypatch.setenv("DATABASE_URL", encoded_url)
+    get_settings.cache_clear()
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    engine = create_engine("sqlite://")
+    try:
+        base_cfg = Config(str(backend_dir / "alembic.ini"))
+        base_cfg.set_main_option("path_separator", "os")
+        base_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+        script = ScriptDirectory.from_config(base_cfg)
+
+        # 1. Connection-provided path (used by app.migrate): env.py skips set_main_option.
+        with engine.connect() as conn:
+            conn_cfg = Config(str(backend_dir / "alembic.ini"))
+            conn_cfg.set_main_option("path_separator", "os")
+            conn_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+            conn_cfg.attributes["connection"] = conn
+            with EnvironmentContext(conn_cfg, script):
+                spec = importlib.util.spec_from_file_location(
+                    "test_alembic_env_conn", backend_dir / "alembic" / "env.py"
+                )
+                assert spec is not None and spec.loader is not None
+                mod = importlib.util.module_from_spec(spec)
+                monkeypatch.setattr(alembic_ctx, "run_migrations", lambda: None)
+                spec.loader.exec_module(mod)
+
+        # 2. Standalone CLI path (no connection attribute): percent signs are escaped cleanly.
+        cli_cfg = Config(str(backend_dir / "alembic.ini"))
+        cli_cfg.set_main_option("path_separator", "os")
+        cli_cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+        monkeypatch.setattr("sqlalchemy.engine_from_config", lambda *a, **kw: engine)
+        with EnvironmentContext(cli_cfg, script):
+            spec2 = importlib.util.spec_from_file_location(
+                "test_alembic_env_cli", backend_dir / "alembic" / "env.py"
+            )
+            assert spec2 is not None and spec2.loader is not None
+            mod2 = importlib.util.module_from_spec(spec2)
+            monkeypatch.setattr(alembic_ctx, "run_migrations", lambda: None)
+            spec2.loader.exec_module(mod2)
+        assert cli_cfg.get_main_option("sqlalchemy.url") == encoded_url
+    finally:
+        get_settings.cache_clear()
+        engine.dispose()
+
+
+def test_migrate_main_redacts_database_credentials_on_failure(
+    monkeypatch, capsys, tmp_path
+) -> None:
+    from app import migrate
+    from app.config import get_settings
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("APP_ENV", "production")
+    monkeypatch.setenv("SECRET_KEY", "prod-secret-key")
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token")
+    monkeypatch.setenv(
+        "DATABASE_URL",
+        "postgresql+psycopg://dbuser:super%40secret@db.example.com:5432/app",
+    )
+
+    def _fail(**_kw):
+        raise RuntimeError(
+            "connection failed for postgresql+psycopg://dbuser:super%40secret@db.example.com:5432/app"
+        )
+
+    monkeypatch.setattr(migrate, "run_migrations", _fail)
+    get_settings.cache_clear()
+    try:
+        rc = migrate.main()
+        captured = capsys.readouterr()
+        assert rc == 1
+        assert "super%40secret" not in captured.err
+        assert "dbuser:super" not in captured.err
+        assert "://***@" in captured.err
     finally:
         get_settings.cache_clear()

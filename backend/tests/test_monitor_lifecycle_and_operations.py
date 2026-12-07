@@ -685,7 +685,9 @@ def test_digest_handles_concurrent_duplicate_outbox_insert(
 ) -> None:
     engine, factory = _sqlite_session_factory()
     try:
-        monkeypatch.setattr(digest, "build_digest_body", lambda db, ws, since: ("body", 1))
+        monkeypatch.setattr(
+            digest, "build_digest_body", lambda db, ws, since, until=None: ("body", 1)
+        )
         with factory() as db:
             ws = Workspace(name="race-digest", plan="free")
             db.add(ws)
@@ -701,7 +703,7 @@ def test_digest_handles_concurrent_duplicate_outbox_insert(
             idem = f"digest:{ws.id}:daily:20261128:channel:{ch.id}"
             orig_build = digest.build_digest_body
 
-            def race_build(session, workspace, *, since):
+            def race_build(session, workspace, *, since, until=None):
                 with factory() as other:
                     other.add(
                         NotificationOutbox(
@@ -713,7 +715,7 @@ def test_digest_handles_concurrent_duplicate_outbox_insert(
                         )
                     )
                     other.commit()
-                return orig_build(session, workspace, since=since)
+                return orig_build(session, workspace, since=since, until=until)
 
             monkeypatch.setattr(digest, "build_digest_body", race_build)
             ids = digest.enqueue_workspace_digest(

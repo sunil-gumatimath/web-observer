@@ -202,4 +202,115 @@ describe("AlertsPage cache hydration", () => {
     });
     expect(screen.getByText("Unread · 0")).toBeTruthy();
   });
+
+  it("reconciles unread summary when noise alert is restored to signal while getChange is pending", async () => {
+    const unreadNoiseAlert = {
+      id: "noise-1",
+      workspace_id: "ws-1",
+      monitor_id: "mon-1",
+      run_id: "run-1",
+      previous_snapshot_id: null,
+      new_snapshot_id: "snap-2",
+      previous_hash: "h1",
+      new_hash: "h2",
+      diff_summary: "noise diff",
+      ai_summary: "[AI triage] Footer date\nFooter updated",
+      change_category: "other",
+      title: null,
+      impact: "low",
+      confidence: 0.9,
+      is_noise: true,
+      is_read: false,
+      created_at: "2026-12-07T00:00:00Z",
+      monitor_name: "Docs Monitor",
+      monitor_url: "https://example.com/docs",
+      monitor_brand: null,
+    };
+
+    let resolveDetail!: (value: unknown) => void;
+    mocks.getChange.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveDetail = resolve;
+        }),
+    );
+
+    let restoredSignal = false;
+    mocks.readCache.mockImplementation((key: string) => {
+      if (key === "activeWorkspaceId") return { data: "ws-1" };
+      if (key === "activeWorkspaceUid") return { data: null };
+      return undefined;
+    });
+    mocks.fetchCached.mockImplementation(async (key: string) => {
+      if (key === "alertsSummary:ws-1") {
+        return restoredSignal
+          ? { total: 1, unread: 1, noise: 0 }
+          : { total: 1, unread: 0, noise: 1 };
+      }
+      if (key.startsWith("alerts:ws-1:noise:")) {
+        return restoredSignal ? [] : [unreadNoiseAlert];
+      }
+      if (key.startsWith("alerts:ws-1:signal:")) {
+        return restoredSignal ? [{ ...unreadNoiseAlert, is_noise: false }] : [];
+      }
+      return [];
+    });
+
+    const { api } = await import("@/lib/api");
+    vi.mocked(api.markChangeNoise).mockImplementationOnce(async () => {
+      restoredSignal = true;
+      return { ...unreadNoiseAlert, is_noise: false };
+    });
+
+    window.history.replaceState({}, "", "/alerts?tab=noise");
+    render(<AlertsPage />);
+
+    await waitFor(() => {
+      expect(screen.getByText("Docs Monitor")).toBeTruthy();
+    });
+    expect(screen.getByText("Unread · 0")).toBeTruthy();
+
+    // Start expanding inline diff (getChange stays pending).
+    fireEvent.click(screen.getByRole("button", { name: "Show changes" }));
+    // Restore to signal while getChange is pending.
+    fireEvent.click(screen.getByRole("button", { name: "Signal" }));
+
+    await waitFor(() => {
+      expect(api.markChangeNoise).toHaveBeenCalledWith("ws-1", "noise-1", false);
+    });
+
+    resolveDetail({
+      id: "noise-1",
+      workspace_id: "ws-1",
+      monitor_id: "mon-1",
+      run_id: "run-1",
+      previous_snapshot_id: null,
+      new_snapshot_id: "snap-2",
+      previous_hash: "h1",
+      new_hash: "h2",
+      diff_summary: "noise diff",
+      ai_summary: "Footer updated",
+      change_category: "other",
+      title: null,
+      impact: "low",
+      confidence: 0.9,
+      is_noise: false,
+      is_read: false,
+      created_at: "2026-12-07T00:00:00Z",
+      diff: "--- a\n+++ b",
+      previous_text: "old",
+      new_text: "new",
+      mode: "page_content",
+      screenshot_url: null,
+      previous_screenshot_url: null,
+      diff_screenshot_url: null,
+    });
+
+    await waitFor(() => {
+      expect(mocks.markChangeRead).toHaveBeenCalledWith("ws-1", "noise-1", true);
+    });
+    await waitFor(() => {
+      expect(screen.getByText("Unread · 0")).toBeTruthy();
+    });
+  });
 });

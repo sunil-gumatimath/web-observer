@@ -12,8 +12,10 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = Base.metadata
-settings = get_settings()
-config.set_main_option("sqlalchemy.url", settings.database_url)
+if config.attributes.get("connection") is None:
+    settings = get_settings()
+    # ConfigParser interpolates `%`; escape percent-encoded DB passwords (`%40` -> `%%40`).
+    config.set_main_option("sqlalchemy.url", settings.database_url.replace("%", "%%"))
 
 
 def run_migrations_offline() -> None:

@@ -312,7 +312,9 @@ def test_digest_and_failure_notify_cap_outbox_rows_at_remaining_quota(
 ) -> None:
     engine, factory = _sqlite_session_factory()
     try:
-        monkeypatch.setattr(digest, "build_digest_body", lambda db, ws, since: ("digest body", 2))
+        monkeypatch.setattr(
+            digest, "build_digest_body", lambda db, ws, since, until=None: ("digest body", 2)
+        )
         with factory() as db:
             limit = usage.notification_limit(Workspace(name="x", plan="free"))
             ws, _channels, _ = _seed_ws_with_channels(

@@ -192,7 +192,7 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
 
 
 @lru_cache(maxsize=1)
-def _expected_alembic_heads() -> tuple[str, ...]:
+def _alembic_revision_info() -> tuple[frozenset[str], frozenset[str]]:
     from alembic.config import Config
     from alembic.script import ScriptDirectory
 
@@ -200,7 +200,10 @@ def _expected_alembic_heads() -> tuple[str, ...]:
     cfg = Config(str(backend_dir / "alembic.ini"))
     cfg.set_main_option("path_separator", "os")
     cfg.set_main_option("script_location", str(backend_dir / "alembic"))
-    return tuple(ScriptDirectory.from_config(cfg).get_heads())
+    script = ScriptDirectory.from_config(cfg)
+    heads = frozenset(script.get_heads())
+    known = frozenset(rev.revision for rev in script.walk_revisions())
+    return heads, known
 
 
 @app.get("/ready", response_model=HealthResponse)
@@ -208,7 +211,8 @@ def ready(db: Db) -> HealthResponse:
     """Liveness/readiness probe. Unauthenticated by design (load balancers /
     smoke checks call it without credentials) and cheap by design: a single
     ``SELECT 1`` ping in dev/test, plus an O(1) ``alembic_version`` head check
-    outside dev/test so an unmigrated database returns 503 instead of 200."""
+    outside dev/test so an unmigrated or stale database returns 503 while an
+    ahead revision from a newer rolling-deploy replica stays ready."""
     db.execute(select(1))
     if not settings.is_development and settings.app_env not in ("test", "testing"):
         try:
@@ -221,11 +225,14 @@ def ready(db: Db) -> HealthResponse:
                 status_code=503,
                 detail="Database schema is not migrated",
             ) from exc
-        if current not in _expected_alembic_heads():
-            raise HTTPException(
-                status_code=503,
-                detail="Database schema is not at head revision",
-            )
+        heads, known = _alembic_revision_info()
+        if current not in heads:
+            if not current or current in known:
+                raise HTTPException(
+                    status_code=503,
+                    detail="Database schema is not at head revision",
+                )
+            logger.warning("ready_ahead_revision current=%s heads=%s", current, sorted(heads))
     return HealthResponse(status="ready", version=__version__)
 
 

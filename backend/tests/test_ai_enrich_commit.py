@@ -567,3 +567,78 @@ def test_reap_stuck_webhook_deliveries_bumps_updated_at_and_prevents_duplicate_s
             assert posts == ["https://example.com/hook"]
     finally:
         engine.dispose()
+
+
+def test_reap_stuck_webhook_deliveries_only_bumps_updated_at_when_enqueue_succeeds(
+    monkeypatch,
+) -> None:
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import WebhookDelivery, WebhookEndpoint, Workspace
+    from app.services import webhooks as webhook_svc
+    from app.workers import webhooks as webhook_worker
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+
+    should_fail = True
+    sent: list[str] = []
+
+    def _send(did: str) -> None:
+        if should_fail:
+            raise RuntimeError("redis temporarily unreachable")
+        sent.append(did)
+
+    monkeypatch.setattr(webhook_worker.deliver_webhook_message, "send", _send)
+
+    old = datetime.now(UTC) - timedelta(minutes=20)
+    try:
+        with factory() as db:
+            ws = Workspace(name="Webhook Fail Enqueue WS", plan="free")
+            db.add(ws)
+            db.flush()
+            ep = WebhookEndpoint(
+                workspace_id=ws.id,
+                url="https://example.com/hook",
+                secret="sec",
+                enabled=True,
+            )
+            db.add(ep)
+            db.flush()
+            delivery = WebhookDelivery(
+                endpoint_id=ep.id,
+                workspace_id=ws.id,
+                event_type="change.detected",
+                payload={"id": "1"},
+                status="pending",
+                attempts=0,
+                idempotency_key=f"fail-send:{uuid.uuid4()}",
+                created_at=old,
+                updated_at=old,
+            )
+            db.add(delivery)
+            db.commit()
+
+            # Pass 1: broker fails -> updated_at must NOT be bumped, so next tick retries immediately.
+            assert webhook_svc.reap_stuck_webhook_deliveries(db, older_than_seconds=600) == 1
+            assert sent == []
+
+            should_fail = False
+            # Pass 2: immediate retry succeeds and bumps updated_at.
+            assert webhook_svc.reap_stuck_webhook_deliveries(db, older_than_seconds=600) == 1
+            assert sent == [str(delivery.id)]
+
+            # Pass 3: within cooldown window, no re-enqueue.
+            assert webhook_svc.reap_stuck_webhook_deliveries(db, older_than_seconds=600) == 0
+    finally:
+        engine.dispose()
