@@ -167,21 +167,21 @@ export default function AlertsPage() {
 	);
 	const activeWsRef = useRef<string | null>(initialWs);
 	const alertsRef = useRef<AlertInboxItem[]>(alerts);
+	const alertStateRef = useRef<Map<string, { is_read?: boolean; is_noise?: boolean }>>(new Map());
 	const alertOpQueuesRef = useRef<Map<string, Promise<void>>>(new Map());
 
 	function setAlertsSync(
 		updater: AlertInboxItem[] | ((prev: AlertInboxItem[]) => AlertInboxItem[]),
 	) {
-		if (typeof updater === "function") {
-			setAlerts((prev) => {
-				const next = updater(prev);
-				alertsRef.current = next;
-				return next;
+		const next = typeof updater === "function" ? updater(alertsRef.current) : updater;
+		alertsRef.current = next;
+		for (const item of next) {
+			alertStateRef.current.set(item.id, {
+				is_read: item.is_read,
+				is_noise: item.is_noise,
 			});
-		} else {
-			alertsRef.current = updater;
-			setAlerts(updater);
 		}
+		setAlerts(next);
 	}
 
 	function serializeAlertOp(alertId: string, op: () => Promise<void>): Promise<void> {
@@ -219,6 +219,8 @@ export default function AlertsPage() {
 				if (cancelled) return;
 				if (activeWsRef.current !== null && activeWsRef.current !== ws) {
 					// Reset mounted state from any previous workspace/user before loading.
+					alertStateRef.current.clear();
+					alertOpQueuesRef.current.clear();
 					setAlertsSync([]);
 					setSummary(null);
 					setMonitors([]);
@@ -399,16 +401,20 @@ export default function AlertsPage() {
 		setLoadingDiffs((prev) => ({ ...prev, [alert.id]: true }));
 		try {
 			const detail = await api.getChange(workspaceId, alert.id);
+			if (activeWsRef.current !== workspaceId) return;
 			setExpandedDiffs((prev) => ({ ...prev, [alert.id]: detail }));
 			await serializeAlertOp(alert.id, async () => {
+				if (activeWsRef.current !== workspaceId) return;
 				const current = alertsRef.current.find((a) => a.id === alert.id);
-				const alreadyRead = current?.is_read ?? detail.is_read ?? alert.is_read;
-				const isNoise = current?.is_noise ?? detail.is_noise ?? alert.is_noise;
+				const tracked = alertStateRef.current.get(alert.id);
+				const alreadyRead = current?.is_read ?? tracked?.is_read ?? detail.is_read ?? alert.is_read;
+				const isNoise = current?.is_noise ?? tracked?.is_noise ?? detail.is_noise ?? alert.is_noise;
 				if (!alreadyRead) {
 					// Silent auto-read on expand — no toast, revert silently on failure.
 					setAlertsSync((list) =>
 						list.map((a) => (a.id === alert.id ? { ...a, is_read: true } : a)),
 					);
+					alertStateRef.current.set(alert.id, { is_read: true, is_noise: isNoise });
 					if (!isNoise) {
 						setSummary((prev) =>
 							prev ? { ...prev, unread: Math.max(0, prev.unread - 1) } : prev,
@@ -422,6 +428,7 @@ export default function AlertsPage() {
 						setAlertsSync((list) =>
 							list.map((a) => (a.id === alert.id ? { ...a, is_read: false } : a)),
 						);
+						alertStateRef.current.set(alert.id, { is_read: false, is_noise: isNoise });
 						if (!isNoise) {
 							setSummary((prev) => (prev ? { ...prev, unread: prev.unread + 1 } : prev));
 						}

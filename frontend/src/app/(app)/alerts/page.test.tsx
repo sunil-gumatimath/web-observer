@@ -278,6 +278,12 @@ describe("AlertsPage cache hydration", () => {
     await waitFor(() => {
       expect(api.markChangeNoise).toHaveBeenCalledWith("ws-1", "noise-1", false);
     });
+    // Wait for the Noise tab reload to remove the restored alert from the list and bump unread to 1
+    // before the stale pre-restore getChange response resolves.
+    await waitFor(() => {
+      expect(screen.queryByText("Docs Monitor")).toBeNull();
+      expect(screen.getByText("Unread · 1")).toBeTruthy();
+    });
 
     resolveDetail({
       id: "noise-1",
@@ -294,7 +300,7 @@ describe("AlertsPage cache hydration", () => {
       title: null,
       impact: "low",
       confidence: 0.9,
-      is_noise: false,
+      is_noise: true,
       is_read: false,
       created_at: "2026-12-07T00:00:00Z",
       diff: "--- a\n+++ b",
