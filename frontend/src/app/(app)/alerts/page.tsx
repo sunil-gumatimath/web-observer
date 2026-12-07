@@ -282,7 +282,7 @@ export default function AlertsPage() {
 		const prevSummary = summary;
 		const delta = alert.is_read === isRead ? 0 : isRead ? -1 : 1;
 		setAlerts((list) => list.map((a) => (a.id === alert.id ? { ...a, is_read: isRead } : a)));
-		if (delta !== 0) {
+		if (delta !== 0 && !alert.is_noise) {
 			setSummary((s) => (s ? { ...s, unread: Math.max(0, s.unread + delta) } : s));
 		}
 		setError(null);
@@ -366,16 +366,20 @@ export default function AlertsPage() {
 			if (!alert.is_read) {
 				// Silent auto-read on expand — no toast, revert silently on failure.
 				setAlerts((list) => list.map((a) => (a.id === alert.id ? { ...a, is_read: true } : a)));
-				setSummary((prev) =>
-					prev ? { ...prev, unread: Math.max(0, prev.unread - 1) } : prev,
-				);
+				if (!alert.is_noise) {
+					setSummary((prev) =>
+						prev ? { ...prev, unread: Math.max(0, prev.unread - 1) } : prev,
+					);
+				}
 				try {
 					await api.markChangeRead(workspaceId, alert.id, true);
 					invalidateCachePrefix(`alerts:${workspaceId}:`);
 					invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
 				} catch {
 					setAlerts((list) => list.map((a) => (a.id === alert.id ? { ...a, is_read: false } : a)));
-					setSummary((prev) => (prev ? { ...prev, unread: prev.unread + 1 } : prev));
+					if (!alert.is_noise) {
+						setSummary((prev) => (prev ? { ...prev, unread: prev.unread + 1 } : prev));
+					}
 				}
 			}
 		} catch (e) {

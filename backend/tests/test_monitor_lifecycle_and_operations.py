@@ -830,3 +830,180 @@ def test_browser_quota_exceeded_does_not_record_site_failure(
     assert run.status == RunStatus.FAILED.value
     assert run.error_code == "quota_exceeded"
     assert outcome_calls == []
+
+
+def test_browser_quota_overshoot_rolls_back_atomically_without_python_decr_del(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.workers import browser_checks
+
+    ws_id = uuid4()
+    mon_id = uuid4()
+    run_id = uuid4()
+    mon = SimpleNamespace(
+        id=mon_id,
+        workspace_id=ws_id,
+        url="https://example.com",
+        mode="page_content",
+        js_required=True,
+        consecutive_failures=0,
+    )
+    run = SimpleNamespace(
+        id=run_id,
+        monitor_id=mon_id,
+        status=RunStatus.QUEUED.value,
+        finished_at=None,
+        error_code=None,
+        error_message=None,
+    )
+
+    class FakeDB:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, model, pk):
+            if model.__name__ == "MonitorRun":
+                return run
+            if model.__name__ == "Monitor":
+                return mon
+            if model.__name__ == "Workspace":
+                return SimpleNamespace(id=ws_id, plan="free")
+            return None
+
+        def execute(self, stmt):
+            return SimpleNamespace(rowcount=1)
+
+        def commit(self):
+            return None
+
+        def rollback(self):
+            return None
+
+    eval_calls: list[tuple] = []
+    decr_calls: list[str] = []
+    del_calls: list[str] = []
+
+    class FakeRedis:
+        def eval(self, script, numkeys, *args):
+            eval_calls.append((script, numkeys, args))
+            return 201
+
+        def decr(self, key):
+            decr_calls.append(key)
+            return 200
+
+        def delete(self, key):
+            del_calls.append(key)
+            return 1
+
+    monkeypatch.setattr("app.workers.run_guard.SessionLocal", lambda: FakeDB())
+    monkeypatch.setattr(browser_checks, "_redis", lambda: FakeRedis())
+    monkeypatch.setattr(browser_checks.capture_run_screenshot, "send", lambda *a: None)
+
+    browser_checks.run_browser_check.fn(str(run_id))
+
+    assert run.status == RunStatus.FAILED.value
+    assert run.error_code == "quota_exceeded"
+    assert len(eval_calls) == 1
+    script, numkeys, args = eval_calls[0]
+    assert numkeys == 2
+    assert len(args) >= 4
+    assert int(args[3]) == 200
+    assert "DECR" in script
+    assert decr_calls == []
+    assert del_calls == []
+
+
+def test_browser_quota_fallback_does_not_create_receipt_when_over_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.workers import browser_checks
+
+    ws_id = uuid4()
+    mon_id = uuid4()
+    run_id = uuid4()
+    mon = SimpleNamespace(
+        id=mon_id,
+        workspace_id=ws_id,
+        url="https://example.com",
+        mode="page_content",
+        js_required=True,
+        consecutive_failures=0,
+    )
+    run = SimpleNamespace(
+        id=run_id,
+        monitor_id=mon_id,
+        status=RunStatus.QUEUED.value,
+        finished_at=None,
+        error_code=None,
+        error_message=None,
+    )
+
+    class FakeDB:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, model, pk):
+            if model.__name__ == "MonitorRun":
+                return run
+            if model.__name__ == "Monitor":
+                return mon
+            if model.__name__ == "Workspace":
+                return SimpleNamespace(id=ws_id, plan="free")
+            return None
+
+        def execute(self, stmt):
+            return SimpleNamespace(rowcount=1)
+
+        def commit(self):
+            return None
+
+        def rollback(self):
+            return None
+
+    class FallbackRedis:
+        def __init__(self):
+            self.counts: dict[str, int] = {}
+            self.receipts: set[str] = set()
+
+        def eval(self, *a):
+            raise RuntimeError("NOSCRIPT")
+
+        def exists(self, key):
+            return 1 if key in self.receipts else 0
+
+        def incr(self, key):
+            self.counts[key] = self.counts.get(key, 200) + 1
+            return self.counts[key]
+
+        def decr(self, key):
+            self.counts[key] = self.counts.get(key, 0) - 1
+            return self.counts[key]
+
+        def expire(self, *a):
+            return 1
+
+        def set(self, key, *_a, **_k):
+            self.receipts.add(key)
+            return True
+
+        def delete(self, key):
+            raise RuntimeError("simulated DEL failure")
+
+    fake = FallbackRedis()
+    monkeypatch.setattr("app.workers.run_guard.SessionLocal", lambda: FakeDB())
+    monkeypatch.setattr(browser_checks, "_redis", lambda: fake)
+    monkeypatch.setattr(browser_checks.capture_run_screenshot, "send", lambda *a: None)
+
+    browser_checks.run_browser_check.fn(str(run_id))
+
+    assert run.status == RunStatus.FAILED.value
+    assert run.error_code == "quota_exceeded"
+    assert fake.receipts == set()
+    assert all(v == 200 for v in fake.counts.values())

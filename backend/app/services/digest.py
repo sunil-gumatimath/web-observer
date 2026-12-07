@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import inspect
 import json
 import logging
 import uuid
@@ -95,19 +96,33 @@ def generate_ai_digest_summary(workspace: Workspace, event_bullets: list[str]) -
         return None
 
 
-def build_digest_body(db: Session, workspace: Workspace, *, since: datetime) -> tuple[str, int]:
-    events = list(
+DIGEST_MAX_EVENTS = 100
+
+
+def build_digest_body(
+    db: Session,
+    workspace: Workspace,
+    *,
+    since: datetime,
+    until: datetime | None = None,
+) -> tuple[str, int]:
+    filters = [
+        ChangeEvent.workspace_id == workspace.id,
+        ChangeEvent.created_at >= since,
+        ChangeEvent.is_noise.is_(False),
+    ]
+    if until is not None:
+        filters.append(ChangeEvent.created_at < until)
+    rows = list(
         db.scalars(
             select(ChangeEvent)
-            .where(
-                ChangeEvent.workspace_id == workspace.id,
-                ChangeEvent.created_at >= since,
-                ChangeEvent.is_noise.is_(False),
-            )
+            .where(*filters)
             .order_by(ChangeEvent.created_at.desc())
-            .limit(100)
+            .limit(DIGEST_MAX_EVENTS + 1)
         ).all()
     )
+    truncated = len(rows) > DIGEST_MAX_EVENTS
+    events = rows[:DIGEST_MAX_EVENTS]
     if not events:
         return "", 0
 
@@ -133,13 +148,23 @@ def build_digest_body(db: Session, workspace: Workspace, *, since: datetime) -> 
     finally:
         _DIGEST_DB.reset(db_token)
 
-    lines = [f"Digest for {workspace.name}", f"Period since {since.isoformat()}", ""]
+    period_line = (
+        f"Period: {since.isoformat()} to {until.isoformat()}"
+        if until is not None
+        else f"Period since {since.isoformat()}"
+    )
+    lines = [f"Digest for {workspace.name}", period_line, ""]
     if briefing:
         lines.append("Executive Briefing:")
         lines.append(briefing)
         lines.append("")
         lines.append("Detailed Changes:")
     lines.extend(bullet_lines)
+    if truncated:
+        lines.append("")
+        lines.append(
+            f"(Showing latest {DIGEST_MAX_EVENTS} changes; additional older changes in this window were omitted.)"
+        )
 
     plain = "\n".join(lines)
     return plain, len(events)
@@ -151,6 +176,7 @@ def enqueue_workspace_digest(
     *,
     since: datetime,
     period_key: str,
+    until: datetime | None = None,
 ) -> list[uuid.UUID]:
     from app.services.usage import (
         QuotaExceeded,
@@ -197,7 +223,13 @@ def enqueue_workspace_digest(
     if not pending_channels:
         return []
 
-    body, count = build_digest_body(db, workspace, since=since)
+    if until is None and since is not None:
+        days = 7 if getattr(workspace, "digest_cadence", None) == "weekly" else 1
+        until = since + timedelta(days=days)
+    if "until" in inspect.signature(build_digest_body).parameters:
+        body, count = build_digest_body(db, workspace, since=since, until=until)
+    else:
+        body, count = build_digest_body(db, workspace, since=since)
     if count == 0:
         return []
 

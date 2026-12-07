@@ -180,3 +180,157 @@ def test_build_digest_body_batch_loads_monitors_without_n_plus_one(monkeypatch) 
         assert " IN (" in selects[1]
     finally:
         engine.dispose()
+
+
+def test_build_digest_body_bounds_window_and_notes_truncation(monkeypatch) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import ChangeEvent, Monitor, Snapshot, Workspace
+    from app.services import digest
+
+    monkeypatch.setattr(digest, "generate_ai_digest_summary", lambda _ws, _bullets: None)
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    try:
+        scheduled = datetime(2026, 11, 25, 14, 0, tzinfo=UTC)
+        since = scheduled - timedelta(days=1)
+        with factory() as db:
+            ws = Workspace(name="Window WS", digest_cadence="daily", digest_hour_utc=14)
+            db.add(ws)
+            db.flush()
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="Tracked",
+                url="https://example.com",
+                mode="page_content",
+                schedule_interval_minutes=60,
+                timezone="UTC",
+                next_run_at=scheduled,
+                enabled=True,
+                config_version=1,
+            )
+            db.add(mon)
+            db.flush()
+
+            # 101 in-window events plus 1 event created after `scheduled`.
+            for idx in range(102):
+                snap = Snapshot(workspace_id=ws.id, monitor_id=mon.id, content_hash=f"hw-{idx}")
+                db.add(snap)
+                db.flush()
+                created_at = (
+                    scheduled + timedelta(minutes=5)
+                    if idx == 101
+                    else scheduled - timedelta(minutes=idx + 1)
+                )
+                db.add(
+                    ChangeEvent(
+                        workspace_id=ws.id,
+                        monitor_id=mon.id,
+                        new_snapshot_id=snap.id,
+                        new_hash=f"hw-{idx}",
+                        diff_summary="post-schedule-leak" if idx == 101 else f"in-window-{idx}",
+                        change_category="pricing",
+                        is_noise=False,
+                        created_at=created_at,
+                    )
+                )
+            db.commit()
+
+            body, count = digest.build_digest_body(db, ws, since=since, until=scheduled)
+            assert count == 100
+            assert "post-schedule-leak" not in body
+            assert "in-window-0" in body
+            assert "showing latest 100" in body.lower()
+    finally:
+        engine.dispose()
+
+
+def test_enqueue_workspace_digest_excludes_post_schedule_events(monkeypatch) -> None:
+    from sqlalchemy import create_engine, select
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import (
+        ChangeEvent,
+        Monitor,
+        NotificationChannel,
+        NotificationOutbox,
+        Snapshot,
+        Workspace,
+    )
+    from app.services import digest
+
+    monkeypatch.setattr(digest, "generate_ai_digest_summary", lambda _ws, _bullets: None)
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    try:
+        scheduled = datetime(2026, 11, 25, 14, 0, tzinfo=UTC)
+        since = scheduled - timedelta(days=1)
+        with factory() as db:
+            ws = Workspace(name="Digest Window WS", digest_cadence="daily", digest_hour_utc=14)
+            db.add(ws)
+            db.flush()
+            ch = NotificationChannel(
+                workspace_id=ws.id, type="email", address="a@example.com", enabled=True
+            )
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="Tracked",
+                url="https://example.com",
+                mode="page_content",
+                schedule_interval_minutes=60,
+                timezone="UTC",
+                next_run_at=scheduled,
+                enabled=True,
+                config_version=1,
+            )
+            db.add_all([ch, mon])
+            db.flush()
+
+            for label, ts in (
+                ("in-period-change", scheduled - timedelta(hours=2)),
+                ("after-scheduled-change", scheduled + timedelta(minutes=30)),
+            ):
+                snap = Snapshot(workspace_id=ws.id, monitor_id=mon.id, content_hash=label)
+                db.add(snap)
+                db.flush()
+                db.add(
+                    ChangeEvent(
+                        workspace_id=ws.id,
+                        monitor_id=mon.id,
+                        new_snapshot_id=snap.id,
+                        new_hash=label,
+                        diff_summary=label,
+                        change_category="other",
+                        is_noise=False,
+                        created_at=ts,
+                    )
+                )
+            db.commit()
+
+            ids = digest.enqueue_workspace_digest(db, ws, since=since, period_key="daily:20261125")
+            db.commit()
+            assert len(ids) == 1
+            outbox = db.scalar(select(NotificationOutbox).where(NotificationOutbox.id == ids[0]))
+            assert outbox is not None
+            body = outbox.payload["body"]
+            assert "in-period-change" in body
+            assert "after-scheduled-change" not in body
+    finally:
+        engine.dispose()

@@ -4,14 +4,16 @@ import logging
 import threading
 import time
 from contextlib import asynccontextmanager
+from functools import lru_cache
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from slowapi.errors import RateLimitExceeded
 from slowapi.middleware import SlowAPIMiddleware
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app import __version__
@@ -189,12 +191,41 @@ async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONR
     return JSONResponse(status_code=500, content={"detail": "Internal server error"})
 
 
+@lru_cache(maxsize=1)
+def _expected_alembic_heads() -> tuple[str, ...]:
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    cfg = Config(str(backend_dir / "alembic.ini"))
+    cfg.set_main_option("path_separator", "os")
+    cfg.set_main_option("script_location", str(backend_dir / "alembic"))
+    return tuple(ScriptDirectory.from_config(cfg).get_heads())
+
+
 @app.get("/ready", response_model=HealthResponse)
 def ready(db: Db) -> HealthResponse:
     """Liveness/readiness probe. Unauthenticated by design (load balancers /
     smoke checks call it without credentials) and cheap by design: a single
-    ``SELECT 1`` ping, no table scans, so frequent scrapes stay O(1)."""
+    ``SELECT 1`` ping in dev/test, plus an O(1) ``alembic_version`` head check
+    outside dev/test so an unmigrated database returns 503 instead of 200."""
     db.execute(select(1))
+    if not settings.is_development and settings.app_env not in ("test", "testing"):
+        try:
+            current = db.execute(
+                text("SELECT version_num FROM alembic_version")
+            ).scalar_one_or_none()
+        except Exception as exc:  # noqa: BLE001
+            db.rollback()
+            raise HTTPException(
+                status_code=503,
+                detail="Database schema is not migrated",
+            ) from exc
+        if current not in _expected_alembic_heads():
+            raise HTTPException(
+                status_code=503,
+                detail="Database schema is not at head revision",
+            )
     return HealthResponse(status="ready", version=__version__)
 
 

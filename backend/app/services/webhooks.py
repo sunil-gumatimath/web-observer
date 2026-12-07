@@ -132,6 +132,9 @@ def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) ->
             )
             continue
         d.status = "pending"
+        # Refresh updated_at even when status was already "pending" (attempts == 0)
+        # so consecutive 5s scheduler ticks do not re-enqueue on every pass.
+        d.updated_at = datetime.now(UTC)
         reenqueued.append(str(d.id))
     if stuck:
         db.commit()

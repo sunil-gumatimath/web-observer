@@ -478,3 +478,92 @@ def test_reap_stuck_webhook_deliveries_recovers_stranded_pending(monkeypatch) ->
             assert sent == [str(stranded.id)]
     finally:
         engine.dispose()
+
+
+def test_reap_stuck_webhook_deliveries_bumps_updated_at_and_prevents_duplicate_send(
+    monkeypatch,
+) -> None:
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import WebhookDelivery, WebhookEndpoint, Workspace
+    from app.services import webhooks as webhook_svc
+    from app.workers import webhooks as webhook_worker
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    sent: list[str] = []
+    posts: list[str] = []
+    monkeypatch.setattr(webhook_worker.deliver_webhook_message, "send", sent.append)
+    monkeypatch.setattr(
+        webhook_svc,
+        "validate_url_for_fetch",
+        lambda url, resolve_dns=True: SimpleNamespace(
+            url=url, hostname="example.com", resolved_ips=["93.184.216.34"]
+        ),
+    )
+
+    class _FakeClient:
+        def __init__(self, *a, **kw):
+            pass
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def post(self, url, **kw):
+            posts.append(url)
+            return SimpleNamespace(status_code=200, text="ok", headers={})
+
+    monkeypatch.setattr(webhook_svc.httpx, "Client", _FakeClient)
+
+    old = datetime.now(UTC) - timedelta(minutes=20)
+    try:
+        with factory() as db:
+            ws = Workspace(name="Webhook Dedup WS", plan="free")
+            db.add(ws)
+            db.flush()
+            ep = WebhookEndpoint(
+                workspace_id=ws.id,
+                url="https://example.com/hook",
+                secret="sec",
+                enabled=True,
+            )
+            db.add(ep)
+            db.flush()
+            delivery = WebhookDelivery(
+                endpoint_id=ep.id,
+                workspace_id=ws.id,
+                event_type="change.detected",
+                payload={"id": "1"},
+                status="pending",
+                attempts=0,
+                idempotency_key=f"dedup:{uuid.uuid4()}",
+                created_at=old,
+                updated_at=old,
+            )
+            db.add(delivery)
+            db.commit()
+
+            assert webhook_svc.reap_stuck_webhook_deliveries(db, older_than_seconds=600) == 1
+            # A consecutive scheduler tick must not immediately re-enqueue the same row.
+            assert webhook_svc.reap_stuck_webhook_deliveries(db, older_than_seconds=600) == 0
+            assert sent == [str(delivery.id)]
+
+            # Even if both delayed and re-enqueued messages execute, delivery happens once.
+            webhook_svc.deliver_webhook(db, delivery.id)
+            webhook_svc.deliver_webhook(db, delivery.id)
+            assert posts == ["https://example.com/hook"]
+    finally:
+        engine.dispose()

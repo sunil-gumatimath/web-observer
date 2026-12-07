@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Container entrypoint: verify volume writability for the unprivileged runtime
-# user (UID 10001), then hand over to supervisord.
+# user (UID 10001), validate backend config + run locked Alembic migrations,
+# then hand over to supervisord.
 set -euo pipefail
 
 mkdir -p /data /app/backend/data/snapshots
@@ -10,5 +11,7 @@ for dir in /data /app/backend/data/snapshots; do
         exit 1
     fi
 done
+
+(cd /app/backend && python -m app.migrate)
 
 exec /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf

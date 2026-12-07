@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import UTC, datetime
 
 import dramatiq
 
@@ -172,6 +173,9 @@ def run_http_check(run_id: str) -> None:
             from app.workers.browser_checks import run_browser_check
 
             run.status = RunStatus.QUEUED.value
+            # Restart the reaper's QUEUED clock so HTTP queue backlog does not
+            # eat into the browser queue's grace window.
+            run.queued_at = datetime.now(UTC)
             db.commit()
             run_browser_check.send(run_id)
             return True

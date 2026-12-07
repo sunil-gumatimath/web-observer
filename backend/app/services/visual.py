@@ -15,11 +15,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from app.security.ssrf import (
-    browser_host_resolver_arg,
-    chromium_sandbox_enabled,
     is_same_browser_host,
     validate_url_for_fetch,
 )
+from app.services.browser_fetch import launch_pinned_chromium
 from app.services.fetcher import FetchError, FetchResult, detect_bot_challenge
 
 logger = logging.getLogger(__name__)
@@ -208,31 +207,7 @@ _LAUNCH_ARGS = [
 
 def _launch_chromium(p, validated):  # type: ignore[no-untyped-def]
     """Launch Chromium pinned to the DNS result validated for this page."""
-    try:
-        return p.chromium.launch(
-            headless=True,
-            chromium_sandbox=chromium_sandbox_enabled(),
-            args=[
-                *_LAUNCH_ARGS,
-                browser_host_resolver_arg(validated),
-            ],
-        )
-    except Exception as exc:  # noqa: BLE001
-        msg = str(exc)
-        # NOTE: no boolean operators in this handler (no-boolean-in-except).
-        if "Executable doesn't exist" in msg:
-            raise FetchError(
-                "internal_error",
-                "Playwright browsers are missing or outdated. "
-                "Run: python -m playwright install chromium",
-            ) from exc
-        if "playwright install" in msg.lower():
-            raise FetchError(
-                "internal_error",
-                "Playwright browsers are missing or outdated. "
-                "Run: python -m playwright install chromium",
-            ) from exc
-        raise
+    return launch_pinned_chromium(p, validated, args=_LAUNCH_ARGS)
 
 
 _PUBLIC_ASSET_TYPES = {"stylesheet", "image", "font", "script", "xhr", "fetch"}

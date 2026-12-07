@@ -83,6 +83,11 @@ export default function MonitorsPage() {
 		rawSortKey === "name" || rawSortKey === "schedule" ? rawSortKey : "name";
 	const rawSortDir = initialParams?.get("dir");
 	const initialSortDir: SortDir = rawSortDir === "desc" ? "desc" : "asc";
+	const rawMode = initialParams?.get("mode");
+	const initialMode: MonitorMode | "all" =
+		rawMode && MONITOR_MODE_OPTIONS.some((o) => o.value === rawMode)
+			? (rawMode as MonitorMode)
+			: "all";
 
 	const [monitors, setMonitors] = useState<Monitor[]>(initialMonitors?.data ?? []);
 	const [error, setError] = useState<string | null>(null);
@@ -90,9 +95,7 @@ export default function MonitorsPage() {
 	const [selected, setSelected] = useState<Set<string>>(new Set());
 	const [bulkBusy, setBulkBusy] = useState(false);
 	const [query, setQuery] = useState(() => initialParams?.get("q") ?? "");
-	const [modeFilter, setModeFilter] = useState<MonitorMode | "all">(
-		() => (initialParams?.get("mode") as MonitorMode | null) || "all",
-	);
+	const [modeFilter, setModeFilter] = useState<MonitorMode | "all">(initialMode);
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>(initialStatus);
 	const [sortKey, setSortKey] = useState<SortKey>(initialSortKey);
 	const [sortDir, setSortDir] = useState<SortDir>(initialSortDir);

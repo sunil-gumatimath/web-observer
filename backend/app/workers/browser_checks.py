@@ -67,21 +67,30 @@ def run_browser_check(run_id: str) -> None:
         rkey = f"browser_quota_run:{run.id}"
         r = _redis()
         # KEYS[1] = quota counter, KEYS[2] = per-run reservation receipt,
-        # ARGV[1] = TTL seconds. Returns the quota counter after a *new*
-        # reservation, or 0 when this run already reserved a slot.
+        # ARGV[1] = TTL seconds, ARGV[2] = daily limit. Returns the quota
+        # counter after a *new* reservation (or overshoot before rollback), or
+        # 0 when this run already reserved a slot.
         lua = """
         local already = redis.call('EXISTS', KEYS[2])
         if already == 1 then return 0 end
-        redis.call('SET', KEYS[2], '1', 'EX', ARGV[1])
         local cur = redis.call('INCR', KEYS[1])
-        if cur == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+        if cur == 1 or redis.call('TTL', KEYS[1]) < 0 then
+            redis.call('EXPIRE', KEYS[1], ARGV[1])
+        end
+        if cur > tonumber(ARGV[2]) then
+            redis.call('DECR', KEYS[1])
+            return cur
+        end
+        redis.call('SET', KEYS[2], '1', 'EX', ARGV[1])
         return cur
         """
+        used_lua = True
         try:
-            cur = int(str(r.eval(lua, 2, bkey, rkey, "86400")))
+            cur = int(str(r.eval(lua, 2, bkey, rkey, "86400", str(limit))))
         except Exception:
             # NOTE: keep boolean operators out of this handler — the
             # no-boolean-in-except lint scans the entire except subtree.
+            used_lua = False
             already = r.exists(rkey)
             if already:
                 return False
@@ -89,14 +98,16 @@ def run_browser_check(run_id: str) -> None:
             cur = int(str(fallback)) if fallback else 1
             if cur == 1:
                 r.expire(bkey, 86_400)
-            r.set(rkey, "1", ex=86_400)
+            if cur <= limit:
+                r.set(rkey, "1", ex=86_400)
         if cur and cur > limit:
-            # Rollback overshoot and release this run's receipt.
-            try:
-                r.decr(bkey)
-                r.delete(rkey)
-            except Exception as decr_exc:  # noqa: BLE001
-                logger.debug("browser_quota_rollback_failed error=%s", decr_exc)
+            # The Lua path rolls back atomically before setting the receipt;
+            # only the non-Lua fallback needs Python-side rollback.
+            if not used_lua:
+                try:
+                    r.decr(bkey)
+                except Exception as decr_exc:  # noqa: BLE001
+                    logger.debug("browser_quota_rollback_failed error=%s", decr_exc)
             error_message = (
                 f"Browser check daily quota exceeded (plan limit: {limit} browser checks/day)"
             )

@@ -44,6 +44,47 @@ _LAUNCH_ARGS = [
 ]
 
 
+def launch_pinned_chromium(p, validated, *, args: list[str]):  # type: ignore[no-untyped-def]
+    """Launch Chromium pinned to validated DNS answers with clear error mapping."""
+    try:
+        return p.chromium.launch(
+            headless=True,
+            chromium_sandbox=chromium_sandbox_enabled(),
+            args=[
+                *args,
+                browser_host_resolver_arg(validated),
+            ],
+        )
+    except Exception as launch_exc:  # noqa: BLE001
+        msg = str(launch_exc)
+        lowered = msg.lower()
+        # NOTE: no boolean operators in this handler
+        # (no-boolean-in-except scans the entire except subtree).
+        if "Executable doesn't exist" in msg:
+            raise FetchError(
+                "internal_error",
+                "Playwright browsers missing/outdated. Run: python -m playwright install chromium",
+            ) from launch_exc
+        if "playwright install" in lowered:
+            raise FetchError(
+                "internal_error",
+                "Playwright browsers missing/outdated. Run: python -m playwright install chromium",
+            ) from launch_exc
+        if "usable sandbox" in lowered:
+            raise FetchError(
+                "internal_error",
+                "Chromium OS sandbox cannot start in this container runtime. "
+                "Set WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true or enable unprivileged user namespaces.",
+            ) from launch_exc
+        if "no-sandbox" in lowered:
+            raise FetchError(
+                "internal_error",
+                "Chromium OS sandbox cannot start in this container runtime. "
+                "Set WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true or enable unprivileged user namespaces.",
+            ) from launch_exc
+        raise
+
+
 def _fetch_url_browser_inline(
     url: str,
     *,
@@ -69,32 +110,7 @@ def _fetch_url_browser_inline(
 
     try:
         with sync_playwright() as p:
-            try:
-                browser = p.chromium.launch(
-                    headless=True,
-                    chromium_sandbox=chromium_sandbox_enabled(),
-                    args=[
-                        *_LAUNCH_ARGS,
-                        browser_host_resolver_arg(validated),
-                    ],
-                )
-            except Exception as launch_exc:  # noqa: BLE001
-                msg = str(launch_exc)
-                # NOTE: no boolean operators in this handler
-                # (no-boolean-in-except scans the entire except subtree).
-                if "Executable doesn't exist" in msg:
-                    raise FetchError(
-                        "internal_error",
-                        "Playwright browsers missing/outdated. "
-                        "Run: python -m playwright install chromium",
-                    ) from launch_exc
-                if "playwright install" in msg.lower():
-                    raise FetchError(
-                        "internal_error",
-                        "Playwright browsers missing/outdated. "
-                        "Run: python -m playwright install chromium",
-                    ) from launch_exc
-                raise
+            browser = launch_pinned_chromium(p, validated, args=_LAUNCH_ARGS)
             context = None
             try:
                 ua = (
