@@ -436,17 +436,19 @@ def require_workspace_member(
     principal: AuthPrincipal = Depends(get_current_principal),
     db: Session = Depends(get_db),
 ) -> Workspace:
-    workspace = db.get(Workspace, workspace_id)
-    if workspace is None:
-        raise HTTPException(status_code=404, detail="Workspace not found")
-
     if principal.is_internal:
+        workspace = db.get(Workspace, workspace_id)
+        if workspace is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
         principal.role_hint = "owner"
         return workspace
 
     # API key scoped to one workspace
     if principal.api_key_workspace_id is not None:
         if principal.api_key_workspace_id != workspace_id:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        workspace = db.get(Workspace, workspace_id)
+        if workspace is None:
             raise HTTPException(status_code=404, detail="Workspace not found")
         # role_hint already reflects the key's stored role; default to the
         # least-privileged role rather than admin so an unset role fails closed.
@@ -456,15 +458,21 @@ def require_workspace_member(
     if principal.user is None:
         raise HTTPException(status_code=401, detail="Unauthenticated")
 
-    membership = db.scalar(
-        select(WorkspaceMember).where(
-            WorkspaceMember.workspace_id == workspace_id,
-            WorkspaceMember.user_id == principal.user.id,
+    # Fetch Workspace + WorkspaceMember.role in a single round-trip instead of
+    # two sequential queries (cuts remote Postgres auth overhead in half).
+    row = db.execute(
+        select(Workspace, WorkspaceMember.role)
+        .join(
+            WorkspaceMember,
+            (WorkspaceMember.workspace_id == Workspace.id)
+            & (WorkspaceMember.user_id == principal.user.id),
         )
-    )
-    if membership is None:
+        .where(Workspace.id == workspace_id)
+    ).first()
+    if row is None:
         raise HTTPException(status_code=404, detail="Workspace not found")
-    principal.role_hint = membership.role
+    workspace, role = row
+    principal.role_hint = role
     return workspace
 
 

@@ -10,7 +10,9 @@ ChangeEvent in-place and then queues notifications (respecting is_noise).
 from __future__ import annotations
 
 import logging
+import re
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import dramatiq
 from sqlalchemy import select
@@ -19,13 +21,205 @@ from app.config import get_settings
 from app.db import SessionLocal
 from app.models import ChangeEvent, Monitor, Snapshot, Workspace
 from app.models.entities import LIST_DIFF_MODES
-from app.services.ai_summary import apply_triage_reason, workspace_llm_config
+from app.services.ai_summary import (
+    TRIAGE_MARKER,
+    AIEnrichment,
+    apply_triage_reason,
+    workspace_llm_config,
+)
 from app.workers.broker import redis_broker  # noqa: F401
 
 logger = logging.getLogger(__name__)
 
+_TEMPLATE_PLACEHOLDER_RE = re.compile(
+    r"^.+?: likely (?:pricing|availability|legal|content|design|api|security|other) change\."
+)
+
+
+def _is_heuristic_placeholder(change: ChangeEvent, monitor: Monitor) -> bool:
+    summary = change.ai_summary or ""
+    if not summary:
+        return True
+    if "[Pending" in summary or summary == (change.diff_summary or ""):
+        return True
+    if summary.startswith(f"{monitor.name}: likely "):
+        return True
+    # Survives a monitor rename between ChangeEvent creation and worker run.
+    return (
+        getattr(change, "title", None) is None
+        and getattr(change, "impact", None) is None
+        and getattr(change, "confidence", None) is None
+        and bool(_TEMPLATE_PLACEHOLDER_RE.match(summary))
+    )
+
+
+AI_ENRICHMENT_RECOVERY_AGE = timedelta(minutes=30)
+AI_ENRICHMENT_RECOVERY_BATCH_SIZE = 100
+
+
+def _recover_pending_enrichment(
+    db,
+    change_event_id: uuid.UUID,
+    diff_text: str | None = None,
+    *,
+    require_pending: bool = False,
+) -> tuple[list[uuid.UUID], list[uuid.UUID]] | None:
+    change = db.scalar(
+        select(ChangeEvent)
+        .where(ChangeEvent.id == change_event_id)
+        .with_for_update()
+    )
+    if change is None or (require_pending and not change.ai_enrichment_pending):
+        return None
+    monitor = db.get(Monitor, change.monitor_id)
+    if monitor is None:
+        return None
+    if change.is_noise:
+        if getattr(change, "ai_enrichment_pending", False):
+            change.ai_enrichment_pending = False
+            return [], []
+        return None
+
+    from app.models import NotificationOutbox
+
+    existing = db.scalar(
+        select(NotificationOutbox.id)
+        .where(NotificationOutbox.change_event_id == change.id)
+        .limit(1)
+    )
+    if existing is not None:
+        if getattr(change, "ai_enrichment_pending", False):
+            change.ai_enrichment_pending = False
+            return [], []
+        return None
+
+    fallback_summary = change.ai_summary or change.diff_summary or "Content changed"
+    if fallback_summary.startswith("[Pending"):
+        fallback_summary = change.diff_summary or "Content changed"
+    if not isinstance(diff_text, str):
+        diff_text = ""
+    change.ai_summary = fallback_summary
+    change.ai_enrichment_pending = False
+    fallback = AIEnrichment(
+        summary=fallback_summary,
+        category=change.change_category or "other",
+        provider="heuristic",
+        title=change.title,
+        impact=change.impact,
+        confidence=change.confidence,
+    )
+
+    from app.services.pipeline import _ChangeContext, _queue_notifications
+
+    ctx = _ChangeContext(
+        summary=fallback_summary,
+        diff_text=diff_text,
+        enrichment=fallback,
+    )
+    return _queue_notifications(db, monitor, change, ctx)
+
+
+def _dispatch_recovery_notifications(
+    outbox_ids: list[uuid.UUID], webhook_ids: list[uuid.UUID]
+) -> None:
+    if webhook_ids:
+        try:
+            from app.workers.webhooks import deliver_webhook_message
+
+            for webhook_id in webhook_ids:
+                deliver_webhook_message.send(str(webhook_id))
+        except Exception:  # noqa: BLE001
+            logger.exception("webhook_enqueue_failed async_fallback")
+    if outbox_ids:
+        try:
+            from app.workers.notifications import deliver_outbox_message
+
+            for outbox_id in outbox_ids:
+                deliver_outbox_message.send(str(outbox_id))
+        except Exception:  # noqa: BLE001
+            logger.exception("notification_enqueue_failed async_fallback")
+
+
+def recover_stale_ai_enrichments(db, now: datetime | None = None) -> int:
+    """Create fallback notifications for old async changes the worker missed."""
+    now = now or datetime.now(UTC)
+    cutoff = now - AI_ENRICHMENT_RECOVERY_AGE
+
+    from app.models import NotificationOutbox
+
+    stale_change_ids = db.scalars(
+        select(ChangeEvent.id)
+        .where(
+            ChangeEvent.ai_enrichment_pending.is_(True),
+            ChangeEvent.is_noise.is_(False),
+            ChangeEvent.created_at < cutoff,
+            ~select(NotificationOutbox.id)
+            .where(NotificationOutbox.change_event_id == ChangeEvent.id)
+            .exists(),
+        )
+        .order_by(ChangeEvent.created_at.asc())
+        .limit(AI_ENRICHMENT_RECOVERY_BATCH_SIZE)
+    ).all()
+
+    recovered = 0
+    for change_id in stale_change_ids:
+        try:
+            with db.begin_nested():
+                notifications = _recover_pending_enrichment(
+                    db, change_id, require_pending=True
+                )
+            if notifications is None:
+                continue
+            db.commit()
+        except Exception:  # noqa: BLE001 - isolate failures to this event
+            db.rollback()
+            logger.exception("ai_enrich_sweep_failed change_id=%s", change_id)
+            continue
+        recovered += 1
+        _dispatch_recovery_notifications(*notifications)
+    return recovered
+
 
 @dramatiq.actor(queue_name="ai_enrichment", max_retries=3, time_limit=60_000)
+def recover_exhausted_enrichment(message_data: dict, retry_info: dict) -> None:
+    """Create notifications from the committed heuristic when AI retries end."""
+    args = (message_data or {}).get("args") or []
+    kwargs = (message_data or {}).get("kwargs") or {}
+    change_event_id = args[0] if args else kwargs.get("change_event_id")
+    if not change_event_id:
+        logger.error("ai_enrich_exhausted_missing_change_id")
+        return
+    try:
+        change_uuid = uuid.UUID(str(change_event_id))
+    except (TypeError, ValueError, AttributeError):
+        logger.error("ai_enrich_exhausted_invalid_change_id value=%s", change_event_id)
+        return
+
+    logger.warning(
+        "ai_enrich_retries_exhausted change_id=%s retries=%s",
+        change_uuid,
+        (retry_info or {}).get("retries"),
+    )
+    diff_text = args[1] if len(args) > 1 else kwargs.get("diff_text")
+    with SessionLocal() as db:
+        try:
+            notifications = _recover_pending_enrichment(db, change_uuid, diff_text)
+            if notifications is None:
+                return
+            db.commit()
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logger.exception("ai_enrich_fallback_queue_failed change_id=%s", change_uuid)
+            raise
+    _dispatch_recovery_notifications(*notifications)
+
+
+@dramatiq.actor(
+    queue_name="ai_enrichment",
+    max_retries=3,
+    time_limit=60_000,
+    on_retry_exhausted=recover_exhausted_enrichment.actor_name,
+)
 def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> None:
     """Enrich an existing ChangeEvent with LLM summary/category/noise."""
     from app.services.ai_summary import enrich_change
@@ -58,12 +252,10 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
         # The placeholder is produced by template_summary(), which starts with
         # "<monitor name>: likely ". A genuine LLM summary that merely contains
         # the word "likely" must not be re-enriched (and re-billed) on retry.
-        is_heuristic_placeholder = (
-            (change.ai_summary or "").startswith(f"{monitor.name}: likely ")
-            or "[Pending" in (change.ai_summary or "")
-            or change.ai_summary == (change.diff_summary or "")
-        )
-        if change.ai_summary and not is_heuristic_placeholder:
+        if change.ai_summary and not _is_heuristic_placeholder(change, monitor):
+            if getattr(change, "ai_enrichment_pending", False):
+                change.ai_enrichment_pending = False
+                db.commit()
             logger.info("ai_enrich_already_done change_id=%s", change_event_id)
             return
         # Reconstruct diff_text if not supplied (fallback)
@@ -158,6 +350,7 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
 
         # Update ChangeEvent
         change.ai_summary = enrichment.summary
+        change.ai_enrichment_pending = False
         change.change_category = enrichment.category
         change.title = getattr(enrichment, "title", None)
         change.impact = getattr(enrichment, "impact", None)
@@ -166,7 +359,7 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
         noise_surfaced = (
             enrichment.is_noise
             and bool(enrichment.noise_reason)
-            and "AI triage" not in enrichment.summary
+            and not enrichment.summary.startswith(TRIAGE_MARKER)
         )
         if noise_surfaced and enrichment.noise_reason:
             # The reason goes on the first line, the model's own summary of

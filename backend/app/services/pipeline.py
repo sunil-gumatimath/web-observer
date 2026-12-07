@@ -925,6 +925,7 @@ def _create_change_event(
             new_hash=run.content_hash,
             diff_summary=ctx.summary,
             ai_summary=enrichment.summary,
+            ai_enrichment_pending=enrichment.provider == "heuristic_pending",
             change_category=enrichment.category,
             title=getattr(enrichment, "title", None),
             impact=getattr(enrichment, "impact", None),
@@ -1384,7 +1385,7 @@ def _commit_terminal_success(db: Session, run: MonitorRun) -> bool:
     return True
 
 
-def _enqueue_alert_screenshot(change_id: object, monitor: Monitor) -> None:
+def _enqueue_alert_screenshot(change_id: object, monitor_id: object, monitor_mode: str) -> None:
     """Hand a screenshot capture to the browser_checks queue (never raises).
 
     Visual monitors are skipped: their check already stored the exact capture
@@ -1392,14 +1393,14 @@ def _enqueue_alert_screenshot(change_id: object, monitor: Monitor) -> None:
     recapture would overwrite it with a later page state and the Visual diff
     slider would then show a change that never triggered the alert.
     """
-    if monitor.mode == "visual":
+    if monitor_mode == "visual":
         logger.info("screenshot_enqueue_skipped mode=visual change_id=%s", change_id)
         return
     try:
         from app.workers.browser_checks import capture_alert_screenshot
 
         capture_alert_screenshot.send(str(change_id))
-        logger.info("screenshot_enqueued change_id=%s monitor_id=%s", change_id, monitor.id)
+        logger.info("screenshot_enqueued change_id=%s monitor_id=%s", change_id, monitor_id)
     except Exception as exc:  # noqa: BLE001 - advisory; notifications already queued
         logger.warning("screenshot_enqueue_failed change_id=%s error=%s", change_id, exc)
 
@@ -1554,12 +1555,12 @@ def apply_fetch_result(
                 error_message="Run was reaped or superseded before results could commit.",
             )
         if screenshots_enabled:
-            _enqueue_alert_screenshot(change_id, monitor)
+            _enqueue_alert_screenshot(change_id, monitor_id, monitor_mode)
         from app.workers.ai_enrich import enrich_change_event
 
         try:
             enrich_change_event.send(str(change_id), diff_text)
-            logger.info("ai_enrich_enqueued change_id=%s monitor_id=%s", change_id, monitor.id)
+            logger.info("ai_enrich_enqueued change_id=%s monitor_id=%s", change_id, monitor_id)
         except Exception as exc:  # noqa: BLE001
             logger.exception("ai_enrich_enqueue_failed change_id=%s error=%s", change_id, exc)
             # The placeholder is already committed. A broker outage must not
@@ -1570,6 +1571,18 @@ def apply_fetch_result(
                 logger.info("ai_enrich_inline_fallback_done change_id=%s", change_id)
             except Exception:  # noqa: BLE001
                 logger.exception("ai_enrich_inline_fallback_failed change_id=%s", change_id)
+                try:
+                    from app.workers.ai_enrich import recover_exhausted_enrichment
+
+                    # Direct execution bypasses Dramatiq's exhaustion callback.
+                    recover_exhausted_enrichment.fn(
+                        {"args": [str(change_id), diff_text], "kwargs": {}},
+                        {"retries": 0},
+                    )
+                except Exception:  # noqa: BLE001
+                    logger.exception(
+                        "ai_enrich_inline_notification_fallback_failed change_id=%s", change_id
+                    )
         if monitor_mode == "visual":
             # Generate pixel-diff overlay after notifications/enrichment are
             # dispatched, without re-opening a DB transaction on the idle session.
@@ -1593,6 +1606,8 @@ def apply_fetch_result(
     # Read pre-commit values before commit expires ORM attributes.
     monitor_mode_sync = monitor.mode
     monitor_id_sync = monitor.id
+    screenshots_enabled_sync = monitor.screenshots_enabled
+    change_id_sync = change.id
     run_id_sync = run.id
     prev_snapshot_id_sync = ctx.prev_snapshot_id
     prev_run_id_sync = getattr(ctx.prev_run, "id", None)
@@ -1628,8 +1643,8 @@ def apply_fetch_result(
             error_message="Run was reaped or superseded before results could commit.",
         )
 
-    if monitor.screenshots_enabled:
-        _enqueue_alert_screenshot(change.id, monitor)
+    if screenshots_enabled_sync:
+        _enqueue_alert_screenshot(change_id_sync, monitor_id_sync, monitor_mode_sync)
 
     # enqueue webhook deliveries after commit
     if webhook_ids:
@@ -1655,6 +1670,6 @@ def apply_fetch_result(
     return PipelineResult(
         status=run.status,
         content_hash=digest,
-        change_event_id=change.id,
+        change_event_id=change_id_sync,
         outbox_ids=outbox_ids,
     )

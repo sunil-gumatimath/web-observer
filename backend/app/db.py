@@ -21,22 +21,40 @@ def _connect_args(database_url: str) -> dict:
     * which silently downgrades TLS after a MITM strips it; remote databases
     * (Neon, RDS) must not be connectable in cleartext. Local URLs keep the
     * default so local development databases without TLS keep working.
+    * TCP keepalives prevent NAT/serverless poolers (Neon) from silently
+      dropping idle TLS sockets mid-wait (`SSL error: unexpected eof while reading`).
     """
     args: dict = {"connect_timeout": 10, "prepare_threshold": 0}
     lowered = (database_url or "").lower()
     local_hosts = ("localhost", "127.0.0.1", "::1", "is_local")
 
-    if "sslmode=" not in lowered and not any(h in lowered for h in local_hosts):
-        args["sslmode"] = "require"
+    if not any(h in lowered for h in local_hosts):
+        if "sslmode=" not in lowered:
+            args["sslmode"] = "require"
+        if lowered.startswith("postgresql"):
+            args["keepalives"] = 1
+            args["keepalives_idle"] = 30
+            args["keepalives_interval"] = 10
+            args["keepalives_count"] = 3
     return args
+
+
+def _engine_kwargs(database_url: str) -> dict:
+    kwargs: dict = {
+        "pool_pre_ping": True,
+        "pool_recycle": 180,  # Recycle connections every 3 min (Neon idle/cold resilience)
+        "connect_args": _connect_args(database_url),
+    }
+    if not (database_url or "").lower().startswith("sqlite"):
+        kwargs["pool_size"] = 10
+        kwargs["max_overflow"] = 20
+    return kwargs
 
 
 settings = get_settings()
 engine = create_engine(
     settings.database_url,
-    pool_pre_ping=True,
-    pool_recycle=300,  # Recycle connections every 5 min (Neon cold start resilience)
-    connect_args=_connect_args(settings.database_url),
+    **_engine_kwargs(settings.database_url),
 )
 SessionLocal = sessionmaker(bind=engine, autocommit=False, autoflush=False, class_=Session)
 

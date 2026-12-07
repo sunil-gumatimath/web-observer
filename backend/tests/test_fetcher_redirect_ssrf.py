@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import time
+from contextlib import nullcontext
+from types import SimpleNamespace
+
 import httpx
 import pytest
 
-from app.services.fetcher import FetchError, fetch_url
+from app.services import fetcher as fetcher_service
+from app.services.fetcher import FetchError, fetch_binary, fetch_url
 
 
 class _RedirectToPrivateTransport(httpx.BaseTransport):
@@ -60,6 +65,85 @@ def test_redirect_to_loopback_is_blocked(monkeypatch: pytest.MonkeyPatch) -> Non
             respect_robots=True,
         )
     assert exc.value.code == "blocked_address"
+
+
+@pytest.mark.parametrize("fetcher", [fetch_url, fetch_binary], ids=["text", "binary"])
+def test_fetchers_enforce_one_total_body_deadline(monkeypatch: pytest.MonkeyPatch, fetcher) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(
+        fetcher_service,
+        "validate_url_for_fetch",
+        lambda raw_url, **kwargs: SimpleNamespace(url=raw_url),
+    )
+
+    class SlowBody(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"first"
+            clock[0] += 1.1
+            yield b"second"
+
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/plain"},
+        stream=SlowBody(),
+        request=httpx.Request("GET", "https://example.com"),
+    )
+    monkeypatch.setattr(
+        fetcher_service,
+        "_pinned_stream",
+        lambda *args, **kwargs: nullcontext(response),
+    )
+
+    with pytest.raises(FetchError) as exc:
+        fetcher(
+            "https://example.com",
+            timeout_seconds=1,
+            max_response_bytes=1_000_000,
+            **({"respect_robots": False} if fetcher is fetch_url else {}),
+        )
+
+    assert exc.value.code == "read_timeout"
+
+
+@pytest.mark.parametrize("fetcher", [fetch_url, fetch_binary], ids=["text", "binary"])
+def test_fetchers_reject_body_that_finishes_after_deadline(
+    monkeypatch: pytest.MonkeyPatch, fetcher
+) -> None:
+    clock = [0.0]
+    monkeypatch.setattr(time, "perf_counter", lambda: clock[0])
+    monkeypatch.setattr(
+        fetcher_service,
+        "validate_url_for_fetch",
+        lambda raw_url, **kwargs: SimpleNamespace(url=raw_url),
+    )
+
+    class LateEofBody(httpx.SyncByteStream):
+        def __iter__(self):
+            yield b"first"
+            clock[0] += 1.1
+
+    response = httpx.Response(
+        200,
+        headers={"content-type": "text/plain"},
+        stream=LateEofBody(),
+        request=httpx.Request("GET", "https://example.com"),
+    )
+    monkeypatch.setattr(
+        fetcher_service,
+        "_pinned_stream",
+        lambda *args, **kwargs: nullcontext(response),
+    )
+
+    with pytest.raises(FetchError) as exc:
+        fetcher(
+            "https://example.com",
+            timeout_seconds=1,
+            max_response_bytes=1_000_000,
+            **({"respect_robots": False} if fetcher is fetch_url else {}),
+        )
+
+    assert exc.value.code == "read_timeout"
 
 
 def test_max_redirects(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -18,6 +18,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
     func,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
@@ -461,6 +462,12 @@ class ChangeEvent(Base):
         Index("ix_change_events_created_at", "created_at"),
         Index("ix_change_events_previous_snapshot_id", "previous_snapshot_id"),
         Index("ix_change_events_new_snapshot_id", "new_snapshot_id"),
+        Index(
+            "ix_change_events_ai_pending_created",
+            "created_at",
+            postgresql_where=text("ai_enrichment_pending IS TRUE AND is_noise IS FALSE"),
+            sqlite_where=text("ai_enrichment_pending = 1 AND is_noise = 0"),
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
@@ -493,6 +500,9 @@ class ChangeEvent(Base):
     new_hash: Mapped[str] = mapped_column(String(128), nullable=False)
     diff_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
     ai_summary: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ai_enrichment_pending: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     change_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
     title: Mapped[str | None] = mapped_column(String(120), nullable=True)
     impact: Mapped[str | None] = mapped_column(String(32), nullable=True)

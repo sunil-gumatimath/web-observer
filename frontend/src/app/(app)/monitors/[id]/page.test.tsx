@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
 	listRuns: vi.fn().mockResolvedValue([]),
 	listChanges: vi.fn().mockResolvedValue([]),
 	listShareLinks: vi.fn().mockResolvedValue([]),
+	getSnapshot: vi.fn().mockResolvedValue(null),
 	createShareLink: vi.fn(),
 	revokeShareLink: vi.fn().mockResolvedValue(undefined),
 	streamMonitorEvents: vi.fn().mockResolvedValue(undefined),
@@ -42,6 +43,7 @@ vi.mock("@/lib/api", () => ({
 		listRuns: mocks.listRuns,
 		listChanges: mocks.listChanges,
 		listShareLinks: mocks.listShareLinks,
+		getSnapshot: mocks.getSnapshot,
 		createShareLink: mocks.createShareLink,
 		revokeShareLink: mocks.revokeShareLink,
 		streamMonitorEvents: mocks.streamMonitorEvents,
@@ -272,5 +274,50 @@ describe("MonitorDetailPage (#117, #118)", () => {
 
 		expect(screen.queryByText("In-flight link")).toBeNull();
 		expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
+	});
+
+	it("labels multi-run baseline status as active/last-checked, hides duplicate Refresh brand, and uses non-visual VisualDiff copy", async () => {
+		mocks.getMonitor.mockResolvedValue({
+			...BASE_MONITOR,
+			mode: "page_content",
+			screenshots_enabled: true,
+		});
+		mocks.listRuns.mockResolvedValue([
+			{
+				id: "run-2",
+				monitor_id: "mon-1",
+				status: "succeeded",
+				snapshot_id: "snap-2",
+				http_status: 200,
+				latency_ms: 400,
+				finished_at: "2026-12-03T00:56:00Z",
+				created_at: "2026-12-03T00:56:00Z",
+			},
+			{
+				id: "run-1",
+				monitor_id: "mon-1",
+				status: "succeeded",
+				snapshot_id: "snap-1",
+				http_status: 200,
+				latency_ms: 350,
+				finished_at: "2026-12-03T00:46:00Z",
+				created_at: "2026-12-03T00:46:00Z",
+			},
+		]);
+
+		render(<MonitorDetailPage />);
+
+		await waitFor(() => {
+			expect(screen.getByText(/Baseline active · last checked/)).toBeTruthy();
+		});
+		expect(screen.queryByText(/Baseline captured/)).toBeNull();
+		expect(
+			screen.getByText("Before/after change screenshots will appear here once changes are detected."),
+		).toBeTruthy();
+		expect(
+			screen.queryByText("Screenshots will appear here once visual monitoring captures both states."),
+		).toBeNull();
+		expect(screen.queryByRole("button", { name: "Refresh brand" })).toBeNull();
+		expect(screen.getByRole("button", { name: "Update preview" })).toBeTruthy();
 	});
 });

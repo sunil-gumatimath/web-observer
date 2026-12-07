@@ -70,68 +70,27 @@ class Provider:
 
 
 # ---------------------------------------------------------------------------
-# Kilo Gateway — free models ($0 input/output).
+# Kilo Gateway — best live free model ($0 input/output).
 #
-# The live gateway catalog was re-checked on 2026-11-18: Laguna S 2.1 is no
-# longer served by Kilo. This is a curated shortlist of free text-chat models,
-# based on app-prompt probes rather than Kilo's coding rankings. Beam is the
-# tested default.
+# Re-checked against `GET /api/gateway/models` on 2026-12-07 and probed with
+# this app's summary+triage JSON, change Q&A, and digest prompts. Only the
+# single best free option is kept (`kilo-auto/free`), which passed all three
+# probes fastest (4.36s / 3.77s / 2.28s) and auto-routes around upstream
+# free-model churn.
 #
-# ``verified_at`` comes from those probes. 200 = fits the app's default cap;
-# 800 = passes once its own cap is applied; None = no complete reply observed
-# (reasoning burned the budget, the model returned non-JSON, timed out, was
-# rate-limited, or was not served).
+# All live free chat models on Kilo have reasoning enabled by default, which
+# exhausts a 200-token cap before emitting JSON content, so `verified_at=800`
+# makes `output_cap_for` allocate an 800-token output cap automatically.
 # ---------------------------------------------------------------------------
 _KILO_MODELS: list[ModelEntry] = [
     ModelEntry(
-        value="reflection/beam-free",
-        label="Beam 1.0 (free) — Reflection · 1M ctx",
+        value="kilo-auto/free",
+        label="Auto Free — Kilo · 256K ctx",
         provider="kilo",
         base=KILO_BASE,
-        note="Recommended default. Passed summary + triage, change Q&A, and digest probes on 2026-11-18 at the default 200-token output cap; fastest passing model.",
+        note="Recommended default. Kilo's auto-routing free tier; passed summary + triage (at 800-token cap), change Q&A, and digest probes on 2026-12-07. Prompts may be logged.",
         recommended=True,
-        verified_at=200,
-    ),
-    ModelEntry(
-        value="nvidia/nemotron-3.5-super-vl:free",
-        label="Nemotron 3.5 Super VL (free) — NVIDIA · 1M ctx",
-        provider="kilo",
-        base=KILO_BASE,
-        note="Passed all three app feature probes on 2026-11-18. NVIDIA free endpoints are trial use; avoid personal or confidential content.",
-        verified_at=200,
-    ),
-    ModelEntry(
-        value="nvidia/nemotron-3-ultra-550b-a55b:free",
-        label="Nemotron 3 Ultra (free) — NVIDIA · 1M ctx",
-        provider="kilo",
-        base=KILO_BASE,
-        note="Passed all three app feature probes on 2026-11-18. NVIDIA free endpoints are trial use; avoid personal or confidential content.",
-        verified_at=200,
-    ),
-    ModelEntry(
-        value="baidu/ernie-5.5-flash-preview:free",
-        label="ERNIE 5.5 Flash Preview (free) — Baidu · 1M ctx",
-        provider="kilo",
-        base=KILO_BASE,
-        note="Passed all three app feature probes on 2026-11-18; slower Q&A than Beam.",
-        verified_at=200,
-    ),
-    ModelEntry(
-        value="particle-ai/particle-1:free",
-        label="Particle 1 (free) — Particle AI · 1M ctx",
-        provider="kilo",
-        base=KILO_BASE,
-        note="Passed all three app feature probes on 2026-11-18; digest was noticeably slower.",
-        verified_at=200,
-    ),
-    ModelEntry(
-        value="dots-studio/dots-3-note-preview:free",
-        label="Dots3-Note Preview (free) — Dots Studio · 512K ctx",
-        provider="kilo",
-        base=KILO_BASE,
-        note="Completed summary + triage at 800 tokens, but Q&A and digest returned HTTP 403 on 2026-10-29 and empty content on 2026-11-18. Not recommended as a default.",
         verified_at=800,
-        failover_safe=False,
     ),
 ]
 

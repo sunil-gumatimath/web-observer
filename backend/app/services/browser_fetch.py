@@ -330,13 +330,10 @@ def _fetch_url_cf_browser(
     timeout_seconds: int,
     max_response_bytes: int,
 ) -> FetchResult:
-    """Fetch rendered HTML through the Cloudflare Browser Rendering Worker.
+    """Legacy adapter retained for tests; not called while edge failover is disabled.
 
-    The Worker (``workers/browser-failover``) runs headless Chromium on
-    Cloudflare's edge — free tier caps that at ~10 min of browser time per UTC
-    day, so this path is only used as a failover, never as the primary.
-    Raises ``FetchError`` on any failure so the caller can fall back to local
-    Playwright.
+    Keep the response size and final-URL checks if this integration is restored
+    after its browser network path can enforce DNS address pinning.
     """
     settings = get_settings()
     endpoint = (settings.cloudflare_browser_url or "").strip()
@@ -446,10 +443,10 @@ def fetch_url_browser(
     Defaults to a subprocess so Dramatiq workers do not share Playwright pipes
     (Windows errno 9). Child process / WEB_OBSERVER_PLAYWRIGHT_INLINE runs inline.
 
-    With a failover Worker configured (CLOUDFLARE_BROWSER_URL), a failed local
-    fetch is retried once on Cloudflare's edge before the error is raised —
-    local Playwright stays primary to conserve the worker's free browser-time
-    quota (~10 min/day).
+    Cloudflare Browser Rendering failover is disabled: the Worker can validate
+    DNS answers but cannot pin Chromium to those answers, leaving a rebinding
+    window. Local Playwright errors are surfaced until the edge path can enforce
+    address pinning.
     """
     force_inline = os.environ.get("WEB_OBSERVER_PLAYWRIGHT_INLINE", "").strip() in {
         "1",
@@ -477,32 +474,12 @@ def fetch_url_browser(
             wait_selector=wait_selector,
         )
     except FetchError as local_exc:
-        # Failover ladder (Phase 7): only in the parent process, only when
-        # locally configured, and only on real fetch failures. A bot challenge
-        # is endpoint-independent (both Chromium builds see the same 403), so
-        # don't burn the edge quota; skipping inside the child subprocess avoids
-        # calling the CF Worker twice when the parent retries on subprocess failure.
-        if is_child:
+        if is_child or local_exc.code == "bot_challenge":
             raise
-        if local_exc.code == "bot_challenge":
-            raise
-        if not allow_cf_failover or bool((wait_selector or "").strip()):
-            raise
-        if not cf_configured:
-            raise
-        try:
-            result = _fetch_url_cf_browser(
-                url, timeout_seconds=timeout_seconds, max_response_bytes=max_response_bytes
-            )
-        except FetchError as cf_exc:
+        if allow_cf_failover and not bool((wait_selector or "").strip()) and cf_configured:
             logger.warning(
-                "cf_browser_fetch_failed code=%s error=%s "
-                "keeping_local_playwright_error url=%s local_error=%s",
-                cf_exc.code,
-                cf_exc,
+                "cf_browser_failover_disabled reason=dns_not_pinned url=%s local_error=%s",
                 url,
                 local_exc,
             )
-            raise local_exc from cf_exc
-        logger.info("cf_browser_failover_success url=%s local_error=%s", url, local_exc)
-        return result
+        raise

@@ -192,3 +192,120 @@ def test_main_markdown_falls_back_to_none_on_shell_page() -> None:
     pytest.importorskip("trafilatura")
     shell = "<html><body><div>hi</div><span>loading…</span></body></html>"
     assert extract_main_markdown(shell) is None
+
+
+def test_cookie_consent_banner_does_not_eclipse_news_index() -> None:
+    """A floating cookie modal must not be returned as main content over a card grid."""
+    pytest.importorskip("trafilatura")
+    html = """
+    <html><body>
+      <header><nav><a href="/">Home</a><a href="/news/">News</a></nav></header>
+      <main>
+        <h1>News</h1>
+        <div class="grid">
+          <a href="/index/post-1/"><h3>Introducing Model X</h3><time>Dec 5, 2026</time></a>
+          <a href="/index/post-2/"><h3>Safety update</h3><time>Dec 3, 2026</time></a>
+          <a href="/index/post-3/"><h3>API improvements</h3><time>Dec 1, 2026</time></a>
+        </div>
+      </main>
+      <div role="dialog" aria-label="Cookie consent">
+        <p>We use cookies</p>
+        <p>We use cookies to help this site function, understand service usage, and support marketing efforts. Visit to change preferences anytime. View our <a href="https://example.test/policies/cookie-policy/">Cookie Policy</a> for more info.</p>
+        <button>Accept all</button>
+      </div>
+      <footer><p>Example 2026</p></footer>
+    </body></html>
+    """
+    assert extract_main_markdown(html, base_url="https://example.test/news/") is None
+    fallback = extract_markdown(html)
+    assert "Introducing Model X" in fallback
+    assert "Safety update" in fallback
+    assert "We use cookies" not in fallback
+
+
+def test_cookie_banner_without_dialog_role_keeps_sibling_content() -> None:
+    """A plain Tailwind-style cookie banner is stripped without dropping sibling content."""
+    html = """
+    <html><body>
+      <div id="app">
+        <div class="updates">
+          <h2>Latest Releases</h2>
+          <p>Release 2.4 shipped with faster streaming and improved tool support.</p>
+        </div>
+        <div class="fixed bottom-4 right-4">
+          <p>We use cookies</p>
+          <p>We use cookies to help this site function and understand service usage. View our <a href="/cookies">Cookie Policy</a>.</p>
+          <button>Accept</button>
+        </div>
+      </div>
+    </body></html>
+    """
+    md = extract_markdown(html)
+    assert "Latest Releases" in md
+    assert "Release 2.4" in md
+    assert "We use cookies" not in md
+
+
+def test_cookie_policy_article_is_preserved() -> None:
+    """A real Cookie Policy page inside <main>/<article> is not stripped."""
+    pytest.importorskip("trafilatura")
+    paragraphs = "\n".join(
+        f"<p>Section {i}: This cookie policy explains how we use cookies and similar storage technologies across our services for security, analytics, and session persistence.</p>"
+        for i in range(1, 10)
+    )
+    html = f"""
+    <html><body>
+      <main><article>
+        <h1>Cookie Policy</h1>
+        <p>We use cookies to operate our services. Read our Cookie Policy below.</p>
+        {paragraphs}
+      </article></main>
+    </body></html>
+    """
+    md = extract_main_markdown(html, base_url="https://example.test/policies/cookie-policy/")
+    assert md is not None
+    assert "Cookie Policy" in md
+    assert "Section 5" in md
+
+
+def test_markdown_strips_controls_video_fallback_and_keeps_card_spacing() -> None:
+    """Card grids keep paragraph breaks, inline spacing, and drop buttons/video fallback."""
+    pytest.importorskip("markdownify")
+    html = """
+    <html><body>
+      <main>
+        <h1>All</h1>
+        <div role="toolbar">
+          <button>Filter</button><button>Sort</button>
+          <button>Switch cards to show Media</button>
+        </div>
+        <div class="grid">
+          <div>
+            <a href="/index/post-1/">
+              <div><img src="https://example.test/cover.png" alt="Cover"></div>
+              <div>Joint statement on security</div>
+            </a>
+            <div><span>Security</span><time>Dec 5, 2026</time></div>
+          </div>
+          <div>
+            <a href="/index/post-2/">
+              <div><video><p>Your browser does not support the video tag.</p></video></div>
+              <div>Bringing dots to ChatGPT</div>
+            </a>
+            <div><span>Product</span><time>Dec 2, 2026</time></div>
+          </div>
+        </div>
+        <button>Load more</button>
+      </main>
+    </body></html>
+    """
+    md = extract_markdown(html)
+    assert "Filter" not in md
+    assert "Switch cards" not in md
+    assert "Load more" not in md
+    assert "does not support the video tag" not in md
+    assert "Security Dec 5, 2026" in md
+    assert "Product Dec 2, 2026" in md
+    assert "![Cover](https://example.test/cover.png) Joint statement on security" in md
+    # Cards preserve paragraph breaks rather than collapsing into a single line/block
+    assert "\n\n" in md

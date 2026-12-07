@@ -67,8 +67,8 @@ RUN apt-get update \
 
 WORKDIR /app
 
-COPY backend/requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
+COPY backend/requirements.lock ./requirements.lock
+RUN pip install --no-cache-dir --require-hashes -r requirements.lock
 
 # Chromium plus the OS libraries it needs. Versions always match the
 # `playwright` wheel installed above, so no separate pinning is required.

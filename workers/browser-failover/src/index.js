@@ -1,21 +1,17 @@
 /**
  * Cloudflare Browser Rendering failover for Web Observer (Phase 7).
  *
- * Free-tier edge Chromium used ONLY as a failover: the backend runs local
- * Playwright as primary and calls this Worker when a local browser fetch
- * actually failed. Free quota is ~10 min of browser time per UTC day, so
- * never wire this as the primary path.
+ * Browser Rendering is currently disabled; this Worker validates requests
+ * then returns 503 without launching Chromium.
  *
  * Contract:
- *   POST / JSON  { url, timeout_ms? }
+ *   POST / JSON  { url }
  *   Header       X-CF-Failover-Token: <SHARED_TOKEN secret binding>
- *   200 -> { status_code, final_url, html }
- *   4xx/5xx -> { error }
- * The caller enforces SSRF validation on `url` and on `final_url`, size caps,
- * and bot-challenge detection after the response arrives.
+ *   503 -> { error }
+ * Browser Rendering is disabled until Chromium can be constrained to the
+ * addresses validated by this Worker; a separate DNS check is not sufficient.
  */
 import { timingSafeEqual } from "node:crypto";
-import puppeteer from "@cloudflare/puppeteer";
 
 const SECRET_HEADER = "X-CF-Failover-Token";
 
@@ -34,8 +30,12 @@ function isBlockedIpv4Bytes(a, b, c, d) {
   if (a === 169 && b === 254) return true; // 169.254.0.0/16 (link-local & cloud metadata)
   if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
   if (a === 192 && b === 0 && c === 0) return true; // 192.0.0.0/24
+  if (a === 192 && b === 0 && c === 2) return true; // 192.0.2.0/24 (documentation)
+  if (a === 192 && b === 88 && c === 99) return true; // 192.88.99.0/24 (deprecated relay)
   if (a === 192 && b === 168) return true; // 192.168.0.0/16
   if (a === 198 && (b === 18 || b === 19)) return true; // 198.18.0.0/15
+  if (a === 198 && b === 51 && c === 100) return true; // 198.51.100.0/24 (documentation)
+  if (a === 203 && b === 0 && c === 113) return true; // 203.0.113.0/24 (documentation)
   if (a >= 224) return true; // multicast & reserved (224.0.0.0/4+)
   return false;
 }
@@ -119,6 +119,7 @@ export function isSsrfBlockedUrl(rawUrl) {
   return false;
 }
 
+
 /**
  * Compare two strings in constant time over fixed-length SHA-256 digests so
  * differing lengths neither throw nor leak secret length.
@@ -162,8 +163,6 @@ export default {
       return Response.json({ error: "invalid json" }, { status: 400 });
     }
     const url = String(body.url || "");
-    // Workers free tier browser timeout is 60s; stay under it.
-    const timeoutMs = Math.min(Math.max(Number(body.timeout_ms) || 30000, 5000), 55000);
     let parsed;
     try {
       parsed = new URL(url);
@@ -176,39 +175,9 @@ export default {
     if (isSsrfBlockedUrl(parsed.toString())) {
       return Response.json({ error: "blocked url" }, { status: 400 });
     }
-    let browser;
-    try {
-      // The BROWSER binding is a Fetcher: it must be passed to Puppeteer,
-      // it has no launch() of its own.
-      browser = await puppeteer.launch(env.BROWSER);
-      const page = await browser.newPage();
-      try {
-        const resp = await page.goto(parsed.toString(), {
-          waitUntil: "networkidle2",
-          timeout: timeoutMs,
-        });
-        const finalUrl = page.url();
-        if (isSsrfBlockedUrl(finalUrl)) {
-          return Response.json({ error: "blocked final_url" }, { status: 400 });
-        }
-        const rawHtml = await page.content();
-        const MAX_HTML_CHARS = 5 * 1024 * 1024;
-        const html = rawHtml.length > MAX_HTML_CHARS ? rawHtml.slice(0, MAX_HTML_CHARS) : rawHtml;
-        return Response.json({
-          status_code: resp ? resp.status() : 200,
-          final_url: finalUrl,
-          html: html,
-        });
-      } finally {
-        await page.close().catch(() => {});
-      }
-    } catch (err) {
-      const message = err && err.message ? err.message : String(err);
-      return Response.json({ error: message }, { status: 502 });
-    } finally {
-      if (browser) {
-        await browser.close().catch(() => {});
-      }
-    }
+    return Response.json(
+      { error: "Browser Rendering failover is disabled until Chromium DNS can be pinned" },
+      { status: 503 },
+    );
   },
 };

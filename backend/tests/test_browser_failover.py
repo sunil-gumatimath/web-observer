@@ -78,20 +78,26 @@ def test_success_local_no_cf_call(monkeypatch) -> None:
     assert not cf_calls
 
 
-def test_local_failure_falls_back_to_cf(monkeypatch) -> None:
-    """Local Playwright fails -> CF Worker result is returned instead."""
+def test_local_failure_does_not_use_dns_unpinned_cf_browser(monkeypatch) -> None:
+    """An unpinned edge browser must not be used, even when configured."""
     monkeypatch.setattr(bf, "get_settings", lambda: _fake_settings("https://worker.example"))
+    cf_calls = []
 
     def _local_boom(url, **kwargs):
         raise FetchError("read_timeout", "Browser fetch subprocess timed out")
 
-    monkeypatch.setattr(bf, "_fetch_url_browser_subprocess", _local_boom)
-    monkeypatch.setattr(bf, "_fetch_url_cf_browser", lambda url, **k: _cf_result())
+    def _cf(url, **kwargs):
+        cf_calls.append(url)
+        return _cf_result()
 
-    result = bf.fetch_url_browser(
-        "https://example.com", timeout_seconds=30, max_response_bytes=1000
-    )
-    assert result.text == "<html>from-cf</html>"
+    monkeypatch.setattr(bf, "_fetch_url_browser_subprocess", _local_boom)
+    monkeypatch.setattr(bf, "_fetch_url_cf_browser", _cf)
+
+    with pytest.raises(FetchError) as exc:
+        bf.fetch_url_browser("https://example.com", timeout_seconds=30, max_response_bytes=1000)
+
+    assert exc.value.code == "read_timeout"
+    assert cf_calls == []
 
 
 def test_bot_challenge_skips_failover(monkeypatch) -> None:
@@ -111,25 +117,6 @@ def test_bot_challenge_skips_failover(monkeypatch) -> None:
     with pytest.raises(FetchError) as exc:
         bf.fetch_url_browser("https://example.com", timeout_seconds=30, max_response_bytes=1000)
     assert exc.value.code == "bot_challenge"
-
-
-def test_cf_failure_annotates_local_error(monkeypatch) -> None:
-    """If the failover is also down, the *local* error is still the surfaced one."""
-    monkeypatch.setattr(bf, "get_settings", lambda: _fake_settings("https://worker.example"))
-
-    def _local_boom(url, **kwargs):
-        raise FetchError("read_timeout", "Browser fetch subprocess timed out")
-
-    monkeypatch.setattr(bf, "_fetch_url_browser_subprocess", _local_boom)
-
-    def _cf_boom(url, **kwargs):
-        raise FetchError("internal_error", "worker unreachable")
-
-    monkeypatch.setattr(bf, "_fetch_url_cf_browser", _cf_boom)
-
-    with pytest.raises(FetchError) as exc:
-        bf.fetch_url_browser("https://example.com", timeout_seconds=30, max_response_bytes=1000)
-    assert exc.value.code == "read_timeout"
 
 
 def _fake_stream(body: dict, *, status_code: int = 200, headers: dict | None = None):

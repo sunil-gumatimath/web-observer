@@ -1,0 +1,4 @@
+-r requirements.txt
+pytest>=9.0.3,<10
+pytest-asyncio>=1.5.0,<2
+ruff>=0.8.0

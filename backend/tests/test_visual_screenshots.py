@@ -1,6 +1,5 @@
 """Screenshot lifecycle for visual monitors (capture reuse, storage existence)."""
 
-import types
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -18,8 +17,7 @@ def test_visual_change_does_not_recapture_the_compared_screenshot(monkeypatch) -
     send = Mock()
     monkeypatch.setattr(browser_checks.capture_alert_screenshot, "send", send)
 
-    monitor = types.SimpleNamespace(id="monitor-id", mode="visual")
-    pipeline._enqueue_alert_screenshot("change-id", monitor)
+    pipeline._enqueue_alert_screenshot("change-id", "monitor-id", "visual")
 
     assert send.call_count == 0
 
@@ -28,8 +26,7 @@ def test_other_modes_still_enqueue_the_alert_screenshot(monkeypatch) -> None:
     send = Mock()
     monkeypatch.setattr(browser_checks.capture_alert_screenshot, "send", send)
 
-    monitor = types.SimpleNamespace(id="monitor-id", mode="page_content")
-    pipeline._enqueue_alert_screenshot("change-id", monitor)
+    pipeline._enqueue_alert_screenshot("change-id", "monitor-id", "page_content")
 
     send.assert_called_once_with("change-id")
 

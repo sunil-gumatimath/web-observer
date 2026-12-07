@@ -41,16 +41,13 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
 
   // The provider whose base URL matches the current selection. Models are
   // filtered to that provider so a model id is never paired with a base that
-  // does not serve it.
+  // does not serve it. Unknown bases (e.g. OpenAI or custom gateways) return
+  // null instead of falling back to Kilo models.
   const provider = useMemo<CatalogProvider | null>(() => {
     if (!catalog) return null;
     const base = normalizeBase(llmBase);
     if (!base) return catalog.providers[0] ?? null;
-    return (
-      catalog.providers.find((p) => normalizeBase(p.base) === base) ??
-      catalog.providers.find((p) => normalizeBase(p.base).includes("kilo.ai")) ??
-      null
-    );
+    return catalog.providers.find((p) => normalizeBase(p.base) === base) ?? null;
   }, [catalog, llmBase]);
 
   const models = useMemo(() => provider?.models ?? [], [provider]);
@@ -123,25 +120,54 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
     setMsg(null);
     try {
       const body: Record<string, string | undefined> = {};
+      const removingLlmKey = Boolean(clearLlmKey && settings.as_llm_api_key && !llmKey.trim());
       if (llmKey.trim()) {
         body.llm_api_key = llmKey.trim();
         // A workspace key must always be paired with an explicit base, even
-        // when the picker still shows "use server default" (the base is
-        // prefilled from settings, so the normal change detection would omit
-        // it). This makes the provider choice explicit and backend-validated.
-        body.llm_api_base = llmBase.trim() || settings.llm_api_base || undefined;
-      } else if (clearLlmKey && settings.as_llm_api_key) {
+        // when the picker still shows "use server default".
+        const effectiveBase = llmBase.trim() || settings.llm_api_base || "";
+        if (!effectiveBase) {
+          setErr("Select or enter an LLM base URL to pair with your workspace API key.");
+          return;
+        }
+        body.llm_api_base = effectiveBase;
+        if ((llmModel.trim() || "") !== (settings.llm_model || "")) {
+          body.llm_model = llmModel.trim();
+        }
+      } else if (removingLlmKey) {
         body.llm_api_key = "";
+      } else {
+        if ((llmBase.trim() || "") !== (settings.llm_api_base || "")) {
+          body.llm_api_base = llmBase.trim();
+        }
+        if ((llmModel.trim() || "") !== (settings.llm_model || "")) {
+          body.llm_model = llmModel.trim();
+        }
       }
-      if ((llmBase.trim() || "") !== (settings.llm_api_base || "")) body.llm_api_base = llmBase.trim();
-      if ((llmModel.trim() || "") !== (settings.llm_model || "")) body.llm_model = llmModel.trim();
       const hasEffectiveLlmKey =
         Boolean(llmKey.trim()) || (settings.as_llm_api_key && !clearLlmKey);
-      const hasLlmOverride = Boolean((body.llm_api_base || "").trim() || (body.llm_model || "").trim());
+      const hasLlmOverride = Boolean(
+        !removingLlmKey && ((body.llm_api_base || "").trim() || (body.llm_model || "").trim()),
+      );
       if (hasLlmOverride && !hasEffectiveLlmKey) {
         setErr(
           "Enter a workspace LLM API key to save a custom LLM base URL or model override.",
         );
+        return;
+      }
+      const resolvedBase = normalizeBase(body.llm_api_base ?? llmBase ?? settings.llm_api_base);
+      const isCatalogBase = Boolean(
+        catalog?.providers.some((p) => normalizeBase(p.base) === resolvedBase),
+      );
+      const resolvedModel = (body.llm_model ?? llmModel).trim();
+      if (
+        hasEffectiveLlmKey &&
+        resolvedBase &&
+        !isCatalogBase &&
+        (Boolean(llmKey.trim()) || "llm_api_base" in body || "llm_model" in body) &&
+        !resolvedModel
+      ) {
+        setErr("Enter an LLM model ID supported by this custom or OpenAI provider base.");
         return;
       }
       if (resendKey.trim()) body.resend_api_key = resendKey.trim();
@@ -153,10 +179,15 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
       setClearLlmKey(false);
       setResendKey("");
       setClearResendKey(false);
+      setForceCustom(false);
+      setForceCustomBase(false);
       const fresh = await api.getWorkspaceSettings(workspaceId);
       writeCache(cacheKeys.workspaceSettings(workspaceId), fresh);
       dirtyRef.current = { llmBase: false, llmModel: false, emailFrom: false };
       setSettings(fresh);
+      setLlmBase(fresh.llm_api_base ?? "");
+      setLlmModel(fresh.llm_model ?? "");
+      setEmailFrom(fresh.email_from ?? "");
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to save keys");
     } finally {
@@ -254,23 +285,32 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
               if (v === "__custom__") {
                 setForceCustomBase(true);
                 if (!isCustomBase) setLlmBase("");
+                if (
+                  llmModel &&
+                  catalog?.providers.some((p) => p.models.some((m) => m.value === llmModel))
+                ) {
+                  dirtyRef.current.llmModel = true;
+                  setLlmModel("");
+                  setForceCustom(true);
+                }
               } else {
                 setForceCustomBase(false);
                 setLlmBase(v);
                 // A model id belongs to one provider. Drop a model that the
                 // newly selected base cannot serve, so the picker never offers
                 // a mismatched pair.
-                const nextProvider = catalog?.providers.find(
-                  (p) => normalizeBase(p.base) === normalizeBase(v),
-                );
+                const nextProvider = normalizeBase(v)
+                  ? catalog?.providers.find(
+                      (p) => normalizeBase(p.base) === normalizeBase(v),
+                    )
+                  : catalog?.providers[0];
                 if (
-                  nextProvider &&
                   llmModel &&
-                  !nextProvider.models.some((m) => m.value === llmModel)
+                  (!nextProvider || !nextProvider.models.some((m) => m.value === llmModel))
                 ) {
                   dirtyRef.current.llmModel = true;
                   setLlmModel("");
-                  setForceCustom(false);
+                  setForceCustom(!nextProvider && Boolean(normalizeBase(v)));
                 }
               }
             }}
@@ -345,11 +385,13 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
             />
           ) : null}
           <p className="mt-1 text-[11px] text-[var(--ink-subtle)]">
-            {provider
-              ? provider.free
-                ? "Free catalog models ($0 input/output) — requires a workspace API key to override the server default. "
-                : "Your own API key — usage is billed to you. "
-              : "Loading models… "}
+            {catalog === null
+              ? "Loading models… "
+              : provider
+                ? provider.free
+                  ? "Free catalog models ($0 input/output) — requires a workspace API key to override the server default. "
+                  : "Your own API key — usage is billed to you. "
+                : "Custom or OpenAI provider — enter a model ID supported by this base URL. "}
             {provider?.id === "kilo" ? (
               <a
                 href="https://kilo.ai/landing/free-models"

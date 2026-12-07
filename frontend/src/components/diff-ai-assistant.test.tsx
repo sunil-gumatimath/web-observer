@@ -64,4 +64,27 @@ describe("DiffAiAssistant", () => {
     fireEvent.click(screen.getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Copy failed" })).toBeTruthy());
   }, 15000);
+
+  it("clears previous completion and shows loading state on follow-up questions", async () => {
+    mocks.askChangeAi.mockResolvedValueOnce({ text: "First answer" });
+    render(<DiffAiAssistant workspaceId="ws-1" changeId="ch-2" />);
+
+    fireEvent.click(screen.getByRole("button", { name: /Is there any pricing/ }));
+    await waitFor(() => expect(screen.getByText("First answer")).toBeTruthy(), { timeout: 10000 });
+
+    let resolveSecond!: (value: { text: string }) => void;
+    mocks.askChangeAi.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveSecond = resolve;
+        }),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /What was deleted/ }));
+    expect(screen.queryByText("First answer")).toBeNull();
+    expect(screen.getByText(/preparing analysis/i)).toBeTruthy();
+
+    resolveSecond({ text: "Second answer" });
+    await waitFor(() => expect(screen.getByText("Second answer")).toBeTruthy(), { timeout: 10000 });
+  }, 15000);
 });

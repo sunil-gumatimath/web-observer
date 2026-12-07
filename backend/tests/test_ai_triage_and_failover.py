@@ -340,14 +340,29 @@ def test_ai_token_budget_uses_plan_and_is_enforced(monkeypatch: pytest.MonkeyPat
         usage.assert_can_use_ai(object(), workspace)
 
 
-def test_known_bad_model_excluded_from_default_failover() -> None:
+def test_known_bad_model_excluded_from_default_failover(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import model_catalog
     from app.services.model_catalog import (
         KILO_BASE,
+        ModelEntry,
+        Provider,
         all_candidates_for_base,
         candidates_for_base,
     )
 
-    bad = "dots-studio/dots-3-note-preview:free"
+    bad = "nvidia/nemotron-3.5-lightning:free"
+    test_provider = Provider(
+        id="kilo",
+        label="Kilo",
+        base=KILO_BASE,
+        models=[
+            ModelEntry(value="kilo-auto/free", label="Auto Free", provider="kilo", base=KILO_BASE, verified_at=800),
+            ModelEntry(value=bad, label="Bad", provider="kilo", base=KILO_BASE, verified_at=None, failover_safe=False),
+        ],
+    )
+    monkeypatch.setattr(model_catalog, "PROVIDERS", [test_provider])
     assert bad not in candidates_for_base(KILO_BASE, verified_only=True)
     assert bad in all_candidates_for_base(KILO_BASE)
 
@@ -449,3 +464,159 @@ def test_legacy_key_only_byok_never_uses_server_base(
     assert cfg["api_key"] == "server-key"
     assert cfg["api_base"] == "https://api.kilo.ai/api/gateway"
     assert cfg["scope"] == "server"
+
+
+def test_byok_custom_base_requires_model_instead_of_server_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings()
+    settings.llm_api_base = "https://api.kilo.ai/api/gateway"
+    settings.llm_model = "kilo-auto/free"
+    monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
+    monkeypatch.setattr(ai_summary, "validate_provider_base", lambda base: base.rstrip("/"))
+
+    with pytest.raises(ValueError, match="model is required"):
+        ai_summary._effective_llm(
+            {"api_key": "private-key", "api_base": "https://api.openai.com/v1", "model": None}
+        )
+
+    cfg = ai_summary._effective_llm(
+        {"api_key": "private-key", "api_base": "https://api.kilo.ai/api/gateway", "model": None}
+    )
+    assert cfg["model"] == "kilo-auto/free"
+
+
+def test_parse_llm_content_missing_summary_does_not_leak_raw_json() -> None:
+    cat, summary, *_ = _parse_llm_content('{"category":"pricing","title":"Price up"}', "other")
+    assert cat == "pricing"
+    assert summary == ""
+
+
+def test_semantic_only_ignores_unsolicited_noise_when_should_alert_true(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings()
+    settings.llm_api_key = "test-key"
+    monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        ai_summary,
+        "_request_chat_with_failover",
+        lambda **_: (
+            '{"category":"pricing","summary":"Price dropped","is_noise":true,"should_alert":true}',
+            10,
+            "model",
+        ),
+    )
+    _, _, is_noise, noise_reason, *_ = _call_llm_combined(
+        monitor_name="Pricing",
+        url="https://example.com",
+        mode="page_content",
+        deterministic_summary="changed",
+        diff_text="+ $19",
+        suggested_category="pricing",
+        watch_note=None,
+        semantic_trigger="alert on price drop",
+    )
+    assert is_noise is False
+    assert noise_reason is None
+
+
+def test_enrich_change_preserves_subq_tokens_on_llm_dedup_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings()
+    settings.subq_enabled = True
+    settings.subq_api_key = "subq-key"
+    settings.llm_api_key = "llm-key"
+    monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        subq,
+        "evaluate_subq_decision",
+        lambda **_: subq.SubQDecision(
+            is_noise=False,
+            noise_probability=0.1,
+            noise_reason=None,
+            category="pricing",
+            impact="high",
+            confidence=0.9,
+            tokens_used=42,
+            model="subq-snap-preview",
+        ),
+    )
+    monkeypatch.setattr(
+        ai_summary,
+        "_dedup_get",
+        lambda _k: AIEnrichment(summary="Cached summary", category="pricing", provider="llm", tokens_used=0),
+    )
+    out = ai_summary.enrich_change(
+        workspace_id=uuid.uuid4(),
+        monitor_name="Pricing",
+        url="https://example.com",
+        mode="page_content",
+        deterministic_summary="changed",
+        diff_text="+ $29",
+        watch_note="price changes",
+    )
+    assert out.tokens_used == 42
+
+
+def test_digest_uses_plain_text_mode_and_tracks_tokens(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from datetime import UTC, datetime
+
+    settings = Settings()
+    settings.ai_summaries_enabled = True
+    settings.llm_api_key = "test-key"
+    monkeypatch.setattr("app.config.get_settings", lambda: settings)
+
+    captured: dict = {}
+
+    def fake_request(**kwargs):
+        captured.update(kwargs)
+        return ("Executive prose summary.", 37, "model-a")
+
+    monkeypatch.setattr(ai_summary, "_request_chat_with_failover", fake_request)
+
+    quota_checks: list[object] = []
+    token_increments: list[int] = []
+    monkeypatch.setattr(usage, "assert_can_use_ai", lambda _db, ws: quota_checks.append(ws.id))
+    monkeypatch.setattr(usage, "increment_ai_tokens", lambda _db, _wid, n=1: token_increments.append(n))
+
+    ws = SimpleNamespace(
+        id=uuid.uuid4(),
+        name="Acme",
+        ai_summaries_enabled=True,
+        llm_api_key=None,
+        llm_api_base=None,
+        llm_model=None,
+    )
+    ev = SimpleNamespace(
+        monitor_id=uuid.uuid4(),
+        change_category="pricing",
+        ai_summary="Price rose",
+        diff_summary="Price rose",
+    )
+    mon = SimpleNamespace(id=ev.monitor_id, name="Pricing")
+
+    class _Scalars:
+        def __init__(self, rows):
+            self._rows = rows
+
+        def all(self):
+            return self._rows
+
+    class _FakeDB:
+        def __init__(self):
+            self.calls = 0
+
+        def scalars(self, _stmt):
+            self.calls += 1
+            return _Scalars([ev] if self.calls == 1 else [mon])
+
+    body, count = digest.build_digest_body(_FakeDB(), ws, since=datetime.now(UTC))  # type: ignore[arg-type]
+    assert count == 1
+    assert "Executive prose summary." in body
+    assert captured["json_mode"] is False
+    assert quota_checks == [ws.id]
+    assert token_increments == [37]

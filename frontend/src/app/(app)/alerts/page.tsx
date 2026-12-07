@@ -108,8 +108,14 @@ export default function AlertsPage() {
 			cachedWsUid !== currentAuthUid,
 	);
 	const initialWs = identityChanged ? null : rawInitialWs;
+	const initialParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
+	const rawFilter = initialParams?.get("tab");
+	const initialFilter: Filter =
+		rawFilter === "unread" || rawFilter === "noise" || rawFilter === "all"
+			? rawFilter
+			: "all";
 	const initialRawAlerts = initialWs
-		? readCache<AlertInboxItem[]>(cacheKeys.alertsSignal(initialWs, PAGE_SIZE))
+		? readCache<AlertInboxItem[]>(alertCacheKey(initialWs, initialFilter, PAGE_SIZE))
 		: undefined;
 	const initialSummary = initialWs
 		? readCache<AlertsSummary | null>(cacheKeys.alertsSummary(initialWs))?.data ?? null
@@ -118,12 +124,6 @@ export default function AlertsPage() {
 		? readCache<Monitor[]>(cacheKeys.monitors(initialWs))?.data
 		: undefined;
 
-	const initialParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-	const rawFilter = initialParams?.get("tab");
-	const initialFilter: Filter =
-		rawFilter === "unread" || rawFilter === "noise" || rawFilter === "all"
-			? rawFilter
-			: "all";
 	const rawImpact = initialParams?.get("impact");
 	const initialImpact: ImpactFilter =
 		rawImpact === "high" || rawImpact === "medium" || rawImpact === "low" || rawImpact === "all"
