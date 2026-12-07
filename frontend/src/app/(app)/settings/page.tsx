@@ -28,7 +28,7 @@ import type {
 } from "@/lib/types";
 import { config } from "@/lib/config";
 import { ensureWorkspace, getCachedMe, switchWorkspace } from "@/lib/workspace";
-import { fetchCached, readCache, writeCache } from "@/lib/query-cache";
+import { fetchCached, invalidateCachePrefix, readCache, writeCache } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
 
@@ -144,6 +144,18 @@ export default function SettingsPage() {
         ai_summaries_enabled: aiEnabled,
       });
       writeCache(cacheKeys.workspace(workspaceId), updated);
+      invalidateCachePrefix(cacheKeys.workspaceSettings(workspaceId));
+      setKeySettings((prev) =>
+        prev
+          ? {
+              ...prev,
+              ai_summaries_enabled: updated.ai_summaries_enabled,
+              ai_assistant_available: updated.ai_summaries_enabled
+                ? prev.ai_assistant_available
+                : false,
+            }
+          : prev,
+      );
       toast.success("Preferences saved");
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to save preferences";

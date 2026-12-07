@@ -96,24 +96,29 @@ def _is_retryable_status(status_code: int) -> bool:
 
 
 def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) -> int:
-    """Reset deliveries stuck in processing for longer than threshold.
+    """Reset deliveries stuck in processing or stranded pending with no enqueue.
 
     The exception paths of :func:`deliver_webhook` always transition the row
     back to PENDING (and raise to dramatiq, which schedules a retry), so a row
     stuck in ``processing`` means its worker died hard mid-delivery — nothing
-    else exists to deliver it. Resetting it to ``pending`` alone left those
-    rows stranded forever (nothing polls that status); re-enqueueing makes
-    recovery real. Attempt-capped rows become terminal ``failed`` instead.
+    else exists to deliver it. A row still in ``pending`` with ``attempts == 0``
+    past the threshold means the initial broker enqueue failed or was lost.
+    Attempt-capped rows become terminal ``failed`` instead.
 
     Returns the number of rows recovered (re-enqueued or marked failed).
     """
     from datetime import timedelta
 
+    from sqlalchemy import and_, func, or_
+
     cutoff = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
     stuck = db.scalars(
         select(WebhookDelivery).where(
-            WebhookDelivery.status == "processing",
-            WebhookDelivery.updated_at < cutoff,
+            func.coalesce(WebhookDelivery.updated_at, WebhookDelivery.created_at) < cutoff,
+            or_(
+                WebhookDelivery.status == "processing",
+                and_(WebhookDelivery.status == "pending", WebhookDelivery.attempts == 0),
+            ),
         )
     ).all()
     reenqueued: list[str] = []
@@ -132,9 +137,14 @@ def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) ->
         db.commit()
         from app.workers.webhooks import deliver_webhook_message
 
+        sent_count = 0
         for delivery_id in reenqueued:
-            deliver_webhook_message.send(delivery_id)
-        logger.info("webhook_reaped_stuck count=%d reenqueued=%d", len(stuck), len(reenqueued))
+            try:
+                deliver_webhook_message.send(delivery_id)
+                sent_count += 1
+            except Exception:  # noqa: BLE001
+                logger.exception("webhook_reap_enqueue_failed id=%s", delivery_id)
+        logger.info("webhook_reaped_stuck count=%d reenqueued=%d", len(stuck), sent_count)
     return len(stuck)
 
 

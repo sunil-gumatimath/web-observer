@@ -9,6 +9,7 @@ const request = (method = "POST", token = "secret", body = "{}") =>
     body: method === "GET" ? undefined : body,
   });
 
+
 test("fails closed when SHARED_TOKEN is not configured", async () => {
   const response = await worker.fetch(request(), {}, {});
   assert.equal(response.status, 503);
@@ -17,6 +18,17 @@ test("fails closed when SHARED_TOKEN is not configured", async () => {
 test("rejects unsupported methods before browser launch", async () => {
   const response = await worker.fetch(request("GET"), { SHARED_TOKEN: "secret" }, {});
   assert.equal(response.status, 405);
+});
+
+test("keeps edge browser disabled until its DNS can be pinned", async () => {
+  const response = await worker.fetch(
+    request("POST", "secret", JSON.stringify({ url: "https://93.184.216.34/" })),
+    { SHARED_TOKEN: "secret" },
+    {},
+  );
+
+  assert.equal(response.status, 503);
+  assert.match((await response.json()).error, /disabled/i);
 });
 
 test("rejects missing and invalid tokens before browser launch", async () => {

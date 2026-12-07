@@ -165,8 +165,8 @@ class Settings(BaseSettings):
     ai_summaries_enabled: bool = True
     llm_api_key: str | None = None
     llm_api_base: str = "https://api.kilo.ai/api/gateway"
-    # Best live app-probed free Kilo model (2026-11-18); see model_catalog.py.
-    llm_model: str = "reflection/beam-free"
+    # Best live app-probed free Kilo model (2026-12-07); see model_catalog.py.
+    llm_model: str = "kilo-auto/free"
     # Comma-separated server-level fallback models tried in order after the
     # primary. Empty string asks the catalog for same-provider verified
     # models; "none" disables failover (primary only).
@@ -201,13 +201,9 @@ class Settings(BaseSettings):
     stripe_price_business: str | None = None
     stripe_price_enterprise: str | None = None
 
-    # Cloudflare Browser Rendering failover (optional, Phase 7). Local
-    # Playwright stays primary: when a browser fetch fails locally AND a
-    # failover Worker is configured, the check retries once against the
-    # Worker instead of marking the run failed. The Worker URL is the
-    # workers.dev address deployed from `workers/browser-failover/`; the
-    # token is its SHARED_TOKEN secret. Same SSRF validation as the local
-    # path. Empty URL = feature off (fail open, per repo convention).
+    # Deprecated Browser Rendering failover settings. Edge Chromium cannot
+    # currently be pinned to the DNS answers validated by the Worker, so the
+    # backend never uses this optional path even when these values are set.
     cloudflare_browser_url: str | None = None
     cloudflare_browser_token: str | None = None
 

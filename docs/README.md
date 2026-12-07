@@ -15,7 +15,7 @@ project overview and getting started.
 | Doc | Topic |
 | ----- | ------- |
 | [guides/clerk.md](./guides/clerk.md) | Clerk auth (dev setup + production hardening) |
-| [guides/cloudflare-free-features.md](./guides/cloudflare-free-features.md) | Cloudflare free tier end-to-end (R2, screenshots CDN, Tunnel, Browser Rendering failover, URL Scanner, Workers, Web Analytics) |
+| [guides/cloudflare-free-features.md](./guides/cloudflare-free-features.md) | Cloudflare free tier integrations (R2, screenshots CDN, Tunnel, disabled Browser Rendering failover, URL Scanner, Workers, Web Analytics) |
 | [guides/monitoring-modes.md](./guides/monitoring-modes.md) | The 10 monitoring modes, their options and their limits |
 
 ## Reference
@@ -31,4 +31,4 @@ project overview and getting started.
 | Doc | Topic |
 | ----- | ------- |
 | [../scripts/docker-up.sh](../scripts/docker-up.sh) | Bash wrapper around `docker compose` that exports `NEXT_PUBLIC_*` values from `frontend/.env.local` before building the frontend |
-| [../workers/](../workers/) | Cloudflare Workers: Browser Rendering failover, share-page edge cache |
+| [../workers/](../workers/) | Cloudflare Workers: disabled Browser Rendering failover, share-page edge cache |

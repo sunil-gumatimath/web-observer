@@ -52,7 +52,7 @@ import { invalidateCachePrefix } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
 import { CapturedContentPreview } from "@/components/captured-content-preview";
-import { parseSummaryParts, stripDecoration } from "@/lib/summary";
+import { composeHeadline, parseSummaryParts, stripDecoration } from "@/lib/summary";
 
 const VisualDiff = dynamic(
 	() => import("@/components/visual-diff").then((m) => m.VisualDiff),
@@ -784,7 +784,8 @@ function MonitorDetailInner() {
 
 	const latestRun = runs[0] ?? null;
 	const latestTerminal = runs.find((r) => TERMINAL.has(r.status)) ?? null;
-	const latestOkRun = runs.find((r) => r.status === "succeeded" && r.snapshot_id) ?? null;
+	const succeededRuns = runs.filter((r) => r.status === "succeeded" && r.snapshot_id);
+	const latestOkRun = succeededRuns[0] ?? null;
 	const latestChange = changes[0] ?? null;
 	const hasSuccessfulSnapshot = Boolean(latestOkRun);
 	// Full result panel: after create (?fresh=1), or while any check is in flight.
@@ -983,16 +984,6 @@ function MonitorDetailInner() {
 								aria-expanded={shareOpen}
 							>
 								{activeShareCount > 0 ? `Share (${activeShareCount})` : "Share"}
-							</Button>
-							<Button
-								type="button"
-								size="sm"
-								variant="ghost"
-								disabled={busy || brandRefreshing}
-								onClick={handleRefreshBrand}
-								title="Refresh website brand and thumbnail preview"
-							>
-								{brandRefreshing ? "Refreshing…" : "Refresh brand"}
 							</Button>
 							<ConfirmButton
 								variant="danger"
@@ -1474,7 +1465,11 @@ function MonitorDetailInner() {
 							<div className="min-w-0 flex-1">
 								<h3 className="text-sm font-semibold text-[var(--fg)]">Monitoring active — waiting for changes</h3>
 								<p className="mt-1 text-xs leading-relaxed text-[var(--ink-muted)]">
-									Baseline captured {latestOkRun?.finished_at ? new Date(latestOkRun.finished_at).toLocaleString() : ""} · Next check {monitor.next_run_at ? new Date(monitor.next_run_at).toLocaleString() : `every ${monitor.schedule_interval_minutes}m`} · <ModeBadge mode={monitor.mode} />
+									{succeededRuns.length > 1
+										? `Baseline active · last checked ${latestOkRun?.finished_at ? new Date(latestOkRun.finished_at).toLocaleString() : ""}`
+										: `Baseline captured ${latestOkRun?.finished_at ? new Date(latestOkRun.finished_at).toLocaleString() : ""}`}
+									{" · "}
+									Next check {monitor.next_run_at ? new Date(monitor.next_run_at).toLocaleString() : `every ${monitor.schedule_interval_minutes}m`} · <ModeBadge mode={monitor.mode} />
 								</p>
 								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
 									When a change is detected you&apos;ll get a titled summary + impact here and in Alerts.
@@ -1607,6 +1602,11 @@ function MonitorDetailInner() {
 									after={after}
 									beforeCaption={beforeCaption}
 									afterCaption={afterCaption}
+									emptyMessage={
+										monitor.mode === "visual"
+											? undefined
+											: "Before/after change screenshots will appear here once changes are detected."
+									}
 								/>
 								{!hasComparison ? (
 									<p className="mt-2 text-xs text-[var(--ink-subtle)]">
@@ -1759,22 +1759,31 @@ function MonitorDetailInner() {
 			<section>
 				<SectionTitle>Changes</SectionTitle>
 				<div className="space-y-2">
-					{changes.map((c) => (
-						<Link key={c.id} href={`/changes/${c.id}`} className="block">
-							<Card hover className="!py-4">
-								<div className="flex flex-wrap items-center gap-2">
-									<CategoryBadge category={c.change_category} />
-									{c.is_noise ? <Badge tone="warn">noise</Badge> : null}
-								</div>
-								<p className="mt-2 text-sm text-[var(--fg)]">
-									{c.ai_summary || c.diff_summary || "Content changed"}
-								</p>
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-									{new Date(c.created_at).toLocaleString()}
-								</p>
-							</Card>
-						</Link>
-					))}
+					{changes.map((c) => {
+						const parts = parseSummaryParts(c.ai_summary);
+						const headline =
+							(c.is_noise ? parts.reason : null) ??
+							(composeHeadline(parts, c.title) || c.diff_summary || "Content changed");
+						return (
+							<Link key={c.id} href={`/changes/${c.id}`} className="block">
+								<Card hover className="!py-4">
+									<div className="flex flex-wrap items-center gap-2">
+										<CategoryBadge category={c.change_category} />
+										{c.is_noise ? <Badge tone="warn">noise</Badge> : null}
+									</div>
+									<p className="mt-2 text-sm text-[var(--fg)]">{headline}</p>
+									{c.is_noise && parts.reason && parts.detail ? (
+										<p className="mt-1 text-xs text-[var(--ink-subtle)] line-through decoration-[var(--hairline-strong)]">
+											{parts.detail}
+										</p>
+									) : null}
+									<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
+										{new Date(c.created_at).toLocaleString()}
+									</p>
+								</Card>
+							</Link>
+						);
+					})}
 					{changes.length === 0 ? (
 						<Card>
 							<p className="text-sm text-[var(--ink-subtle)]">

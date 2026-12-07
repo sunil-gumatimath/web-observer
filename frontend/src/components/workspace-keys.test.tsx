@@ -20,7 +20,7 @@ function stubApis() {
   mocks.getWorkspaceSettings.mockResolvedValue({
     as_llm_api_key: false,
     llm_api_base: SERVER_BASE,
-    llm_model: "reflection/beam-free",
+    llm_model: "kilo-auto/free",
     as_resend_api_key: false,
     email_from: "alerts@example.com",
   });
@@ -31,7 +31,7 @@ function stubApis() {
         label: "Kilo",
         base: SERVER_BASE,
         models: [
-          { value: "reflection/beam-free", label: "Beam", note: "", recommended: true },
+          { value: "kilo-auto/free", label: "Auto Free", note: "", recommended: true },
         ],
       },
     ],
@@ -107,7 +107,7 @@ describe("WorkspaceKeys", () => {
     writeCache(cacheKeys.workspaceSettings("ws-1"), {
       as_llm_api_key: false,
       llm_api_base: SERVER_BASE,
-      llm_model: "reflection/beam-free",
+      llm_model: "kilo-auto/free",
       as_resend_api_key: false,
       email_from: "cached@example.com",
     });
@@ -133,7 +133,7 @@ describe("WorkspaceKeys", () => {
       resolveFresh({
         as_llm_api_key: false,
         llm_api_base: SERVER_BASE,
-        llm_model: "reflection/beam-free",
+        llm_model: "kilo-auto/free",
         as_resend_api_key: false,
         email_from: "server@example.com",
       });
@@ -158,5 +158,84 @@ describe("WorkspaceKeys", () => {
     expect(screen.getByLabelText("LLM base URL")).toBeTruthy();
     expect(screen.getByLabelText("LLM model")).toBeTruthy();
     expect(screen.getByLabelText("Email from (sender)")).toBeTruthy();
+  });
+
+  it("does not fall back to Kilo models when OpenAI base is selected and requires a model", async () => {
+    stubApis();
+    render(<WorkspaceKeys workspaceId="ws-1" />);
+    await screen.findByPlaceholderText("sk-…");
+
+    fireEvent.change(screen.getByPlaceholderText("sk-…"), {
+      target: { value: "sk-openai-123" },
+    });
+    fireEvent.change(screen.getByLabelText("LLM base URL"), {
+      target: { value: "https://api.openai.com/v1" },
+    });
+
+    // Kilo catalog models must not remain selectable under OpenAI.
+    expect(screen.queryByRole("option", { name: /Auto Free/ })).toBeNull();
+
+    // Saving without a custom model for OpenAI is blocked client-side.
+    fireEvent.click(screen.getByRole("button", { name: /Save keys/ }));
+    await waitFor(() =>
+      expect(screen.getByText(/Enter an LLM model ID supported by this custom or OpenAI/i)).toBeTruthy(),
+    );
+    expect(mocks.updateWorkspaceKeys).not.toHaveBeenCalled();
+
+    fireEvent.change(screen.getByLabelText("Custom LLM model"), {
+      target: { value: "gpt-4o-mini" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save keys/ }));
+
+    await waitFor(() => expect(mocks.updateWorkspaceKeys).toHaveBeenCalledTimes(1));
+    expect(mocks.updateWorkspaceKeys).toHaveBeenCalledWith("ws-1", {
+      llm_api_key: "sk-openai-123",
+      llm_api_base: "https://api.openai.com/v1",
+      llm_model: "gpt-4o-mini",
+    });
+  });
+
+  it("preserves server default base when entering a key with base dropdown set to server default", async () => {
+    stubApis();
+    render(<WorkspaceKeys workspaceId="ws-1" />);
+    await screen.findByPlaceholderText("sk-…");
+
+    fireEvent.change(screen.getByPlaceholderText("sk-…"), {
+      target: { value: "sk-private-value" },
+    });
+    fireEvent.change(screen.getByLabelText("LLM base URL"), {
+      target: { value: "" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save keys/ }));
+
+    await waitFor(() => expect(mocks.updateWorkspaceKeys).toHaveBeenCalledTimes(1));
+    expect(mocks.updateWorkspaceKeys).toHaveBeenCalledWith("ws-1", {
+      llm_api_key: "sk-private-value",
+      llm_api_base: SERVER_BASE,
+    });
+  });
+
+  it("allows removing a stored LLM key even when model was modified", async () => {
+    stubApis();
+    mocks.getWorkspaceSettings.mockResolvedValue({
+      as_llm_api_key: true,
+      llm_api_base: "https://api.openai.com/v1",
+      llm_model: "gpt-4o-mini",
+      as_resend_api_key: false,
+      email_from: "alerts@example.com",
+    });
+    render(<WorkspaceKeys workspaceId="ws-1" />);
+    await screen.findByRole("button", { name: "Remove key" });
+
+    fireEvent.change(screen.getByLabelText("Custom LLM model"), {
+      target: { value: "gpt-4o" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove key" }));
+    fireEvent.click(screen.getByRole("button", { name: /Save keys/ }));
+
+    await waitFor(() => expect(mocks.updateWorkspaceKeys).toHaveBeenCalledTimes(1));
+    expect(mocks.updateWorkspaceKeys).toHaveBeenCalledWith("ws-1", {
+      llm_api_key: "",
+    });
   });
 });

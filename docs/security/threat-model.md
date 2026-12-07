@@ -91,7 +91,7 @@ decision is recorded as an ADR.
 - Per-domain concurrency and rate  
 - Global worker concurrency  
 - Workspace quotas (monitors, checks/day, browser checks, notifications); storage counted, not capped  
-- Interactive `selector-preview` caps concurrent headless JS renders via an in-process bounded semaphore (`429 preview_busy` when saturated) and disables Cloudflare failover so interactive previews never exhaust edge browser quota  
+- Interactive `selector-preview` caps concurrent headless JS renders via an in-process bounded semaphore (`429 preview_busy` when saturated); Cloudflare Browser Rendering failover is disabled entirely until edge Chromium can be pinned to validated DNS addresses, so previews never touch edge browser quota  
 - User-supplied regex text bounded to 200k chars (patterns to 256) with a 50 ms match budget; a timeout yields an indeterminate None  
 - Min check interval  
 

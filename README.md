@@ -86,7 +86,7 @@ flowchart TB
     end
 
     subgraph Edge["Cloudflare edge: opt-in, free tier"]
-        BF["browser-failover worker<br/>edge Chromium, retry path only<br/>(dormant where workers.dev is blocked)"]
+        BF["browser-failover worker<br/>disabled until Chromium DNS can be pinned"]
         SCS["share-cache worker<br/>caches /share/ on the app hostname (routes + CACHE_HOST)"]
         SCAN["URL Scanner<br/>security_scan verdicts"]
     end
@@ -265,7 +265,7 @@ Linux / macOS:
 ```bash
 cd backend
 python -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+pip install --require-hashes -r requirements-dev.lock
 python -m playwright install chromium   # JS rendering / screenshots
 cd ../frontend && npm ci
 ```
@@ -275,7 +275,7 @@ Windows (PowerShell):
 ```powershell
 cd backend
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install --require-hashes -r requirements-dev.lock
 python -m playwright install chromium
 cd ..\frontend; npm ci
 ```
@@ -354,7 +354,7 @@ RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace sw
 
 ### Cloudflare free tier (optional)
 
-Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), Browser Rendering **failover** for `js_required` fetches (local Playwright stays primary), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). The `share-cache` Worker is not deployed for this project, and its configuration leaves routes disabled and `CACHE_HOST` empty until configured for your domain. Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
+Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). Browser Rendering failover is disabled until Chromium requests can be pinned to validated DNS addresses. The `share-cache` Worker is not deployed for this project, and its configuration leaves routes disabled and `CACHE_HOST` empty until configured for your domain. Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
 
 Monitor previews are snapshots from the last successful check, not live views. With `STORAGE_BACKEND=local` they live on the machine that ran the check; moving the database needs fresh runs (or S3 storage). Bot-protected, login-only, and private-network URLs can fail even if accepted. See [fetch reliability](docs/guides/monitoring-modes.md#fetch-reliability-and-previews).
 

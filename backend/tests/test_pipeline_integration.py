@@ -7,7 +7,7 @@ Run with a local Postgres:
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select
@@ -253,6 +253,57 @@ def test_async_ai_enqueues_only_after_change_commit(db_session, monkeypatch):
 
     assert sent == [str(result.change_event_id)]
     assert result.outbox_ids == []
+    pending_change = db_session.get(ChangeEvent, result.change_event_id)
+    assert pending_change is not None
+    assert pending_change.ai_enrichment_pending is True
+    pending_change = db_session.get(ChangeEvent, result.change_event_id)
+    assert pending_change is not None
+    assert pending_change.ai_enrichment_pending is True
+
+
+def test_async_ai_enqueue_and_inline_failure_queues_heuristic_fallback(db_session, monkeypatch):
+    from app.config import Settings
+    from app.workers import ai_enrich
+
+    settings = Settings()
+    settings.ai_async_enrichment = True
+    settings.ai_summaries_enabled = True
+    settings.llm_api_key = "server-key"
+    monkeypatch.setattr("app.config.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.ai_summary.get_settings", lambda: settings)
+    monkeypatch.setattr("app.services.pipeline.put_bytes", lambda **kwargs: kwargs["key"])
+
+    recoveries = []
+
+    def recover(message, retry_info):
+        recoveries.append((message, retry_info))
+
+    monkeypatch.setattr(ai_enrich.recover_exhausted_enrichment, "fn", recover)
+
+    def failed_worker(*_args, **_kwargs):
+        raise RuntimeError("inline enrichment unavailable")
+
+    def failed_send(*_args, **_kwargs):
+        raise RuntimeError("broker unavailable")
+
+    failed_worker.send = failed_send
+    monkeypatch.setattr(ai_enrich, "enrich_change_event", failed_worker)
+
+    _ws, mon = _seed_monitor(db_session)
+    first = _make_run(db_session, mon)
+    apply_fetch_result(db_session, monitor=mon, run=first, result=_fetch("v1"), store_raw=False)
+    second = _make_run(db_session, mon)
+
+    result = apply_fetch_result(
+        db_session, monitor=mon, run=second, result=_fetch("v2"), store_raw=False
+    )
+
+    assert result.change_event_id is not None
+    assert len(recoveries) == 1
+    message, retry_info = recoveries[0]
+    assert message["args"][0] == str(result.change_event_id)
+    assert isinstance(message["args"][1], str)
+    assert retry_info == {"retries": 0}
 
 
 def test_global_ai_disabled_does_not_defer_notifications(db_session, monkeypatch):
@@ -400,3 +451,64 @@ def test_quota_blocks_when_exceeded(db_session, monkeypatch):
 
     with pytest.raises(QuotaExceeded):
         assert_can_run_check(db_session, ws.id)
+
+
+def test_stale_ai_enrichment_recovery_sweep_creates_fallback_outbox(db_session, monkeypatch):
+    from app.services import conditional, usage
+    from app.workers import ai_enrich, notifications, webhooks
+
+    now = datetime(2026, 12, 7, 12, tzinfo=UTC)
+    _ws, mon = _seed_monitor(db_session)
+
+    def _pending_event(age: timedelta, suffix: str) -> ChangeEvent:
+        run = _make_run(db_session, mon)
+        snapshot = Snapshot(
+            workspace_id=mon.workspace_id,
+            monitor_id=mon.id,
+            run_id=run.id,
+            content_hash=f"hash-{suffix}",
+            normalized_text=f"Page content {suffix}",
+            content_type="text/plain",
+        )
+        db_session.add(snapshot)
+        db_session.flush()
+        event = ChangeEvent(
+            workspace_id=mon.workspace_id,
+            monitor_id=mon.id,
+            run_id=run.id,
+            new_snapshot_id=snapshot.id,
+            new_hash=f"hash-{suffix}",
+            diff_summary="The headline changed.",
+            ai_summary="Example: likely content change. The headline changed.",
+            ai_enrichment_pending=True,
+            is_noise=False,
+            created_at=now - age,
+        )
+        db_session.add(event)
+        db_session.flush()
+        return event
+
+    stale = _pending_event(timedelta(minutes=31), "stale")
+    fresh = _pending_event(timedelta(minutes=1), "fresh")
+    db_session.commit()
+
+    monkeypatch.setattr(usage, "assert_can_use_notifications", lambda *_: None)
+    monkeypatch.setattr(usage, "try_reserve_notification_slot", lambda *_: True)
+    monkeypatch.setattr(conditional, "check_rate_limits", lambda *_a, **_kw: (True, None))
+    enqueued = []
+    monkeypatch.setattr(notifications.deliver_outbox_message, "send", enqueued.append)
+    monkeypatch.setattr(webhooks.deliver_webhook_message, "send", lambda *_: None)
+
+    recovered = ai_enrich.recover_stale_ai_enrichments(db_session, now=now)
+
+    assert recovered == 1
+    stale_after = db_session.get(ChangeEvent, stale.id)
+    fresh_after = db_session.get(ChangeEvent, fresh.id)
+    assert stale_after is not None and stale_after.ai_enrichment_pending is False
+    assert fresh_after is not None and fresh_after.ai_enrichment_pending is True
+    outbox = db_session.scalar(
+        select(NotificationOutbox).where(NotificationOutbox.change_event_id == stale.id)
+    )
+    assert outbox is not None
+    assert outbox.payload["summary"] == "Example: likely content change. The headline changed."
+    assert enqueued == [str(outbox.id)]

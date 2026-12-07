@@ -25,4 +25,19 @@ describe("ReadableContent polish (#135)", () => {
       expect(screen.getByRole("button", { name: "Copy failed" })).toBeTruthy();
     });
   });
+
+  it("renders a Markdown link wrapping a nested image and title as one link", () => {
+    render(
+      <ReadableContent
+        text={"[![Cover](https://example.test/cover.png) Joint statement](/index/post-1/)\n\nSecurity Dec 5, 2026"}
+        baseUrl="https://example.test/news/"
+      />,
+    );
+    const link = screen.getByRole("link", { name: /Joint statement/ });
+    expect(link.getAttribute("href")).toBe("https://example.test/index/post-1/");
+    const img = link.querySelector("img");
+    expect(img).toBeTruthy();
+    expect(img?.getAttribute("src")).toBe("https://example.test/cover.png");
+    expect(screen.getByText("Security Dec 5, 2026")).toBeTruthy();
+  });
 });

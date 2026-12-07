@@ -122,7 +122,11 @@ export default function ChangeDetailPage() {
 			invalidateCachePrefix(`alerts:${workspaceId}:`);
 			invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
 			invalidateCachePrefix(`activity:${workspaceId}:`);
-			setChange({ ...change, is_noise: updated.is_noise });
+			setChange({
+				...change,
+				is_noise: updated.is_noise,
+				ai_summary: updated.ai_summary,
+			});
 		} catch (e) {
 			setError(e instanceof Error ? e.message : "Failed to update noise flag");
 		} finally {
@@ -264,7 +268,7 @@ export default function ChangeDetailPage() {
 				<p className="mb-4 text-xs text-[var(--muted)]">{assistantError}</p>
 			) : null}
 
-			{workspaceId && aiSummariesEnabled ? (
+			{workspaceId && aiSummariesEnabled && (monitor?.mode ?? change.mode) !== "visual" ? (
 				<div className="mb-6">
 					<DiffAiAssistant workspaceId={workspaceId} changeId={change.id} />
 				</div>

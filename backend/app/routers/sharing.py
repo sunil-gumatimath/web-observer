@@ -10,7 +10,12 @@ Only hashed tokens are stored; the plaintext token is shown once at creation.
 
 from __future__ import annotations
 
+import hashlib
+import os
+import threading
+import time
 import uuid
+from collections import OrderedDict
 from datetime import UTC, datetime, timedelta
 from typing import Annotated
 
@@ -549,8 +554,54 @@ def _share_token_allows_screenshot(
     return getattr(row, "monitor_id", None) == monitor_id
 
 
+_BRAND_ASSET_CACHE_MAX_ITEMS = 128
+_BRAND_ASSET_CACHE_MAX_BYTES = 2 * 1024 * 1024
+_BRAND_ASSET_CACHE_TTL_SECONDS = 300.0
+_brand_asset_cache: OrderedDict[tuple[str, str], tuple[float, bytes, str, str]] = OrderedDict()
+_brand_asset_cache_lock = threading.Lock()
+
+
+def _brand_asset_cache_enabled() -> bool:
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    from app.config import get_settings
+
+    return get_settings().app_env.strip().lower() not in ("test", "testing")
+
+
+def _get_cached_brand_asset(object_key: str, version: str) -> tuple[bytes, str, str] | None:
+    if not _brand_asset_cache_enabled():
+        return None
+    cache_key = (object_key, version)
+    now = time.monotonic()
+    with _brand_asset_cache_lock:
+        entry = _brand_asset_cache.get(cache_key)
+        if entry is None:
+            return None
+        expires_at, data, media_type, etag = entry
+        if expires_at <= now:
+            _brand_asset_cache.pop(cache_key, None)
+            return None
+        _brand_asset_cache.move_to_end(cache_key)
+        return data, media_type, etag
+
+
+def _put_cached_brand_asset(
+    object_key: str, version: str, data: bytes, media_type: str, etag: str
+) -> None:
+    if not _brand_asset_cache_enabled() or len(data) > _BRAND_ASSET_CACHE_MAX_BYTES:
+        return
+    cache_key = (object_key, version)
+    expires_at = time.monotonic() + _BRAND_ASSET_CACHE_TTL_SECONDS
+    with _brand_asset_cache_lock:
+        _brand_asset_cache[cache_key] = (expires_at, data, media_type, etag)
+        _brand_asset_cache.move_to_end(cache_key)
+        while len(_brand_asset_cache) > _BRAND_ASSET_CACHE_MAX_ITEMS:
+            _brand_asset_cache.popitem(last=False)
+
+
 @router.get("/public/assets/{object_key:path}")
-@limiter.limit("60/minute")
+@limiter.limit("600/minute")
 def get_public_brand_asset(
     request: Request,
     object_key: str,
@@ -571,26 +622,42 @@ def get_public_brand_asset(
         if not authorized:
             return Response(status_code=403)
 
-    data = get_bytes(object_key)
-    if not data:
-        return Response(status_code=404)
-    # Serve the type the bytes actually are. Assets were previously always
-    # labelled image/png, so SVG/ICO logos (Hacker News ships an SVG favicon)
-    # returned 200 but rendered as a broken image in the browser.
-    _ext, media_type = sniff_image_type(data)
+    version = request.query_params.get("v") or "" if is_brand else ""
+    cached = _get_cached_brand_asset(object_key, version) if is_brand else None
+    if cached is not None:
+        data, media_type, etag = cached
+    else:
+        data = get_bytes(object_key)
+        if not data:
+            return Response(status_code=404)
+        # Serve the type the bytes actually are. Assets were previously always
+        # labelled image/png, so SVG/ICO logos (Hacker News ships an SVG favicon)
+        # returned 200 but rendered as a broken image in the browser.
+        _ext, media_type = sniff_image_type(data)
+        etag = f'"{hashlib.sha256(data).hexdigest()[:16]}"'
+        if is_brand:
+            _put_cached_brand_asset(object_key, version, data, media_type, etag)
+
     # Brand assets come from arbitrary third-party pages. An SVG is an active
     # document when navigated directly, so serve every asset as a download and
     # under a locked-down CSP: a script smuggled into a re-hosted SVG cannot
     # execute in the application origin. Browsers ignore Content-Disposition
     # for <img src>, so dashboard/share-page rendering is unaffected.
     cache_control = "private, no-store" if is_screenshot else "public, max-age=86400"
+    headers = {
+        "Cache-Control": cache_control,
+        "Content-Disposition": "attachment",
+        "Content-Security-Policy": "sandbox; default-src 'none'; base-uri 'none'",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if is_brand:
+        headers["ETag"] = etag
+        if_none_match = request.headers.get("if-none-match")
+        if if_none_match and etag in if_none_match:
+            return Response(status_code=304, headers=headers)
+
     return Response(
         content=data,
         media_type=media_type,
-        headers={
-            "Cache-Control": cache_control,
-            "Content-Disposition": "attachment",
-            "Content-Security-Policy": "sandbox; default-src 'none'; base-uri 'none'",
-            "X-Content-Type-Options": "nosniff",
-        },
+        headers=headers,
     )

@@ -6,9 +6,6 @@
     "test": "node --test",
     "deploy": "wrangler deploy"
   },
-  "dependencies": {
-    "@cloudflare/puppeteer": "^2.0.1"
-  },
   "devDependencies": {
     "wrangler": "^4"
   }

@@ -13,11 +13,11 @@ The two Workers have extra caveats, see §4 and §6 below.
 | ------- | ----------------- | ----- | ----- |
 | **R2 Object Storage** | Stores raw HTML snapshots, normalized text, brand assets and screenshots (`STORAGE_BACKEND=s3`), 10 GB free, zero egress | `S3_*` | §1 below |
 | **R2 screenshot bucket** | Puts screenshots in a *separate* public bucket so they can be served from a CDN domain instead of the API proxy | `S3_SCREENSHOT_BUCKET` + `NEXT_PUBLIC_SCREENSHOT_CDN_URL` | below |
-| **Browser Rendering** | Edge Chromium used **only as a failover** when a local Playwright fetch fails | `CLOUDFLARE_BROWSER_URL` + `CLOUDFLARE_BROWSER_TOKEN` | below |
+| **Browser Rendering** | Disabled until Chromium requests can be pinned to validated DNS addresses | Not available | §4 below |
 | **URL Scanner** | Backs the `security_scan` monitoring mode (verdict / categories / tech stack) | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN` | below |
 | **Web Analytics** | Cookie-less, no-individual-tracking beacon on the Next.js UI | `NEXT_PUBLIC_CF_BEACON_TOKEN` | §3 below |
 | **Cloudflare Tunnel** | Exposes the local stack publicly without port-forwarding | connector token | below |
-| **Workers** | `browser-failover` (edge browser, dormant where `workers.dev` is blocked) and `share-cache` (edge cache for share pages, not deployed for this project) | Wrangler deploy + configuration | §4 / §6 |
+| **Workers** | `browser-failover` (disabled pending DNS pinning) and `share-cache` (edge cache for share pages, not deployed for this project) | Wrangler deploy + configuration | §4 / §6 |
 
 Account-level features work regardless of whether a domain is attached. The
 zone-level ones (Tunnel hostnames, Cache Rules, WAF, Zero Trust Access) need a
@@ -182,62 +182,21 @@ path, the same defer-first behaviour as Cloudflare's official snippet.
 - The beacon is loaded from `static.cloudflareinsights.com`. If you run the
   app in an air-gapped or privacy-stripped environment, leave the token unset.
 
-## 4. Cloudflare Browser Rendering failover
+## 4. Cloudflare Browser Rendering failover (disabled)
 
-Local Playwright is **always the primary path**. The edge browser is only
-consulted after a local browser fetch has actually failed, because the free
-tier allows roughly 10 minutes of browser time per UTC day.
+`js_required` checks use local Playwright only. The optional edge path is
+currently disabled in both the backend and Worker: resolving a hostname in the
+Worker does not pin Browser Rendering's Chromium connection to that address,
+so DNS rebinding or split-horizon resolution could bypass the checker's SSRF
+validation. The Worker returns `503`, and setting the legacy
+`CLOUDFLARE_BROWSER_URL` / `CLOUDFLARE_BROWSER_TOKEN` values does not enable
+backend failover.
 
-```text
-js_required monitor
-      |
-      v
-local Playwright (primary)  --success--> done
-      |
-    failed
-      |
-      v
-edge Worker (failover, once) --success--> done
-      |
-    failed
-      |
-      v
-check fails
-```
-
-Deploy the Worker from `workers/browser-failover/`:
-
-```bash
-cd workers/browser-failover
-npm install                       # pulls @cloudflare/puppeteer
-npx wrangler login
-npx wrangler secret put SHARED_TOKEN
-npx wrangler deploy              # [browser] binding + nodejs_compat in wrangler.toml
-```
-
-Then point the backend at it:
-
-```env
-# backend/.env
-CLOUDFLARE_BROWSER_URL=https://browser-failover.<subdomain>.workers.dev
-CLOUDFLARE_BROWSER_TOKEN=<same value as the SHARED_TOKEN secret>
-```
-
-Notes:
-
-- The Worker is a separate trust boundary. It returns raw HTML, so the backend
-  re-applies SSRF validation to the *final* URL, the response size caps and
-  bot-challenge detection to whatever comes back.
-- The Worker is optional. With `CLOUDFLARE_BROWSER_URL` unset, a failed
-  browser check simply fails.
-- **Dormant by design on this machine.** `workers/browser-failover/wrangler.toml`
-  documents that `*.workers.dev` is TCP/SNI-blocked on the local ISP, so the
-  failover is configured but never engages here; it activates only on networks
-  that allow `workers.dev` and after the Worker is deployed with its bindings.
-- Some networks block `*.workers.dev` at the TCP/SNI level. If the failover
-  fails fast with a connection error and local Playwright works fine, that is
-  the cause, the failover engages on networks that allow it.
-- Covered by `backend/tests/test_browser_failover.py`.
+Re-enable this only after the edge request path can enforce that every
+Chromium connection uses an address validated by the Worker. Until then, a
+local Playwright failure is surfaced as a failed check. Covered by
+`backend/tests/test_browser_failover.py` and
+`workers/browser-failover/test/index.test.js`.
 
 ## 5. Cloudflare URL Scanner (`security_scan` mode)
 

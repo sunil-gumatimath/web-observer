@@ -38,6 +38,15 @@ _BLANK_RE = re.compile(r"\n{3,}")
 _WS_ONLY_LINE_RE = re.compile(r"^[ \t]+$", re.MULTILINE)
 
 
+_NON_CONTENT_TAGS = "script, style, noscript, template, video, audio, canvas, svg, iframe"
+
+
+def _decompose_non_content(tree: HTMLParser) -> None:
+    """Remove executable, styling, and non-text media/fallback elements."""
+    for node in tree.css(_NON_CONTENT_TAGS):
+        node.decompose()
+
+
 def _decompose_ignore_selectors(
     tree: HTMLParser, ignore_selectors: list[str] | None, *, strict: bool = True
 ) -> None:
@@ -66,8 +75,7 @@ def extract_text(
     ignore_regexes: list[str] | None = None,
 ) -> str:
     tree = HTMLParser(html)
-    for node in tree.css("script, style, noscript, template"):
-        node.decompose()
+    _decompose_non_content(tree)
 
     # User-configured ignore selectors (noise reduction)
     _decompose_ignore_selectors(tree, ignore_selectors)
@@ -166,6 +174,96 @@ def apply_ignore_regexes(text: str, patterns: list[str], *, preserve_markdown: b
     return normalize_markdown_text(text) if preserve_markdown else normalize_text(text)
 
 
+def _should_pad_after(el: Any) -> bool:
+    nxt = getattr(el, "next_sibling", None)
+    if nxt is None:
+        return False
+    if isinstance(nxt, str):
+        return bool(nxt) and nxt[0] not in " \t\n\r.,;:!?)]}\"'"
+    return True
+
+
+def _should_pad_before(el: Any) -> bool:
+    prev = getattr(el, "previous_sibling", None)
+    if prev is None:
+        return False
+    if isinstance(prev, str):
+        return bool(prev) and prev[-1] not in " \t\n\r([{\"'"
+    return True
+
+
+if markdownify is not None:
+    from markdownify import MarkdownConverter
+
+    class _ObserverMarkdownConverter(MarkdownConverter):
+        """Preserve spacing across unstyled React/Tailwind span/div/time wrappers."""
+
+        _INLINE_CONTAINERS = frozenset(
+            {"a", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th", "p", "blockquote"}
+        )
+
+        def convert_div(
+            self, el: Any, text: str, parent_tags: set[str] | None = None, **kwargs: Any
+        ) -> str:
+            if parent_tags and ("pre" in parent_tags or "code" in parent_tags):
+                return text or ""
+            stripped = (text or "").strip()
+            if not stripped:
+                return ""
+            if parent_tags and (parent_tags & self._INLINE_CONTAINERS):
+                prefix = " " if _should_pad_before(el) else ""
+                suffix = " " if _should_pad_after(el) else ""
+                return f"{prefix}{stripped}{suffix}"
+            return f"\n\n{stripped}\n\n"
+
+        convert_section = convert_div
+        convert_article = convert_div
+        convert_figure = convert_div
+        convert_figcaption = convert_div
+        convert_dl = convert_div
+        convert_dt = convert_div
+        convert_dd = convert_div
+
+        def convert_span(
+            self, el: Any, text: str, parent_tags: set[str] | None = None, **kwargs: Any
+        ) -> str:
+            if not text or (parent_tags and ("pre" in parent_tags or "code" in parent_tags)):
+                return text or ""
+            if not text.strip():
+                return text
+            prefix = " " if _should_pad_before(el) else ""
+            suffix = " " if _should_pad_after(el) else ""
+            return f"{prefix}{text.strip()}{suffix}"
+
+        convert_time = convert_span
+        convert_small = convert_span
+        convert_label = convert_span
+
+        def convert_a(
+            self, el: Any, text: str, parent_tags: set[str] | None = None, **kwargs: Any
+        ) -> str:
+            res = super().convert_a(el, text, parent_tags=parent_tags, **kwargs)  # type: ignore[attr-defined]
+            if not res:
+                return ""
+            prefix = " " if _should_pad_before(el) else ""
+            suffix = " " if _should_pad_after(el) else ""
+            return f"{prefix}{res}{suffix}"
+
+
+def _normalize_markdown_fragment(text: str) -> str:
+    """Normalize Markdown from HTML conversion while preserving paragraph breaks."""
+    text = html.unescape(text)
+    text = unicodedata.normalize("NFKC", text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    text = re.sub(r"\[\s*\]\(([^)\s]+)\)", r"\1", text)
+    # Ensure inline images followed immediately by link/card text have a space
+    text = re.sub(r"(!\[[^\]]*\]\([^)\s]+\))(?=[A-Za-z0-9])", r"\1 ", text)
+    lines = [_WS_RE.sub(" ", line).strip() for line in text.split("\n")]
+    text = "\n".join(lines)
+    text = _BLANK_RE.sub("\n\n", text)
+    return text.strip()
+
+
 def _fragment_to_markdown(
     fragment_html: str,
     *,
@@ -174,8 +272,7 @@ def _fragment_to_markdown(
     """Convert already-cleaned HTML markup to normalized Markdown."""
     if markdownify is None:
         return extract_text(fragment_html, ignore_regexes=ignore_regexes)
-    md_text = markdownify(
-        fragment_html,
+    converter = _ObserverMarkdownConverter(
         heading_style="ATX",
         bullets="-",
         convert=[
@@ -195,6 +292,18 @@ def _fragment_to_markdown(
             "p",
             "blockquote",
             "table",
+            "div",
+            "section",
+            "article",
+            "figure",
+            "figcaption",
+            "dl",
+            "dt",
+            "dd",
+            "span",
+            "time",
+            "small",
+            "label",
         ],
         # Without this, markdownify silently drops any <img> whose direct
         # parent is an inline element (<a><img></a>, <span>, <p> wrappers...)
@@ -210,8 +319,9 @@ def _fragment_to_markdown(
             "figure",
         ],
     )
-    text = normalize_text(md_text)
-    return apply_ignore_regexes(text, ignore_regexes or [])
+    md_text = converter.convert(fragment_html)
+    text = _normalize_markdown_fragment(md_text)
+    return apply_ignore_regexes(text, ignore_regexes or [], preserve_markdown=True)
 
 
 def extract_markdown(
@@ -228,8 +338,7 @@ def extract_markdown(
     plain text. Same noise-reduction hooks as :func:`extract_text`.
     """
     tree = HTMLParser(html)
-    for node in tree.css("script, style, noscript, template"):
-        node.decompose()
+    _decompose_non_content(tree)
     _strip_boilerplate(tree)
     _decompose_ignore_selectors(tree, ignore_selectors)
 
@@ -256,8 +365,7 @@ def extract_selector_markdown(
         raise ExtractionError("extraction_failed", "css_selector must not be blank")
 
     tree = HTMLParser(html)
-    for node in tree.css("script, style, noscript, template"):
-        node.decompose()
+    _decompose_non_content(tree)
     _decompose_ignore_selectors(tree, ignore_selectors)
 
     try:
@@ -323,6 +431,122 @@ def normalize_markdown_text(text: str) -> str:
 _MIN_MAIN_CONTENT_CHARS = 200
 
 
+_COOKIE_ATTR_TOKENS = (
+    "cookie",
+    "consent",
+    "onetrust",
+    "cookiebot",
+    "cybotcookiebot",
+    "didomi",
+    "trustarc",
+    "osano",
+    "termly",
+)
+
+_COOKIE_CONSENT_PHRASES = (
+    "we use cookies",
+    "this site uses cookies",
+    "this website uses cookies",
+    "uses cookies to",
+    "cookie preferences",
+    "cookie settings",
+    "manage cookies",
+    "manage preferences",
+    "accept all cookies",
+    "reject non-essential",
+)
+
+
+def _is_cookie_consent_text(text: str) -> bool:
+    """Return True when *text* looks like a compact cookie-consent notice."""
+    compact = _WS_RE.sub(" ", (text or "").replace("\n", " ")).strip().lower()
+    if not compact or len(compact) > 900 or "cookie" not in compact:
+        return False
+    return any(phrase in compact for phrase in _COOKIE_CONSENT_PHRASES)
+
+
+def _has_cookie_attr(node: Any) -> bool:
+    for attr in ("id", "class", "aria-label", "data-testid"):
+        val = (node.attributes.get(attr) or "").lower()
+        if any(tok in val for tok in _COOKIE_ATTR_TOKENS):
+            return True
+    return False
+
+
+def _is_dialog_node(node: Any) -> bool:
+    if node.tag == "dialog":
+        return True
+    role = (node.attributes.get("role") or "").strip().lower()
+    aria_modal = (node.attributes.get("aria-modal") or "").strip().lower()
+    return role in {"dialog", "alertdialog"} or aria_modal == "true"
+
+
+def _inside_tags(node: Any, tags: tuple[str, ...]) -> bool:
+    cur = node.parent
+    while cur is not None:
+        if cur.tag in tags:
+            return True
+        cur = cur.parent
+    return False
+
+
+def _strip_cookie_banners(tree: HTMLParser) -> None:
+    """Remove cookie/consent modals and floating banners without touching articles."""
+    for sel in (
+        "#onetrust-banner-sdk",
+        "#onetrust-consent-sdk",
+        "#CybotCookiebotDialog",
+        "#cookie-banner",
+        "#cookie-consent",
+        "#cookie-notice",
+        "#gdpr-cookie-notice",
+        '[data-testid="cookie-banner"]',
+        "[data-cookieconsent]",
+    ):
+        try:
+            for node in tree.css(sel):
+                if node.css_first("main, article") is None:
+                    node.decompose()
+        except Exception:
+            pass
+
+    candidates = tree.css(
+        "dialog, [role], [aria-modal], [id], [class], [aria-label], div, section, aside, p"
+    )
+    for node in candidates:
+        if node.parent is None:
+            continue
+        if node.tag in {"html", "body", "main", "article"}:
+            continue
+        if node.css_first("main, article") is not None:
+            continue
+
+        is_dialog_or_attr = _is_dialog_node(node) or _has_cookie_attr(node)
+        if not is_dialog_or_attr and _inside_tags(node, ("main", "article")):
+            continue
+
+        raw_text = node.text(separator=" ", strip=True)
+        limit = 1200 if is_dialog_or_attr else 700
+        if len(raw_text) > limit or not _is_cookie_consent_text(raw_text):
+            continue
+
+        # Never decompose a wrapper element that encloses unrelated sibling content
+        # alongside a nested cookie notice element.
+        if not is_dialog_or_attr:
+            has_tighter_child = False
+            for child in node.iter(include_text=False):
+                if child is node or child.tag not in {"div", "section", "aside", "dialog", "p"}:
+                    continue
+                child_text = child.text(separator=" ", strip=True)
+                if _is_cookie_consent_text(child_text) and len(child_text) < len(raw_text):
+                    has_tighter_child = True
+                    break
+            if has_tighter_child:
+                continue
+
+        node.decompose()
+
+
 def _strip_boilerplate(tree: HTMLParser) -> None:
     """Remove common chrome that trafilatura/markdownify miss on React-heavy pages."""
     for sel in (
@@ -330,9 +554,17 @@ def _strip_boilerplate(tree: HTMLParser) -> None:
         "header",
         "footer",
         "aside",
+        "button",
+        "select",
+        "input",
+        "textarea",
         '[role="navigation"]',
         '[role="banner"]',
         '[role="contentinfo"]',
+        '[role="toolbar"]',
+        '[role="combobox"]',
+        '[role="listbox"]',
+        '[role="tablist"]',
         ".nav",
         ".navbar",
         ".header",
@@ -345,6 +577,7 @@ def _strip_boilerplate(tree: HTMLParser) -> None:
                 node.decompose()
         except Exception:
             pass
+    _strip_cookie_banners(tree)
 
 
 def extract_main_markdown(
@@ -368,8 +601,7 @@ def extract_main_markdown(
     # Pre-clean with the same noise hooks as extract_text/extract_markdown so
     # user-configured ignore selectors still apply before detection.
     tree = HTMLParser(html)
-    for node in tree.css("script, style, noscript, template"):
-        node.decompose()
+    _decompose_non_content(tree)
     _strip_boilerplate(tree)
     _decompose_ignore_selectors(tree, ignore_selectors)
     cleaned = tree.html or html
@@ -391,6 +623,17 @@ def extract_main_markdown(
 
     if not md or len(md.strip()) < _MIN_MAIN_CONTENT_CHARS:
         return None
+    if _is_cookie_consent_text(md):
+        return None
+
+    # News/index pages made of card grids can make trafilatura discard most of
+    # <main> and return only a small stray paragraph. Fall back to whole-body
+    # markdown when <main> holds substantially more structured content.
+    main_node = tree.css_first('main, [role="main"]')
+    if main_node is not None:
+        main_text = _WS_RE.sub(" ", main_node.text(separator=" ", strip=True)).strip()
+        if len(main_text) >= 600 and len(md.strip()) < len(main_text) * 0.2:
+            return None
 
     # trafilatura emits markdown where blank lines and indentation matter.
     # normalize_text() strips both, so an unchanged page could hash differently

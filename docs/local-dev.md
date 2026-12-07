@@ -91,9 +91,14 @@ Dev values `development`/`dev`/`local`/`test`/`testing` auto-create tables via `
 cd backend
 python -m venv .venv
 .\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install --require-hashes -r requirements-dev.lock
 python -m playwright install chromium
 ```
+
+`requirements-dev.lock` is the dev/test lock (includes pytest tooling);
+`requirements.lock` is the production lock the Dockerfile installs with
+`--require-hashes`. Locks are generated from `requirements.txt` /
+`requirements-dev.in`; regenerate them when dependencies change.
 
 Playwright Chromium is **required** for `js_required` monitors (checks routed to the Playwright browser queue).
 
@@ -218,8 +223,8 @@ Fetch behavior worth knowing while debugging:
 - The SSRF-pinned fetcher tries **every** validated IP in turn, one dead CDN PoP won't fail a check; only connect-level errors trigger failover (`backend/app/services/fetcher.py:_pinned_get`).
 - `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default branch otherwise), then fall back to raw probes bounded by a wall-clock budget (fits inside the worker's 120s time limit).
 - LLM summaries fail over across `LLM_FALLBACK_MODELS`; `none` disables failover. The catalog default is the model list of the provider that `LLM_API_BASE` points at (see `backend/app/services/model_catalog.py`).
-- The Kilo picker is a **six-model shortlist**, re-checked against the live Gateway catalog on 2026-11-18 and ranked using this app's prompts. `reflection/beam-free` is the recommended default; `nvidia/nemotron-3.5-super-vl:free`, `nvidia/nemotron-3-ultra-550b-a55b:free`, `baidu/ernie-5.5-flash-preview:free`, and `particle-ai/particle-1:free` are verified fallbacks. `dots-studio/dots-3-note-preview:free` is listed but not recommended after empty Q&A/digest responses. The former default `poolside/laguna-s-2.1:free` is no longer served by Kilo. Free availability and rate limits can change; NVIDIA free endpoints have trial-use data handling terms.
-- `js_required` monitors fall back to the **Cloudflare Browser Rendering Worker** when the local Playwright fetch fails (`CLOUDFLARE_BROWSER_URL` + `CLOUDFLARE_BROWSER_TOKEN`). Local stays primary so the free ~10 min/day edge-browser quota is preserved. Covered by `backend/tests/test_browser_failover.py`.
+- The Kilo picker offers only the single best verified free model from `GET https://api.kilo.ai/api/gateway/models` (`kilo-auto/free`, re-checked 2026-12-07), which passed summary + triage JSON, Q&A, and digest probes fastest and auto-routes around upstream free-model churn. `verified_at=800` gives it an 800-token output cap automatically via `output_cap_for` so reasoning does not exhaust the budget. Free availability and rate limits can change and Kilo's auto-free tier may log prompts.
+- `js_required` monitors use local Playwright only. Cloudflare Browser Rendering failover is disabled because Chromium's DNS resolution cannot currently be pinned to the Worker's SSRF-validated answers; the Worker returns `503` and backend failover settings are ignored. See `backend/tests/test_browser_failover.py` and `workers/browser-failover/test/index.test.js`.
 - `security_scan` monitors run on Cloudflare's edge via the URL Scanner (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN`). With no token the check fails with a clear error instead of silently passing.
 - Scheduled checks use each monitor's `timezone` field (default `UTC`, `backend/app/models/entities.py`). The scheduler resolves IANA names, falls back to UTC for unknown names, and measures sub-daily slots in elapsed UTC seconds since local midnight so both occurrences of a repeated DST fall-back hour get distinct slots and idempotency keys (`backend/app/scheduler.py`).
 - Conditional `must_match`/`must_not_match` regexes are capped at 256 characters and 200,000 text characters, run with a 50 ms budget per window, and search both the head and tail of longer pages. A hit at a window cut is rechecked against the full text; invalid, oversized or timed-out patterns are indeterminate rather than a silent pass (`backend/app/services/conditional.py`).
@@ -243,7 +248,7 @@ Optional env (defaults work locally):
 ```env
 LLM_API_KEY=            # empty => heuristic summaries only
 LLM_API_BASE=https://api.kilo.ai/api/gateway
-LLM_MODEL=reflection/beam-free
+LLM_MODEL=kilo-auto/free
 LLM_FALLBACK_MODELS=    # empty => catalog default for the active provider; "none" => primary only
 
 STORAGE_BACKEND=local   # set to s3 + endpoint/keys for GCS/R2-compatible storage
@@ -356,10 +361,10 @@ Two Workers live in `workers/` and are deployed separately from the app:
 
 | Worker | Purpose | Source |
 | ------ | ------- | ------ |
-| `browser-failover` | Edge Chromium used **only** as a failover for `js_required` fetches, after a local Playwright fetch has already failed. Free quota is ~10 min of browser time per UTC day, so local stays primary. | `workers/browser-failover/` |
+| `browser-failover` | Disabled until Chromium requests can be pinned to DNS addresses validated by the Worker; it returns `503`. | `workers/browser-failover/` |
 | `share-cache` | Stale third-party config for caching public share pages and Next.js static assets (`/share/`, `/_next/static/`). `workers/share-cache/wrangler.toml` has active routes and `CACHE_HOST` for `app.sunilted.qzz.io`, a hostname this project does not own. Replace the zone, routes and host before any deploy; this Worker is not part of the local Docker runtime. | `workers/share-cache/` |
 
-Neither Worker is required for the local Docker stack. If `CLOUDFLARE_BROWSER_URL` is unset, the failover is off and a failed browser check fails; it is also dormant by design on networks that block `*.workers.dev`. The share-cache config in `workers/share-cache/wrangler.toml` targets a hostname the project does not own and must be replaced before any deploy. Do not treat that hostname as an active site.
+Neither Worker is required for the local Docker stack. Browser failover remains disabled even if `CLOUDFLARE_BROWSER_URL` is configured; a failed local browser check fails. The share-cache config in `workers/share-cache/wrangler.toml` targets a hostname the project does not own and must be replaced before any deploy. Do not treat that hostname as an active site.
 
 ## 12. Secrets
 
@@ -378,7 +383,7 @@ Neither Worker is required for the local Docker stack. If `CLOUDFLARE_BROWSER_UR
 | `SECRET_KEY` | api (encryption key + API-key HMAC, pin in production) |
 | `INTERNAL_API_TOKEN` | admin |
 | `LLM_API_KEY` | api + workers (AI summaries, triage) |
-| `CLOUDFLARE_BROWSER_TOKEN` | workers (Browser Rendering failover) |
+| `CLOUDFLARE_BROWSER_TOKEN` | legacy; unused while Browser Rendering failover is disabled |
 | `CLOUDFLARE_URLSCANNER_TOKEN` | workers (`security_scan` mode) |
 
 ## 13. Snapshot retention (matches `backend/app/services/retention.py`)
@@ -435,7 +440,7 @@ headers:
 | Visual: Executable doesn't exist | `python -m playwright install chromium` |
 | Snapshot storage errors | `STORAGE_BACKEND=local` |
 | `security_scan` monitor fails immediately | No `CLOUDFLARE_URLSCANNER_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` on the server, the mode errors clearly rather than silently passing. Both are dashboard-only tokens. |
-| Browser check fails but plain HTTP works | The Cloudflare Browser Rendering failover is a *fallback*, not a replacement: it only engages after a local Playwright fetch has already failed. Check `CLOUDFLARE_BROWSER_URL` / `CLOUDFLARE_BROWSER_TOKEN`, and that the edge hostname is reachable (some ISPs block `*.workers.dev`). |
+| Browser check fails but plain HTTP works | `js_required` uses local Playwright only; Browser Rendering failover is disabled until edge Chromium can be constrained to DNS-validated addresses. Check the local Playwright installation and browser-worker logs. |
 | Screenshots 404 on the monitor page | The screenshot is still in the browser queue, the image is only stored once the change is captured. The visual diff slider retries with a cache-buster. Also check `S3_SCREENSHOT_BUCKET` vs `NEXT_PUBLIC_SCREENSHOT_CDN_URL` agree. |
 | Frontend CORS | API allows `localhost:3000` and `127.0.0.1:3000` (dev only, prod uses an explicit allow-list via `CORS_ORIGINS`) |
 

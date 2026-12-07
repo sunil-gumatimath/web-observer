@@ -111,6 +111,7 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
     if (!prompt || isLoading) return;
 
     setActivePrompt(prompt);
+    setCompletion("");
     setError(null);
     setIsLoading(true);
     try {

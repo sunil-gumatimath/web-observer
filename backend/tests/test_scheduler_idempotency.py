@@ -135,3 +135,26 @@ def test_double_claim_same_slot_creates_one_run(monkeypatch):
     assert second == []
     assert len(db.runs) == 1
     assert db.runs[0].idempotency_key == key
+
+
+def test_run_once_recovers_stale_ai_enrichment(monkeypatch):
+    from app import scheduler
+
+    db = SimpleNamespace()
+    calls = []
+    monkeypatch.setattr(scheduler, "release_expired_logic", lambda: None)
+    monkeypatch.setattr(scheduler, "SessionLocal", lambda: _SessionCtx(db))
+    monkeypatch.setattr(scheduler, "reap_stuck_runs", lambda _db: 0)
+    monkeypatch.setattr(scheduler, "reap_stuck_outbox_messages", lambda _db: 0)
+    monkeypatch.setattr(scheduler, "reap_stuck_webhook_deliveries", lambda _db: 0)
+    monkeypatch.setattr(
+        scheduler,
+        "recover_stale_ai_enrichments",
+        lambda _db: calls.append(_db) or 0,
+        raising=False,
+    )
+    monkeypatch.setattr(scheduler, "claim_due_monitors", lambda _limit: [])
+    monkeypatch.setattr(scheduler, "_enqueue_batch", lambda _jobs: None)
+
+    assert scheduler.run_once() == 0
+    assert calls == [db]

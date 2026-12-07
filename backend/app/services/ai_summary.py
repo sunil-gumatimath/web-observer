@@ -30,6 +30,7 @@ from app.services.model_catalog import (
     all_candidates_for_base,
     candidates_for_base,
     output_cap_for,
+    provider_for_base,
 )
 
 logger = logging.getLogger(__name__)
@@ -100,10 +101,30 @@ def _effective_llm(llm: dict | None) -> dict:
             # the server's provider. Use the server-managed key instead.
             logger.warning("workspace_llm_key_without_base_ignored")
         else:
+            validated_base = validate_provider_base(custom_base)
+            explicit_model = ((llm or {}).get("model") or "").strip()
+            if explicit_model:
+                resolved_model = explicit_model
+            else:
+                catalog_provider = provider_for_base(validated_base)
+                if catalog_provider is not None and catalog_provider.models:
+                    recommended = next(
+                        (m.value for m in catalog_provider.models if m.recommended and m.usable),
+                        None,
+                    )
+                    first_usable = next(
+                        (m.value for m in catalog_provider.models if m.usable),
+                        catalog_provider.models[0].value,
+                    )
+                    resolved_model = recommended or first_usable
+                elif validated_base == (settings.llm_api_base or "").strip().rstrip("/"):
+                    resolved_model = settings.llm_model
+                else:
+                    raise ValueError("A workspace LLM model is required for custom provider bases")
             return {
                 "api_key": workspace_key,
-                "api_base": validate_provider_base(custom_base),
-                "model": (llm or {}).get("model") or settings.llm_model,
+                "api_base": validated_base,
+                "model": resolved_model,
                 "max_output_tokens": (llm or {}).get("max_output_tokens")
                 or settings.ai_max_output_tokens,
                 "scope": "workspace",
@@ -260,8 +281,8 @@ def apply_triage_reason(
             detail=enrichment.summary,
         ),
         category=enrichment.category,
-        provider=enrichment.provider,
-        model=enrichment.model,
+        provider=getattr(enrichment, "provider", "llm"),
+        model=getattr(enrichment, "model", None),
         is_noise=True,
         noise_reason=reason,
         tokens_used=enrichment.tokens_used,
@@ -765,9 +786,14 @@ def _parse_llm_content(
                 .strip()
             )
             # summary may be under multiple keys
-            summary = data.get("summary") or data.get("SUMMARY") or data.get("ai_summary")
+            summary = (
+                data.get("summary")
+                or data.get("SUMMARY")
+                or data.get("ai_summary")
+                or data.get("description")
+            )
             if summary is None:
-                summary = raw
+                summary = ""
             else:
                 summary = str(summary).strip()
             summary = _clean_summary_text(summary)
@@ -1142,10 +1168,14 @@ def _call_llm_combined(
     category, summary, is_noise, noise_reason, title, impact, confidence = _parse_llm_content(
         content, suggested_category
     )
-    # enforce noise false when neither watch note nor semantic trigger is set
+    # enforce noise false when watch_note is absent (except semantic suppression)
     if not has_watch and not has_semantic:
         is_noise = False
         noise_reason = None
+    elif not has_watch and has_semantic:
+        if not (noise_reason and noise_reason.startswith("Semantic condition not met:")):
+            is_noise = False
+            noise_reason = None
     return summary, category, is_noise, noise_reason, tokens, title, impact, confidence, used_model
 
 
@@ -1200,7 +1230,11 @@ def triage_change(
         except Exception as exc:  # noqa: BLE001
             logger.warning("subq_triage_failed error=%s", exc)
 
-    cfg = _effective_llm(llm)
+    try:
+        cfg = _effective_llm(llm)
+    except ValueError as exc:
+        logger.warning("llm_triage_config_invalid error=%s", exc)
+        return False, None
     if not cfg["api_key"]:
         return False, None
 
@@ -1266,8 +1300,6 @@ def enrich_change(
     """Return summary + category. Never raises for LLM failures."""
     settings = get_settings()
     cat = classify_heuristic(diff_text, mode)
-    cfg = _effective_llm(llm)
-    effective_key = cfg["api_key"]
 
     if not enabled or not settings.ai_summaries_enabled:
         return AIEnrichment(
@@ -1285,6 +1317,13 @@ def enrich_change(
             noise_reason=None,
             tokens_used=0,
         )
+
+    cfg: dict | None = None
+    try:
+        cfg = _effective_llm(llm)
+    except ValueError as exc:
+        logger.warning("llm_config_invalid workspace_id=%s error=%s", workspace_id, exc)
+    effective_key = cfg["api_key"] if cfg is not None else None
 
     capped = _smart_truncate((diff_text or ""), settings.ai_max_diff_chars)
 
@@ -1343,7 +1382,7 @@ def enrich_change(
             confidence=subq_decision.confidence,
         )
 
-    if not effective_key:
+    if cfg is None or not effective_key:
         summary_text = _with_watch_note(
             template_summary(
                 monitor_name=monitor_name,
@@ -1408,6 +1447,8 @@ def enrich_change(
     cached = _dedup_get(dedup_key)
     if cached is not None:
         logger.info("ai_dedup_hit key=%s", dedup_key[:8])
+        if subq_decision is not None and subq_decision.tokens_used:
+            cached.tokens_used = subq_decision.tokens_used
         return cached
 
     try:
@@ -1540,7 +1581,7 @@ def ask_about_change(
             },
         ],
         temperature=0.2,
-        max_tokens=min(max(int(cfg["max_output_tokens"]), 1), 500),
+        max_tokens=min(max(int(cfg["max_output_tokens"]), 500), 1000),
         timeout=30.0,
         json_mode=False,
     )

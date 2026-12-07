@@ -38,6 +38,19 @@ def get_or_create_counter(
             return cached_counter
 
     if db.get_bind().dialect.name == "postgresql":
+        # Fast path: most calls (e.g. GET /usage) hit an existing row. Doing a
+        # single SELECT first avoids an unnecessary INSERT write round-trip +
+        # second SELECT on every dashboard load.
+        existing = db.scalar(
+            select(UsageCounter).where(
+                UsageCounter.workspace_id == workspace_id,
+                UsageCounter.period_start == start,
+            )
+        )
+        if existing is not None:
+            if isinstance(cache, dict):
+                cache[cache_key] = existing
+            return existing
         # Upsert on the (workspace_id, period_start) unique constraint: two
         # workers racing on the first check of a day cannot blow up with a
         # unique-constraint IntegrityError mid-pipeline. DO NOTHING without an

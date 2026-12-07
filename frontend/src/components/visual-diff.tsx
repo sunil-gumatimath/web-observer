@@ -10,6 +10,7 @@ export function VisualDiff({
   beforeCaption,
   afterCaption,
   diffOverlay,
+  emptyMessage = "Screenshots will appear here once visual monitoring captures both states.",
 }: {
   before?: string | null;
   after?: string | null;
@@ -17,6 +18,7 @@ export function VisualDiff({
   beforeCaption?: string | null;
   afterCaption?: string | null;
   diffOverlay?: string | null;
+  emptyMessage?: string;
 }) {
   const [pos, setPos] = useState(50);
   const [viewMode, setViewMode] = useState<"slider" | "diff">("slider");
@@ -101,7 +103,7 @@ export function VisualDiff({
   if (!before || !after) {
     return (
       <div className="rounded-[12px] border border-[var(--hairline)] bg-[var(--surface-1)] p-4 text-center text-xs text-[var(--muted)]">
-        Screenshots will appear here once visual monitoring captures both states.
+        {emptyMessage}
       </div>
     );
   }

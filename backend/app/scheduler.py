@@ -24,6 +24,7 @@ from app.models.entities import RunStatus, needs_browser
 from app.services.run_reaper import reap_stuck_runs
 from app.services.usage import QuotaExceeded, assert_can_run_check
 from app.services.webhooks import reap_stuck_webhook_deliveries
+from app.workers.ai_enrich import recover_stale_ai_enrichments
 from app.workers.broker import redis_broker  # noqa: F401
 from app.workers.enqueue import enqueue_check
 from app.workers.notifications import reap_stuck_outbox_messages
@@ -345,6 +346,9 @@ def run_once() -> int:
         reaped_webhooks = reap_stuck_webhook_deliveries(db)
         if reaped_webhooks:
             logger.warning("reaped_stuck_webhooks count=%d", reaped_webhooks)
+        recovered_ai = recover_stale_ai_enrichments(db)
+        if recovered_ai:
+            logger.warning("recovered_stale_ai_enrichments count=%d", recovered_ai)
     jobs = claim_due_monitors(settings.scheduler_batch_size)
     _enqueue_batch(jobs)
     return len(jobs)
@@ -381,6 +385,9 @@ def main() -> None:
                 reaped_webhooks = reap_stuck_webhook_deliveries(db)
                 if reaped_webhooks:
                     logger.warning("reaped_stuck_webhooks count=%d", reaped_webhooks)
+                recovered_ai = recover_stale_ai_enrichments(db)
+                if recovered_ai:
+                    logger.warning("recovered_stale_ai_enrichments count=%d", recovered_ai)
 
             jobs = claim_due_monitors(settings.scheduler_batch_size)
             _enqueue_batch(jobs)

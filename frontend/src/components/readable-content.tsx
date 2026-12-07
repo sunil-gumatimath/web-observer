@@ -56,8 +56,8 @@ function prepareReadableText(raw: string): string {
 function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[] {
   if (!text) return [];
 
-  // Match: ![alt](url "title"), [text](url "title"), `code`, **bold**, *italic*, __bold__, _italic_
-  const pattern = /(!?\[(?:\\.|[^[\]])*\]\((?:\\.|[^()\s]+)(?:\s+["'][^"']*["'])?\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|__[^_]+__|_[^_]+_)/g;
+  // Match: ![alt](url "title"), [text or ![img](...) ](url "title"), `code`, **bold**, *italic*, __bold__, _italic_
+  const pattern = /(!?\[(?:!\[(?:\\.|[^[\]])*\]\((?:\\.|[^()\s]+)(?:\s+["'][^"']*["'])?\)|\\.|[^[\]])*\]\((?:\\.|[^()\s]+)(?:\s+["'][^"']*["'])?\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|__[^_]+__|_[^_]+_)/g;
   const nodes: React.ReactNode[] = [];
   let lastIndex = 0;
   let match: RegExpExecArray | null;
@@ -84,7 +84,7 @@ function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[]
               alt={alt}
               width={96}
               height={24}
-              className="inline-block max-h-6 max-w-24 w-auto rounded object-contain align-middle mx-1 border border-[var(--hairline)]"
+              className="inline-block max-h-6 max-w-24 w-auto rounded object-contain align-middle mr-1.5 border border-[var(--hairline)]"
               loading="lazy"
             />
           );
@@ -93,8 +93,8 @@ function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[]
         }
       }
     } else if (token.startsWith("[")) {
-      // Link
-      const m = token.match(/^\[([^\]]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)/);
+      // Link (label may contain a nested ![alt](img))
+      const m = token.match(/^\[([\s\S]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)$/);
       if (m) {
         const label = m[1]?.trim() || m[2];
         const href = resolveImageUrl(m[2], baseUrl) || m[2];

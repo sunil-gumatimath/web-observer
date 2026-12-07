@@ -157,7 +157,15 @@ def test_manual_run_stale_queued_refreshes_queued_at_before_enqueue(
     events = []
 
     class _DB:
+        def __init__(self):
+            self.operations = []
+
+        def execute(self, stmt):
+            self.operations.append(("execute", stmt))
+            return SimpleNamespace(rowcount=1)
+
         def scalar(self, stmt):
+            self.operations.append(("scalar", stmt))
             return run
 
         def commit(self):
@@ -167,19 +175,107 @@ def test_manual_run_stale_queued_refreshes_queued_at_before_enqueue(
         events.append(("enqueue", run.queued_at))
 
     monkeypatch.setattr(monitors, "enqueue_check", _enqueue)
+    db = _DB()
     out = monitors.manual_run.__wrapped__(  # type: ignore[attr-defined]
         request=None,
         workspace_id=WS_ID,
         monitor_id=mon.id,
-        db=_DB(),
+        db=db,
         _workspace=WORKSPACE,
     )
+    assert [name for name, _ in db.operations] == ["execute", "scalar"]
+    lock_sql = str(db.operations[0][1].compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE" in lock_sql.upper()
     assert out.run_id == run.id
     assert "Re-queued" in out.message
     assert [name for name, _ in events] == ["commit", "enqueue"]
     assert events[0][1] == events[1][1]  # no write between refresh and enqueue
     assert datetime.now(UTC) - events[0][1] < timedelta(seconds=10)
     assert events[0][1] != old
+
+
+@pytest.mark.parametrize("update_rowcount", [0, 1])
+def test_manual_run_fences_stale_running_transition_before_retry(
+    monkeypatch: pytest.MonkeyPatch, update_rowcount: int
+) -> None:
+    mon = _monitor()
+    monkeypatch.setattr(monitors, "_get_monitor", lambda *a, **k: mon)
+    monkeypatch.setattr(monitors, "assert_can_run_check", lambda *a, **k: None)
+    old = datetime.now(UTC) - timedelta(minutes=6)
+    stale_run = SimpleNamespace(
+        id=uuid4(),
+        status="running",
+        created_at=old,
+        queued_at=old,
+        started_at=old,
+    )
+
+    class _DB:
+        def __init__(self):
+            self.statements = []
+            self.added = []
+            self.commit_count = 0
+            self.rollback_count = 0
+
+        def execute(self, stmt):
+            sql = str(stmt.compile(dialect=postgresql.dialect()))
+            self.statements.append(sql)
+            return SimpleNamespace(rowcount=1 if "FOR UPDATE" in sql.upper() else update_rowcount)
+
+        def scalar(self, _stmt):
+            return stale_run
+
+        def add(self, row):
+            if getattr(row, "id", None) is None:
+                row.id = uuid4()
+            self.added.append(row)
+
+        def commit(self):
+            self.commit_count += 1
+
+        def refresh(self, _row):
+            pass
+
+        def rollback(self):
+            self.rollback_count += 1
+
+    db = _DB()
+    enqueued = []
+    monkeypatch.setattr(monitors, "enqueue_check", lambda run_id, **kw: enqueued.append(run_id))
+
+    if update_rowcount == 0:
+        with pytest.raises(HTTPException) as exc:
+            monitors.manual_run.__wrapped__(  # type: ignore[attr-defined]
+                request=None,
+                workspace_id=WS_ID,
+                monitor_id=mon.id,
+                db=db,
+                _workspace=WORKSPACE,
+            )
+        assert exc.value.status_code == 409
+        assert db.commit_count == 0
+        assert db.rollback_count == 1
+        assert db.added == []
+        assert enqueued == []
+    else:
+        out = monitors.manual_run.__wrapped__(  # type: ignore[attr-defined]
+            request=None,
+            workspace_id=WS_ID,
+            monitor_id=mon.id,
+            db=db,
+            _workspace=WORKSPACE,
+        )
+        assert out.message == "Check enqueued"
+        assert db.commit_count == 1
+        assert db.rollback_count == 0
+        assert len(db.added) == 1
+        assert enqueued == [str(db.added[0].id)]
+
+    assert len(db.statements) == 2
+    assert "FOR UPDATE" in db.statements[0].upper()
+    if update_rowcount:
+        assert "UPDATE MONITOR_RUNS" in db.statements[1].upper()
+        assert stale_run.status == "running"  # no stale ORM write can undo the fence
 
 
 # --------------------------------------------------------------------------

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import uuid
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -14,34 +15,44 @@ from app.models import ChangeEvent, Monitor, NotificationChannel, NotificationOu
 from app.models.entities import OutboxStatus
 
 logger = logging.getLogger(__name__)
+_DIGEST_DB: ContextVar[Session | None] = ContextVar("digest_db", default=None)
 
 
-def generate_ai_digest_summary(workspace: Workspace, event_bullets: list[str]) -> str | None:
-    """Generate a concise executive briefing summarizing all changes in this digest period."""
+def _resolve_digest_llm(workspace: Workspace) -> dict | None:
     from app.config import get_settings
-    from app.services.ai_summary import _effective_llm, _request_chat_with_failover
-    from app.services.crypto import decrypt_secret
+    from app.services.ai_summary import _effective_llm, workspace_llm_config
 
     settings = get_settings()
     if not settings.ai_summaries_enabled or not getattr(workspace, "ai_summaries_enabled", True):
         return None
+    llm_cfg = workspace_llm_config(workspace)
+    cfg = _effective_llm(llm_cfg)
+    return cfg if cfg.get("api_key") else None
+
+
+def generate_ai_digest_summary(workspace: Workspace, event_bullets: list[str]) -> str | None:
+    """Generate a concise executive briefing summarizing all changes in this digest period."""
+    from app.services.ai_summary import _request_chat_with_failover
 
     try:
-        llm_cfg = None
-        if workspace.llm_api_key or workspace.llm_api_base or workspace.llm_model:
-            llm_cfg = {
-                "api_key": decrypt_secret(workspace.llm_api_key),
-                "api_base": workspace.llm_api_base,
-                "model": workspace.llm_model,
-            }
-        cfg = _effective_llm(llm_cfg)
+        cfg = _resolve_digest_llm(workspace)
     except Exception as exc:  # noqa: BLE001
         # One workspace's rotated or malformed BYOK config must not abort the
         # digest job for every other workspace.
         logger.warning("digest_ai_config_failed workspace_id=%s error=%s", workspace.id, exc)
         return None
-    if not cfg.get("api_key"):
+    if cfg is None:
         return None
+
+    db = _DIGEST_DB.get()
+    if db is not None:
+        from app.services.usage import QuotaExceeded, assert_can_use_ai
+
+        try:
+            assert_can_use_ai(db, workspace)
+        except QuotaExceeded as exc:
+            logger.warning("digest_ai_quota_exceeded workspace_id=%s error=%s", workspace.id, exc)
+            return None
 
     base = (cfg["api_base"] or "https://api.openai.com/v1").rstrip("/")
     prompt = (
@@ -54,7 +65,7 @@ def generate_ai_digest_summary(workspace: Workspace, event_bullets: list[str]) -
     )
 
     try:
-        content, _, used_model = _request_chat_with_failover(
+        content, tokens, used_model = _request_chat_with_failover(
             base=base,
             api_key=cfg["api_key"],
             primary_model=cfg["model"],
@@ -68,7 +79,15 @@ def generate_ai_digest_summary(workspace: Workspace, event_bullets: list[str]) -
             temperature=0.3,
             max_tokens=250,
             timeout=20.0,
+            json_mode=False,
         )
+        if db is not None and tokens > 0:
+            from app.services.usage import increment_ai_tokens
+
+            try:
+                increment_ai_tokens(db, workspace.id, n=tokens)
+            except Exception:  # noqa: BLE001
+                logger.warning("digest_ai_token_accounting_failed workspace_id=%s", workspace.id)
         logger.debug("digest_ai_summary_ok model=%s", used_model)
         return content.strip() or None
     except Exception as exc:  # noqa: BLE001
@@ -108,7 +127,11 @@ def build_digest_body(db: Session, workspace: Workspace, *, since: datetime) -> 
         summary = ev.ai_summary or ev.diff_summary or "change"
         bullet_lines.append(f"- [{cat}] {name}: {summary}")
 
-    briefing = generate_ai_digest_summary(workspace, bullet_lines)
+    db_token = _DIGEST_DB.set(db)
+    try:
+        briefing = generate_ai_digest_summary(workspace, bullet_lines)
+    finally:
+        _DIGEST_DB.reset(db_token)
 
     lines = [f"Digest for {workspace.name}", f"Period since {since.isoformat()}", ""]
     if briefing:

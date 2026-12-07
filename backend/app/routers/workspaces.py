@@ -150,11 +150,21 @@ def update_workspace(
             )
         if final_base and str(final_base).strip():
             from app.services.ai_summary import validate_provider_base
+            from app.services.model_catalog import provider_for_base
 
             try:
-                validate_provider_base(str(final_base), resolve_dns=True)
+                validated_base = validate_provider_base(str(final_base), resolve_dns=True)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+            if (
+                has_key
+                and provider_for_base(validated_base) is None
+                and not (final_model and str(final_model).strip())
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="A workspace LLM model is required for custom provider bases",
+                )
 
     for key, value in data.items():
         if key not in allowed:
@@ -207,6 +217,7 @@ def get_workspace_settings(
 
     server = get_settings()
     has_workspace_llm_key = bool(workspace.llm_api_key)
+    effective_workspace_llm = has_workspace_llm_key and bool(workspace.llm_api_base)
     # Server-level provider config: the base URL decides which provider (and
     # therefore which key and default model) is in play. Only expose public
     # catalog bases when the workspace uses the server key, never a private URL.
@@ -219,7 +230,7 @@ def get_workspace_settings(
         "ai_assistant_available": bool(
             server.ai_summaries_enabled
             and workspace.ai_summaries_enabled
-            and (has_workspace_llm_key or server_llm["api_key"])
+            and (effective_workspace_llm or server_llm["api_key"])
         ),
         # Masked booleans — the actual stored keys are never returned.
         "as_llm_api_key": has_workspace_llm_key,

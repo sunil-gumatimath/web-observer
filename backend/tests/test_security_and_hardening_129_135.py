@@ -412,7 +412,7 @@ def test_workspace_settings_preserves_catalog_server_llm_base_with_trailing_slas
             ai_summaries_enabled=True,
             llm_api_base="https://api.kilo.ai/api/gateway/",
             llm_api_key="sk-server",
-            llm_model="reflection/beam-free",
+            llm_model="kilo-auto/free",
             email_from="no-reply@example.com",
         ),
     )

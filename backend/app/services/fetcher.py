@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import time
 from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
@@ -104,6 +105,11 @@ class FetchError(Exception):
         self.message = message
         self.http_status = http_status
         super().__init__(message)
+
+
+def _check_total_deadline(deadline: float) -> None:
+    if time.perf_counter() >= deadline:
+        raise FetchError("read_timeout", "Response body exceeded the total fetch deadline")
 
 
 @dataclass(frozen=True)
@@ -265,17 +271,18 @@ def fetch_binary(
     if extra_headers:
         headers.update(extra_headers)
 
-    import time
-
     started = time.perf_counter()
+    deadline = started + timeout_seconds
     redirects = 0
 
     while True:
+        _check_total_deadline(deadline)
         # Resolve + validate + pin every hop (defeats DNS-rebinding / TOCTOU).
         # _pinned_stream tries each validated IP in turn, so one dead CDN PoP
         # cannot fail the whole fetch, and streams chunks before buffering.
         try:
             with _pinned_stream(current, timeout=timeout, headers=headers) as response:
+                _check_total_deadline(deadline)
                 if response.is_redirect:
                     redirects += 1
                     if redirects > MAX_REDIRECTS:
@@ -294,6 +301,7 @@ def fetch_binary(
                 total = 0
                 try:
                     for chunk in response.iter_bytes():
+                        _check_total_deadline(deadline)
                         total += len(chunk)
                         if total > max_response_bytes:
                             raise FetchError(
@@ -302,6 +310,7 @@ def fetch_binary(
                                 http_status=response.status_code,
                             )
                         chunks.append(chunk)
+                    _check_total_deadline(deadline)
                 except httpx.TimeoutException as exc:
                     raise FetchError("read_timeout", str(exc)) from exc
                 except httpx.RequestError as exc:
@@ -383,12 +392,12 @@ def fetch_url(
     # performed a soft-skip GET /robots.txt on every check without blocking.
     _ = respect_robots
 
-    import time
-
     started = time.perf_counter()
+    deadline = started + timeout_seconds
     redirects = 0
 
     while True:
+        _check_total_deadline(deadline)
         # Resolve + validate + pin every hop (defeats DNS-rebinding / TOCTOU).
         # _pinned_stream tries each validated IP in turn and enforces
         # max_response_bytes while streaming before buffering the body.
@@ -405,6 +414,7 @@ def fetch_url(
                 )
             )
             with stream_ctx as response:
+                _check_total_deadline(deadline)
                 if response.is_redirect:
                     redirects += 1
                     if redirects > MAX_REDIRECTS:
@@ -458,6 +468,7 @@ def fetch_url(
                 total = 0
                 try:
                     for chunk in response.iter_bytes():
+                        _check_total_deadline(deadline)
                         total += len(chunk)
                         if total > max_response_bytes:
                             raise FetchError(
@@ -466,6 +477,7 @@ def fetch_url(
                                 http_status=response.status_code,
                             )
                         chunks.append(chunk)
+                    _check_total_deadline(deadline)
                 except httpx.TimeoutException as exc:
                     raise FetchError("read_timeout", str(exc)) from exc
                 except httpx.RequestError as exc:

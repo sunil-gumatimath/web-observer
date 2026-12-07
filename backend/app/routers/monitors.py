@@ -1545,6 +1545,7 @@ def manual_run(
 ) -> ManualRunOut:
     def _do() -> ManualRunOut:
         monitor = _get_monitor(db, workspace_id, monitor_id)
+        db.execute(select(Monitor.id).where(Monitor.id == monitor.id).with_for_update())
 
         try:
             assert_can_run_check(db, workspace_id)
@@ -1588,11 +1589,27 @@ def manual_run(
                 )
             # Stale running job: fail it so a new check can start.
             if active.status == RunStatus.RUNNING.value and age >= timedelta(minutes=5):
-                active.status = RunStatus.FAILED.value
-                active.error_code = "timeout_reaped"
-                active.error_message = "Previous run stuck in RUNNING; reaped before manual retry."
-                active.finished_at = now
-                db.commit()
+                transition = db.execute(
+                    sa_update(MonitorRun)
+                    .where(
+                        MonitorRun.id == active.id,
+                        MonitorRun.status == RunStatus.RUNNING.value,
+                    )
+                    .values(
+                        status=RunStatus.FAILED.value,
+                        error_code="timeout_reaped",
+                        error_message="Previous run stuck in RUNNING; reaped before manual retry.",
+                        finished_at=now,
+                    )
+                    .execution_options(synchronize_session=False)
+                )
+                # rowcount exists on CursorResult; the Result stub omits it.
+                if transition.rowcount != 1:  # type: ignore[attr-defined]
+                    db.rollback()
+                    raise HTTPException(
+                        status_code=409,
+                        detail="Monitor already has an active run. Wait a moment or retry shortly.",
+                    )
             else:
                 raise HTTPException(
                     status_code=409,

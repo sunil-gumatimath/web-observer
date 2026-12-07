@@ -1,6 +1,9 @@
 export const config = {
   apiBaseUrl: process.env.NEXT_PUBLIC_API_BASE_URL ?? "http://127.0.0.1:8002",
-  internalToken: process.env.NEXT_PUBLIC_INTERNAL_API_TOKEN ?? "dev-internal-token",
+  internalToken:
+    process.env.NODE_ENV !== "production"
+      ? (process.env.NEXT_PUBLIC_INTERNAL_API_TOKEN ?? "dev-internal-token")
+      : "",
   devWorkspaceId: process.env.NEXT_PUBLIC_DEV_WORKSPACE_ID ?? "",
   clerkPublishableKey: process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY ?? "",
   /**
