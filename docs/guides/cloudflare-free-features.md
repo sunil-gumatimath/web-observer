@@ -4,9 +4,10 @@ Web Observer uses a set of Cloudflare free-tier features. Every one of them is
 opt-in, runs at $0 under the free quota, and can be switched off independently
 by unsetting its env var. The only live runtime is local Docker, which does not
 include a Cloudflare Worker, so requests pass through by default in a fresh
-setup. The shipped `workers/share-cache/wrangler.toml` hard-codes a third-party
-hostname and `zone_id` that this project does not own. Treat both as stale
-placeholders and replace them with a domain you control before any deployment.
+setup. The shipped `workers/share-cache/wrangler.toml` leaves `routes`
+commented out with placeholder values (`app.example.com`,
+`YOUR_CLOUDFLARE_ZONE_ID`) and sets `CACHE_HOST = ""`, so caching is disabled
+by default until configured for a domain you control.
 The two Workers have extra caveats, see §4 and §6 below.
 
 | Feature | What it does here | Needs | Guide |
@@ -226,23 +227,22 @@ Mode reference: [monitoring-modes.md](monitoring-modes.md).
 
 `workers/share-cache/` is a Worker that *can* cache `/share/` and
 `/_next/static/` on the edge. It complements zone-level Cache Rules with
-explicit cache-key scope and TTL trimming. **It is not deployed for this
-project.** The only live runtime is local Docker, which does not include the
-Worker, so requests pass through unchanged. The shipped
-`workers/share-cache/wrangler.toml` hard-codes `app.sunilted.qzz.io` as
-`CACHE_HOST` and in its `routes` entries, along with a `zone_id`. That
-hostname and zone belong to a third party, so replace both with values for a
-domain you control before any deployment. The Worker also fails closed: it
-caches only requests whose hostname matches `CACHE_HOST` and whose path starts
-with `/share/` or `/_next/static/` (`workers/share-cache/src/index.js:18-24`).
+explicit cache-key scope and TTL trimming. **It is not part of the local Docker
+runtime**, so requests pass through unchanged until you configure and deploy it
+for your domain. The shipped `workers/share-cache/wrangler.toml` leaves
+`routes` commented out (with `app.example.com` and `YOUR_CLOUDFLARE_ZONE_ID`
+placeholders) and sets `CACHE_HOST = ""`. The Worker also fails closed: it
+caches only `GET` requests whose hostname matches a non-empty `CACHE_HOST` and
+whose path starts with `/share/` or `/_next/static/`
+(`workers/share-cache/src/index.js:12,18-26`).
 
 ```bash
 cd workers/share-cache
 npx wrangler deploy
 ```
 
-Replace the stale hostname and `zone_id` in `wrangler.toml` with values for a
-domain you control, then deploy the Worker to that hostname. Caching begins
+Uncomment `routes` and set your domain, `zone_id`, and `CACHE_HOST` in
+`wrangler.toml`, then deploy the Worker to that hostname. Caching begins
 only once requests actually reach the deployed Worker. Until then it does
 nothing for this project. Free-tier Worker limits (100k req/day, 10 ms CPU) are
 far beyond what a read-only cache interceptor needs.
@@ -293,7 +293,7 @@ real `INTERNAL_API_TOKEN`, and do not use the development placeholder.
 | Cache Rules | Optional zone-level TTLs for `/share/*`, Next.js static assets and the screenshots CDN. The `share-cache` Worker is the code-level complement. |
 | WAF / Bot Fight Mode | Optional zone-level rules. The `/api/v1/internal/*` routes are gated by `X-Internal-Token` in every environment, and production requires a pinned `INTERNAL_API_TOKEN` (`backend/app/config.py`), so blocking them at the edge is an extra layer, not the only control. |
 | Turnstile | There is **no public form to protect** and no backend `siteverify` call. `TURNSTILE_SITEKEY` and `TURNSTILE_SECRET_KEY` appear in `.env.example`, but `backend/app/config.py` defines no matching Settings fields, so those values are ignored. The only code path is challenge detection in `backend/app/services/fetcher.py:28`, which recognizes Turnstile markers in fetched pages. |
-| Active share-page edge cache | The `share-cache` Worker is not deployed for this project, so there is no edge caching. Its `wrangler.toml` currently hard-codes a third-party hostname and `zone_id`; replace them per §6 before deploying. |
+| Active share-page edge cache | The `share-cache` Worker is unconfigured by default (`routes` commented out and `CACHE_HOST = ""` in `wrangler.toml`), so there is no edge caching until configured and deployed per §6. |
 | D1, Queues, Cron + Hyperdrive, Pages | Not used. |
 
 ## Related
