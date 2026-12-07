@@ -59,11 +59,51 @@ _STRIPE_SUBSCRIPTIONS_URL = "https://api.stripe.com/v1/subscriptions"
 _STRIPE_WEBHOOK_TOLERANCE_SECONDS = 300
 _EXISTING_SUBSCRIPTION_PORTAL_STATUSES = ACTIVE_PAID_PLAN_STATUSES | {"unpaid", "paused"}
 _DELETED_SUBSCRIPTION_IDS: deque[str] = deque(maxlen=512)
+_DELETED_SUBSCRIPTION_ACTION = "billing.subscription_deleted"
+_DELETED_SUBSCRIPTION_RESOURCE = "stripe_subscription"
 
 
-def _record_deleted_subscription(sub_id: str | None) -> None:
-    if isinstance(sub_id, str) and sub_id and sub_id not in _DELETED_SUBSCRIPTION_IDS:
+def _is_deleted_subscription(db: Session, sub_id: str | None) -> bool:
+    if not isinstance(sub_id, str) or not sub_id:
+        return False
+    if sub_id in _DELETED_SUBSCRIPTION_IDS:
+        return True
+    row = db.scalar(
+        select(AuditLog)
+        .where(
+            AuditLog.action == _DELETED_SUBSCRIPTION_ACTION,
+            AuditLog.resource_type == _DELETED_SUBSCRIPTION_RESOURCE,
+            AuditLog.resource_id == sub_id[:64],
+        )
+        .limit(1)
+    )
+    if (
+        isinstance(row, AuditLog)
+        and (row.meta or {}).get("subscription_id", row.resource_id) == sub_id
+    ):
         _DELETED_SUBSCRIPTION_IDS.append(sub_id)
+        return True
+    return False
+
+
+def _record_deleted_subscription(db: Session, workspace_id: UUID, sub_id: str | None) -> bool:
+    if not isinstance(sub_id, str) or not sub_id:
+        return False
+    inserted = False
+    if not _is_deleted_subscription(db, sub_id):
+        write_audit(
+            db,
+            workspace_id=workspace_id,
+            principal=None,
+            action=_DELETED_SUBSCRIPTION_ACTION,
+            resource_type=_DELETED_SUBSCRIPTION_RESOURCE,
+            resource_id=sub_id[:64],
+            meta={"subscription_id": sub_id},
+        )
+        inserted = True
+    if sub_id not in _DELETED_SUBSCRIPTION_IDS:
+        _DELETED_SUBSCRIPTION_IDS.append(sub_id)
+    return inserted
 
 
 def _fetch_stripe_subscription_status(sub_id: str, stripe_secret: str) -> str | None:
@@ -455,7 +495,7 @@ async def stripe_webhook(
                 and existing_status != "incomplete"
             ):
                 return {"received": True}
-            if sub_id and sub_id in _DELETED_SUBSCRIPTION_IDS:
+            if _is_deleted_subscription(db, sub_id):
                 return {"received": True}
             effective_status = "active"
             if stripe_secret and sub_id:
@@ -482,8 +522,9 @@ async def stripe_webhook(
             normalized_status = (
                 status_val[:32].lower() if isinstance(status_val, str) and status_val else None
             )
+            recorded_deleted = False
             if normalized_status in ("canceled", "incomplete_expired"):
-                _record_deleted_subscription(sub_id)
+                recorded_deleted = _record_deleted_subscription(db, ws.id, sub_id)
             existing_sub = getattr(ws, "stripe_subscription_id", None)
             existing_status = (getattr(ws, "plan_status", None) or "active").lower()
             if (
@@ -492,8 +533,12 @@ async def stripe_webhook(
                 and existing_sub != sub_id
                 and existing_status != "incomplete"
             ):
+                if recorded_deleted:
+                    db.commit()
                 return {"received": True}
-            if not existing_sub and sub_id and sub_id in _DELETED_SUBSCRIPTION_IDS:
+            if not existing_sub and _is_deleted_subscription(db, sub_id):
+                if recorded_deleted:
+                    db.commit()
                 return {"received": True}
             if (
                 not existing_sub
@@ -529,8 +574,10 @@ async def stripe_webhook(
         elif event_type == "customer.subscription.deleted":
             raw_sub = obj.get("id")
             sub_id = raw_sub if isinstance(raw_sub, str) and raw_sub else None
-            _record_deleted_subscription(sub_id)
+            recorded_deleted = _record_deleted_subscription(db, ws.id, sub_id)
             if ws.stripe_subscription_id and sub_id and sub_id != ws.stripe_subscription_id:
+                if recorded_deleted:
+                    db.commit()
                 return {"received": True}
             ws.plan = "free"
             ws.plan_status = "canceled"

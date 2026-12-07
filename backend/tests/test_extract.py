@@ -309,3 +309,46 @@ def test_markdown_strips_controls_video_fallback_and_keeps_card_spacing() -> Non
     assert "![Cover](https://example.test/cover.png) Joint statement on security" in md
     # Cards preserve paragraph breaks rather than collapsing into a single line/block
     assert "\n\n" in md
+
+
+def test_cookie_policy_link_alone_does_not_strip_page_content() -> None:
+    """A page containing only a Cookie Policy link is not a consent banner."""
+    html = """
+    <html><body>
+      <div id="app">
+        <h1>Pricing</h1>
+        <p>Pro plan costs $29 per month.</p>
+        <a href="/cookies">Cookie Policy</a>
+      </div>
+    </body></html>
+    """
+    md = extract_markdown(html)
+    assert "Pricing" in md
+    assert "Pro plan costs $29 per month." in md
+
+
+def test_cookie_wrapper_preserves_unrelated_non_container_siblings() -> None:
+    """Consent stripping removes only the notice child, keeping sibling headings/text."""
+    html_p = """
+    <html><body>
+      <div id="app">
+        <h2>Release 2.4</h2>
+        <p>We use cookies to measure usage.</p>
+      </div>
+    </body></html>
+    """
+    md_p = extract_markdown(html_p)
+    assert "Release 2.4" in md_p
+    assert "We use cookies to measure usage." not in md_p
+
+    html_nested = """
+    <html><body>
+      <div id="app">
+        <span>Release 2.4</span>
+        <div class="banner">We use cookies to measure usage.</div>
+      </div>
+    </body></html>
+    """
+    md_nested = extract_markdown(html_nested)
+    assert "Release 2.4" in md_nested
+    assert "We use cookies to measure usage." not in md_nested

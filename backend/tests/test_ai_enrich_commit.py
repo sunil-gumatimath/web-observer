@@ -374,13 +374,107 @@ def test_stale_recovery_sweep_continues_after_one_change_fails(monkeypatch):
             raise RuntimeError("transient recovery error")
         return [], []
 
-    monkeypatch.setattr(
-        ai_enrich, "_recover_pending_enrichment", _recover, raising=False
-    )
+    monkeypatch.setattr(ai_enrich, "_recover_pending_enrichment", _recover, raising=False)
 
-    assert ai_enrich.recover_stale_ai_enrichments(
-        session, now=datetime(2026, 12, 7, 12, tzinfo=UTC)
-    ) == 1
+    assert (
+        ai_enrich.recover_stale_ai_enrichments(session, now=datetime(2026, 12, 7, 12, tzinfo=UTC))
+        == 1
+    )
     assert attempts == change_ids
     assert session.commit_count == 1
     assert session.rollback_count == 1
+
+
+def test_dispatch_recovery_notifications_continues_on_send_failure(monkeypatch) -> None:
+    from app.workers import ai_enrich, notifications, webhooks
+
+    wh1, wh2 = uuid.uuid4(), uuid.uuid4()
+    ob1, ob2 = uuid.uuid4(), uuid.uuid4()
+    delivered_wh: list[str] = []
+    delivered_ob: list[str] = []
+
+    def _send_wh(wid: str) -> None:
+        if wid == str(wh1):
+            raise RuntimeError("broker down")
+        delivered_wh.append(wid)
+
+    def _send_ob(oid: str) -> None:
+        if oid == str(ob1):
+            raise RuntimeError("broker down")
+        delivered_ob.append(oid)
+
+    monkeypatch.setattr(webhooks.deliver_webhook_message, "send", _send_wh)
+    monkeypatch.setattr(notifications.deliver_outbox_message, "send", _send_ob)
+
+    ai_enrich._dispatch_recovery_notifications([ob1, ob2], [wh1, wh2])
+
+    assert delivered_wh == [str(wh2)]
+    assert delivered_ob == [str(ob2)]
+
+
+def test_reap_stuck_webhook_deliveries_recovers_stranded_pending(monkeypatch) -> None:
+    from datetime import timedelta
+
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import WebhookDelivery, WebhookEndpoint, Workspace
+    from app.services import webhooks as webhook_svc
+    from app.workers import webhooks as webhook_worker
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    sent: list[str] = []
+    monkeypatch.setattr(webhook_worker.deliver_webhook_message, "send", sent.append)
+
+    old = datetime.now(UTC) - timedelta(minutes=20)
+    try:
+        with factory() as db:
+            ws = Workspace(name="Webhook Reap WS", plan="free")
+            db.add(ws)
+            db.flush()
+            ep = WebhookEndpoint(
+                workspace_id=ws.id,
+                url="https://example.com/hook",
+                secret="sec",
+                enabled=True,
+            )
+            db.add(ep)
+            db.flush()
+            stranded = WebhookDelivery(
+                endpoint_id=ep.id,
+                workspace_id=ws.id,
+                event_type="change.detected",
+                payload={"id": "1"},
+                status="pending",
+                attempts=0,
+                idempotency_key=f"stranded:{uuid.uuid4()}",
+                created_at=old,
+                updated_at=old,
+            )
+            retrying = WebhookDelivery(
+                endpoint_id=ep.id,
+                workspace_id=ws.id,
+                event_type="change.detected",
+                payload={"id": "2"},
+                status="pending",
+                attempts=1,
+                idempotency_key=f"retrying:{uuid.uuid4()}",
+                created_at=old,
+                updated_at=old,
+            )
+            db.add_all([stranded, retrying])
+            db.commit()
+
+            reaped = webhook_svc.reap_stuck_webhook_deliveries(db, older_than_seconds=600)
+            assert reaped == 1
+            assert sent == [str(stranded.id)]
+    finally:
+        engine.dispose()

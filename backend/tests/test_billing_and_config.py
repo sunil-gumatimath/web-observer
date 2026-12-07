@@ -692,3 +692,106 @@ def test_stripe_webhook_unpaid_downgrades_quotas_and_preserves_trialing(monkeypa
         assert r_async.status_code == 200
         assert ws.plan == "free"
         assert ws.stripe_subscription_id is None
+
+
+def test_stripe_webhook_shares_deleted_subscription_across_workers(monkeypatch) -> None:
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
+    from sqlalchemy.pool import StaticPool
+
+    from app.db import Base
+    from app.models import Workspace
+
+    engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(engine)
+    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    secret = "whsec_test_secret_123"
+    monkeypatch.setattr(
+        enterprise,
+        "get_settings",
+        lambda: Settings(
+            app_env="production",
+            stripe_secret_key=None,
+            stripe_webhook_secret=secret,
+        ),
+    )
+
+    try:
+        with factory() as db:
+            ws = Workspace(
+                name="Shared Stripe WS",
+                plan="business",
+                plan_status="active",
+                stripe_customer_id="cus_shared",
+                stripe_subscription_id="sub_shared_1",
+            )
+            db.add(ws)
+            db.commit()
+            ws_id = ws.id
+
+        app = FastAPI()
+        app.include_router(enterprise.router)
+
+        def _override_db():
+            with factory() as session:
+                yield session
+
+        app.dependency_overrides[get_db] = _override_db
+
+        with TestClient(app) as client:
+            del_evt = json.dumps(
+                {
+                    "type": "customer.subscription.deleted",
+                    "data": {
+                        "object": {
+                            "id": "sub_shared_1",
+                            "status": "canceled",
+                            "metadata": {"workspace_id": str(ws_id)},
+                        }
+                    },
+                }
+            ).encode("utf-8")
+            r_del = client.post(
+                "/api/v1/billing/webhook",
+                content=del_evt,
+                headers={"Stripe-Signature": _make_stripe_sig(del_evt, secret)},
+            )
+            assert r_del.status_code == 200
+
+            # Simulate a second worker process whose in-memory deque does not have sub_shared_1.
+            enterprise._DELETED_SUBSCRIPTION_IDS.clear()
+
+            delayed_checkout = json.dumps(
+                {
+                    "type": "checkout.session.completed",
+                    "data": {
+                        "object": {
+                            "id": "cs_delayed_shared",
+                            "client_reference_id": str(ws_id),
+                            "customer": "cus_shared",
+                            "subscription": "sub_shared_1",
+                            "payment_status": "paid",
+                            "metadata": {"workspace_id": str(ws_id), "plan": "business"},
+                        }
+                    },
+                }
+            ).encode("utf-8")
+            r_chk = client.post(
+                "/api/v1/billing/webhook",
+                content=delayed_checkout,
+                headers={"Stripe-Signature": _make_stripe_sig(delayed_checkout, secret)},
+            )
+            assert r_chk.status_code == 200
+
+        with factory() as db:
+            refreshed = db.get(Workspace, ws_id)
+            assert refreshed is not None
+            assert refreshed.plan == "free"
+            assert refreshed.plan_status == "canceled"
+            assert refreshed.stripe_subscription_id is None
+    finally:
+        engine.dispose()

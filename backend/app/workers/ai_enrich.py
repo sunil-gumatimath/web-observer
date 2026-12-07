@@ -65,9 +65,7 @@ def _recover_pending_enrichment(
     require_pending: bool = False,
 ) -> tuple[list[uuid.UUID], list[uuid.UUID]] | None:
     change = db.scalar(
-        select(ChangeEvent)
-        .where(ChangeEvent.id == change_event_id)
-        .with_for_update()
+        select(ChangeEvent).where(ChangeEvent.id == change_event_id).with_for_update()
     )
     if change is None or (require_pending and not change.ai_enrichment_pending):
         return None
@@ -123,21 +121,21 @@ def _dispatch_recovery_notifications(
     outbox_ids: list[uuid.UUID], webhook_ids: list[uuid.UUID]
 ) -> None:
     if webhook_ids:
-        try:
-            from app.workers.webhooks import deliver_webhook_message
+        from app.workers.webhooks import deliver_webhook_message
 
-            for webhook_id in webhook_ids:
+        for webhook_id in webhook_ids:
+            try:
                 deliver_webhook_message.send(str(webhook_id))
-        except Exception:  # noqa: BLE001
-            logger.exception("webhook_enqueue_failed async_fallback")
+            except Exception:  # noqa: BLE001
+                logger.exception("webhook_enqueue_failed async_fallback id=%s", webhook_id)
     if outbox_ids:
-        try:
-            from app.workers.notifications import deliver_outbox_message
+        from app.workers.notifications import deliver_outbox_message
 
-            for outbox_id in outbox_ids:
+        for outbox_id in outbox_ids:
+            try:
                 deliver_outbox_message.send(str(outbox_id))
-        except Exception:  # noqa: BLE001
-            logger.exception("notification_enqueue_failed async_fallback")
+            except Exception:  # noqa: BLE001
+                logger.exception("notification_enqueue_failed async_fallback id=%s", outbox_id)
 
 
 def recover_stale_ai_enrichments(db, now: datetime | None = None) -> int:
@@ -165,9 +163,7 @@ def recover_stale_ai_enrichments(db, now: datetime | None = None) -> int:
     for change_id in stale_change_ids:
         try:
             with db.begin_nested():
-                notifications = _recover_pending_enrichment(
-                    db, change_id, require_pending=True
-                )
+                notifications = _recover_pending_enrichment(db, change_id, require_pending=True)
             if notifications is None:
                 continue
             db.commit()

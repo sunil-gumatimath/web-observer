@@ -1603,7 +1603,8 @@ def manual_run(
                     )
                     .execution_options(synchronize_session=False)
                 )
-                if transition.rowcount != 1:
+                # rowcount exists on CursorResult; the Result stub omits it.
+                if transition.rowcount != 1:  # type: ignore[attr-defined]
                     db.rollback()
                     raise HTTPException(
                         status_code=409,

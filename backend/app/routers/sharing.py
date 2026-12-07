@@ -586,7 +586,9 @@ def _get_cached_brand_asset(object_key: str, version: str) -> tuple[bytes, str, 
         return data, media_type, etag
 
 
-def _put_cached_brand_asset(object_key: str, version: str, data: bytes, media_type: str, etag: str) -> None:
+def _put_cached_brand_asset(
+    object_key: str, version: str, data: bytes, media_type: str, etag: str
+) -> None:
     if not _brand_asset_cache_enabled() or len(data) > _BRAND_ASSET_CACHE_MAX_BYTES:
         return
     cache_key = (object_key, version)

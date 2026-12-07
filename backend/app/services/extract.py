@@ -202,7 +202,9 @@ if markdownify is not None:
             {"a", "h1", "h2", "h3", "h4", "h5", "h6", "li", "td", "th", "p", "blockquote"}
         )
 
-        def convert_div(self, el: Any, text: str, parent_tags: set[str] | None = None, **kwargs: Any) -> str:
+        def convert_div(
+            self, el: Any, text: str, parent_tags: set[str] | None = None, **kwargs: Any
+        ) -> str:
             if parent_tags and ("pre" in parent_tags or "code" in parent_tags):
                 return text or ""
             stripped = (text or "").strip()
@@ -222,7 +224,9 @@ if markdownify is not None:
         convert_dt = convert_div
         convert_dd = convert_div
 
-        def convert_span(self, el: Any, text: str, parent_tags: set[str] | None = None, **kwargs: Any) -> str:
+        def convert_span(
+            self, el: Any, text: str, parent_tags: set[str] | None = None, **kwargs: Any
+        ) -> str:
             if not text or (parent_tags and ("pre" in parent_tags or "code" in parent_tags)):
                 return text or ""
             if not text.strip():
@@ -235,8 +239,10 @@ if markdownify is not None:
         convert_small = convert_span
         convert_label = convert_span
 
-        def convert_a(self, el: Any, text: str, parent_tags: set[str] | None = None, **kwargs: Any) -> str:
-            res = super().convert_a(el, text, parent_tags=parent_tags, **kwargs)
+        def convert_a(
+            self, el: Any, text: str, parent_tags: set[str] | None = None, **kwargs: Any
+        ) -> str:
+            res = super().convert_a(el, text, parent_tags=parent_tags, **kwargs)  # type: ignore[attr-defined]
             if not res:
                 return ""
             prefix = " " if _should_pad_before(el) else ""
@@ -442,7 +448,6 @@ _COOKIE_CONSENT_PHRASES = (
     "this site uses cookies",
     "this website uses cookies",
     "uses cookies to",
-    "cookie policy",
     "cookie preferences",
     "cookie settings",
     "manage cookies",
@@ -505,7 +510,9 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
         except Exception:
             pass
 
-    candidates = tree.css("dialog, [role], [aria-modal], [id], [class], [aria-label], div, section, aside")
+    candidates = tree.css(
+        "dialog, [role], [aria-modal], [id], [class], [aria-label], div, section, aside, p"
+    )
     for node in candidates:
         if node.parent is None:
             continue
@@ -523,15 +530,15 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
         if len(raw_text) > limit or not _is_cookie_consent_text(raw_text):
             continue
 
-        # Never decompose a wrapper div that encloses unrelated sibling content
-        # alongside a nested cookie banner container.
+        # Never decompose a wrapper element that encloses unrelated sibling content
+        # alongside a nested cookie notice element.
         if not is_dialog_or_attr:
             has_tighter_child = False
             for child in node.iter(include_text=False):
-                if child is node or child.tag not in {"div", "section", "aside", "dialog"}:
+                if child is node or child.tag not in {"div", "section", "aside", "dialog", "p"}:
                     continue
                 child_text = child.text(separator=" ", strip=True)
-                if _is_cookie_consent_text(child_text) and len(raw_text) - len(child_text) > 80:
+                if _is_cookie_consent_text(child_text) and len(child_text) < len(raw_text):
                     has_tighter_child = True
                     break
             if has_tighter_child:

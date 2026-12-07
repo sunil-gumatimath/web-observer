@@ -281,8 +281,8 @@ def apply_triage_reason(
             detail=enrichment.summary,
         ),
         category=enrichment.category,
-        provider=enrichment.provider,
-        model=enrichment.model,
+        provider=getattr(enrichment, "provider", "llm"),
+        model=getattr(enrichment, "model", None),
         is_noise=True,
         noise_reason=reason,
         tokens_used=enrichment.tokens_used,
@@ -1230,7 +1230,11 @@ def triage_change(
         except Exception as exc:  # noqa: BLE001
             logger.warning("subq_triage_failed error=%s", exc)
 
-    cfg = _effective_llm(llm)
+    try:
+        cfg = _effective_llm(llm)
+    except ValueError as exc:
+        logger.warning("llm_triage_config_invalid error=%s", exc)
+        return False, None
     if not cfg["api_key"]:
         return False, None
 
@@ -1296,8 +1300,6 @@ def enrich_change(
     """Return summary + category. Never raises for LLM failures."""
     settings = get_settings()
     cat = classify_heuristic(diff_text, mode)
-    cfg = _effective_llm(llm)
-    effective_key = cfg["api_key"]
 
     if not enabled or not settings.ai_summaries_enabled:
         return AIEnrichment(
@@ -1315,6 +1317,13 @@ def enrich_change(
             noise_reason=None,
             tokens_used=0,
         )
+
+    cfg: dict | None = None
+    try:
+        cfg = _effective_llm(llm)
+    except ValueError as exc:
+        logger.warning("llm_config_invalid workspace_id=%s error=%s", workspace_id, exc)
+    effective_key = cfg["api_key"] if cfg is not None else None
 
     capped = _smart_truncate((diff_text or ""), settings.ai_max_diff_chars)
 
@@ -1373,7 +1382,7 @@ def enrich_change(
             confidence=subq_decision.confidence,
         )
 
-    if not effective_key:
+    if cfg is None or not effective_key:
         summary_text = _with_watch_note(
             template_summary(
                 monitor_name=monitor_name,

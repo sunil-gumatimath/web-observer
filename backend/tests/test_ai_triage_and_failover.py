@@ -214,6 +214,7 @@ def test_pipeline_does_not_double_format_or_double_call(
     settings.llm_api_key = None
     settings.ai_async_enrichment = False
     monkeypatch.setattr("app.config.get_settings", lambda: settings)
+    monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
     monkeypatch.setattr(usage, "assert_can_use_ai", lambda db, ws: None)
     # pipeline imports the symbol directly, so patch it on the pipeline module.
     monkeypatch.setattr(pipeline, "enrich_change", fake_enrich)
@@ -266,6 +267,7 @@ def test_digest_bad_byok_config_does_not_raise(
     settings = Settings()
     settings.ai_summaries_enabled = True
     monkeypatch.setattr("app.config.get_settings", lambda: settings)
+    monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
 
     def broken_decrypt(_value):
         raise RuntimeError("bad key")
@@ -358,8 +360,21 @@ def test_known_bad_model_excluded_from_default_failover(
         label="Kilo",
         base=KILO_BASE,
         models=[
-            ModelEntry(value="kilo-auto/free", label="Auto Free", provider="kilo", base=KILO_BASE, verified_at=800),
-            ModelEntry(value=bad, label="Bad", provider="kilo", base=KILO_BASE, verified_at=None, failover_safe=False),
+            ModelEntry(
+                value="kilo-auto/free",
+                label="Auto Free",
+                provider="kilo",
+                base=KILO_BASE,
+                verified_at=800,
+            ),
+            ModelEntry(
+                value=bad,
+                label="Bad",
+                provider="kilo",
+                base=KILO_BASE,
+                verified_at=None,
+                failover_safe=False,
+            ),
         ],
     )
     monkeypatch.setattr(model_catalog, "PROVIDERS", [test_provider])
@@ -546,7 +561,9 @@ def test_enrich_change_preserves_subq_tokens_on_llm_dedup_hit(
     monkeypatch.setattr(
         ai_summary,
         "_dedup_get",
-        lambda _k: AIEnrichment(summary="Cached summary", category="pricing", provider="llm", tokens_used=0),
+        lambda _k: AIEnrichment(
+            summary="Cached summary", category="pricing", provider="llm", tokens_used=0
+        ),
     )
     out = ai_summary.enrich_change(
         workspace_id=uuid.uuid4(),
@@ -569,6 +586,7 @@ def test_digest_uses_plain_text_mode_and_tracks_tokens(
     settings.ai_summaries_enabled = True
     settings.llm_api_key = "test-key"
     monkeypatch.setattr("app.config.get_settings", lambda: settings)
+    monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
 
     captured: dict = {}
 
@@ -581,7 +599,9 @@ def test_digest_uses_plain_text_mode_and_tracks_tokens(
     quota_checks: list[object] = []
     token_increments: list[int] = []
     monkeypatch.setattr(usage, "assert_can_use_ai", lambda _db, ws: quota_checks.append(ws.id))
-    monkeypatch.setattr(usage, "increment_ai_tokens", lambda _db, _wid, n=1: token_increments.append(n))
+    monkeypatch.setattr(
+        usage, "increment_ai_tokens", lambda _db, _wid, n=1: token_increments.append(n)
+    )
 
     ws = SimpleNamespace(
         id=uuid.uuid4(),
@@ -620,3 +640,42 @@ def test_digest_uses_plain_text_mode_and_tracks_tokens(
     assert captured["json_mode"] is False
     assert quota_checks == [ws.id]
     assert token_increments == [37]
+
+
+def test_enrich_change_custom_base_without_model_falls_back_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    settings = Settings()
+    settings.ai_summaries_enabled = True
+    settings.llm_api_key = None
+    monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
+    monkeypatch.setattr(ai_summary, "validate_provider_base", lambda base: base.rstrip("/"))
+
+    llm_cfg = {
+        "api_key": "private-key",
+        "api_base": "https://custom.example/v1",
+        "model": None,
+    }
+    disabled_out = ai_summary.enrich_change(
+        workspace_id=uuid.uuid4(),
+        monitor_name="Pricing",
+        url="https://example.com",
+        mode="page_content",
+        deterministic_summary="Price changed",
+        diff_text="+ $29",
+        enabled=False,
+        llm=llm_cfg,
+    )
+    assert disabled_out.provider == "fallback"
+
+    enabled_out = ai_summary.enrich_change(
+        workspace_id=uuid.uuid4(),
+        monitor_name="Pricing",
+        url="https://example.com",
+        mode="page_content",
+        deterministic_summary="Price changed",
+        diff_text="+ $29",
+        enabled=True,
+        llm=llm_cfg,
+    )
+    assert enabled_out.provider == "heuristic"
