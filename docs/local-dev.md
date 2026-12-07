@@ -153,7 +153,7 @@ Then frontend (if not using the launcher):
 ```powershell
 cd frontend
 # NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8002
-bun run dev --port 3000
+npm run dev
 ```
 
 | URL | What |
@@ -365,9 +365,9 @@ Two Workers live in `workers/` and are deployed separately from the app:
 | Worker | Purpose | Source |
 | ------ | ------- | ------ |
 | `browser-failover` | Disabled until Chromium requests can be pinned to DNS addresses validated by the Worker; it returns `503`. | `workers/browser-failover/` |
-| `share-cache` | Stale third-party config for caching public share pages and Next.js static assets (`/share/`, `/_next/static/`). `workers/share-cache/wrangler.toml` has active routes and `CACHE_HOST` for `app.sunilted.qzz.io`, a hostname this project does not own. Replace the zone, routes and host before any deploy; this Worker is not part of the local Docker runtime. | `workers/share-cache/` |
+| `share-cache` | Opt-in edge cache Worker for public share pages and Next.js static assets (`/share/`, `/_next/static/`). `workers/share-cache/wrangler.toml` leaves `routes` commented out (`app.example.com` and `YOUR_CLOUDFLARE_ZONE_ID` placeholders) and sets `CACHE_HOST = ""` (fails closed, passing requests through). Configure your zone, routes, and `CACHE_HOST` before any deploy; this Worker is not part of the local Docker runtime. | `workers/share-cache/` |
 
-Neither Worker is required for the local Docker stack. Browser failover remains disabled even if `CLOUDFLARE_BROWSER_URL` is configured; a failed local browser check fails. The share-cache config in `workers/share-cache/wrangler.toml` targets a hostname the project does not own and must be replaced before any deploy. Do not treat that hostname as an active site.
+Neither Worker is required for the local Docker stack. Browser failover remains disabled even if `CLOUDFLARE_BROWSER_URL` is configured; a failed local browser check fails. The `share-cache` config in `workers/share-cache/wrangler.toml` leaves `routes` disabled and `CACHE_HOST` empty until configured for a domain you own.
 
 ## 12. Secrets
 
@@ -423,7 +423,7 @@ headers:
 
 ## 15. Production / hosting
 
-- No staging/production deploy target or pipeline is configured for the app itself (runs locally or via the all-in-one Docker container). A leftover `workers/share-cache/wrangler.toml` still points at a third-party hostname; replace that config before any deploy.
+- No staging/production deploy target or pipeline is configured for the app itself (runs locally or via the all-in-one Docker container). `workers/share-cache/wrangler.toml` leaves `routes` commented out (`app.example.com` / `YOUR_CLOUDFLARE_ZONE_ID` placeholders) and `CACHE_HOST` empty until configured for your domain.
 - Enterprise deploy and cloud hosting targets (Cloud Run, Cloud Build, Render, Vercel) are not configured.
 
 ---
