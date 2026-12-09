@@ -416,7 +416,8 @@ def import_monitors(
 
     if result.created:
         db.flush()
-        db.add_all(pending_versions)
+        for ver in pending_versions:
+            db.add(ver)
         db.flush()
 
     return result
