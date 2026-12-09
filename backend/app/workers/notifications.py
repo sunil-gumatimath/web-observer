@@ -89,6 +89,7 @@ def deliver_outbox_message(outbox_id: str) -> None:
             .values(
                 status=OutboxStatus.PROCESSING.value,
                 attempts=NotificationOutbox.attempts + 1,
+                updated_at=datetime.now(UTC),
             )
         )
         db.commit()
@@ -316,6 +317,8 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
         # a stuck PROCESSING row means its worker died mid-delivery.
         if old_status == OutboxStatus.PENDING.value and outbox.attempts > 0:
             continue
+        if old_status == OutboxStatus.PROCESSING.value:
+            outbox.status = OutboxStatus.PENDING.value
         outbox.updated_at = datetime.now(UTC)
         db.add(outbox)
         db.flush()
@@ -340,28 +343,15 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
 
 
 def _pinned_post(url: str, payload: dict, *, timeout: float = 30.0) -> httpx.Response:
-    """POST a JSON payload to a validated, IP-pinned URL (SSRF-safe delivery).
-
-    Validates the target against private/internal IPs and pins the resolved IP
-    into the transport so the DNS record cannot be re-pointed between validation
-    and connection.  Redirects are not followed — a notification webhook URL
-    should resolve directly.
-    """
-    from app.security.ssrf import PinnedIPTransport, SSRFError, validate_url_for_fetch
+    """POST a JSON payload to a validated, IP-pinned URL (SSRF-safe delivery)."""
+    from app.security.ssrf import SSRFError, pinned_post
 
     if not url.startswith("https://"):
         raise ValueError("Webhook URL must be https")
     try:
-        validated = validate_url_for_fetch(url, resolve_dns=True)
+        return pinned_post(url, payload=payload, timeout=timeout)
     except SSRFError as exc:
         raise ValueError(f"Blocked webhook address: {exc}") from exc
-    hostname = httpx.URL(url).host
-    transport = PinnedIPTransport(
-        pinned_ip=validated.resolved_ips[0],
-        server_hostname=hostname,
-    )
-    with httpx.Client(transport=transport, timeout=timeout, follow_redirects=False) as client:
-        return client.post(url, json=payload)
 
 
 def _send_slack(webhook_url: str, title: str, body: str, screenshot_url: str | None = None) -> str:

@@ -6,6 +6,7 @@ import csv
 import io
 import itertools
 import json
+import uuid
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -373,6 +374,7 @@ def import_monitors(
             break
 
         mon = Monitor(
+            id=uuid.uuid4(),
             workspace_id=workspace.id,
             name=row["name"][:255],
             url=url,
@@ -399,7 +401,6 @@ def import_monitors(
             base_interval_minutes=row["schedule_interval_minutes"],
         )
         db.add(mon)
-        db.flush()
         db.add(
             MonitorConfigVersion(
                 monitor_id=mon.id,
@@ -411,5 +412,8 @@ def import_monitors(
         )
         existing_urls.add(mon.url)
         result.created.append(str(mon.id))
+
+    if result.created:
+        db.flush()
 
     return result

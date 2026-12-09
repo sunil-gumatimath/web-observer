@@ -196,6 +196,7 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         .values(
             status="processing",
             attempts=WebhookDelivery.attempts + 1,
+            updated_at=datetime.now(UTC),
         )
     )
     db.commit()
@@ -204,6 +205,20 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         return
     # Reload claimed fields (ORM copy is stale after the bulk UPDATE).
     db.refresh(delivery)
+    claimed_attempts = delivery.attempts
+
+    def _finish_delivery(**values: object) -> bool:
+        res = db.execute(
+            sa_update(WebhookDelivery)
+            .where(
+                WebhookDelivery.id == delivery.id,
+                WebhookDelivery.status == "processing",
+                WebhookDelivery.attempts == claimed_attempts,
+            )
+            .values(updated_at=datetime.now(UTC), **values)
+        )
+        db.commit()
+        return getattr(res, "rowcount", 0) == 1
 
     body_obj = {
         "id": str(delivery.id),
@@ -275,11 +290,12 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         if resp is None:
             assert last_connect_exc is not None
             raise last_connect_exc
-        delivery.response_code = resp.status_code
         if 200 <= resp.status_code < 300:
-            delivery.status = "sent"
-            delivery.last_error = None
-            db.commit()
+            _finish_delivery(
+                response_code=resp.status_code,
+                status="sent",
+                last_error=None,
+            )
             return
         # Handle Retry-After header for 429 / 503
         retry_after = None
@@ -294,27 +310,33 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         error_text = f"HTTP {resp.status_code}: {resp.text[:500]}"
         if retry_after:
             error_text += f" (retry_after={retry_after}s)"
-        delivery.last_error = error_text
         if not _is_retryable_status(resp.status_code):
             # The receiver rejected the request itself (bad URL, auth, gone...).
             # Re-sending the identical payload cannot succeed, so stop here.
-            delivery.status = "failed"
-            db.commit()
+            _finish_delivery(
+                response_code=resp.status_code,
+                status="failed",
+                last_error=error_text,
+            )
             logger.warning(
                 "webhook_delivery_rejected id=%s status=%d", delivery_id, resp.status_code
             )
             return
-        delivery.status = "pending" if delivery.attempts < 5 else "failed"
-        db.commit()
-        if delivery.status == "pending":
+        next_status = "pending" if claimed_attempts < 5 else "failed"
+        won = _finish_delivery(
+            response_code=resp.status_code,
+            status=next_status,
+            last_error=error_text,
+        )
+        if won and next_status == "pending":
             # Ask Dramatiq to redeliver after our own backoff (or the receiver's
             # Retry-After). Without an explicit delay its generic 15s-doubling
             # backoff applied and the computed value was only logged.
-            backoff = retry_after or _backoff_seconds(delivery.attempts)
+            backoff = retry_after or _backoff_seconds(claimed_attempts)
             logger.info(
                 "webhook_delivery_retry id=%s attempt=%d backoff=%ds status=%d",
                 delivery_id,
-                delivery.attempts,
+                claimed_attempts,
                 backoff,
                 resp.status_code,
             )
@@ -322,12 +344,14 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
     except Retry:
         raise
     except Exception as exc:  # noqa: BLE001
-        delivery.status = "pending" if delivery.attempts < 5 else "failed"
-        delivery.last_error = str(exc)[:2000]
-        db.commit()
+        next_status = "pending" if claimed_attempts < 5 else "failed"
+        won = _finish_delivery(
+            status=next_status,
+            last_error=str(exc)[:2000],
+        )
         logger.exception("webhook_delivery_failed id=%s", delivery_id)
-        if delivery.status == "pending":
+        if won and next_status == "pending":
             raise Retry(
                 f"webhook delivery error: {type(exc).__name__}",
-                delay=_backoff_seconds(delivery.attempts) * 1000,
+                delay=_backoff_seconds(claimed_attempts) * 1000,
             ) from exc

@@ -191,42 +191,6 @@ def _pinned_stream(
     )
 
 
-def _pinned_get(url: str, *, timeout: httpx.Timeout, headers: dict[str, str]) -> httpx.Response:
-    """GET ``url`` trying each validated IP in turn (SSRF-pinned)."""
-    ips = resolve_and_validate(url, resolve_dns=True)
-    hostname = urlparse(url).hostname or ""
-    last_exc: BaseException | None = None
-    for ip in ips:
-        transport = PinnedIPTransport(pinned_ip=ip, server_hostname=hostname)
-        client = httpx.Client(
-            transport=transport,
-            timeout=timeout,
-            follow_redirects=False,
-            headers=headers,
-        )
-        with client:
-            try:
-                return client.get(url, follow_redirects=False)
-            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-                last_exc = exc
-                logger.debug("pinned_connect_failed host=%s ip=%s error=%s", hostname, ip, exc)
-                continue
-            except httpx.TimeoutException as exc:
-                raise FetchError("read_timeout", str(exc)) from exc
-            except httpx.RequestError as exc:
-                raise FetchError("internal_error", str(exc)) from exc
-    # Every resolved IP refused/timed-out at connect time.
-    if isinstance(last_exc, httpx.ConnectTimeout) or (
-        last_exc is not None and "timed out" in str(last_exc).lower()
-    ):
-        raise FetchError(
-            "connection_timeout", f"All {len(ips)} IPs for {hostname} timed out: {last_exc}"
-        )
-    raise FetchError(
-        "connection_timeout", f"All {len(ips)} IPs for {hostname} unreachable: {last_exc}"
-    )
-
-
 def bot_challenge_message(url: str, challenge: str, mode: str | None = None) -> str:
     """Explain a block without recommending an option the mode forbids."""
     from app.models.entities import PLAIN_HTTP_MODES

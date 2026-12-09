@@ -201,6 +201,14 @@ def revoke_share_link(
     db.commit()
 
 
+def _is_expired(expires_at: datetime | None, now: datetime) -> bool:
+    if expires_at is None:
+        return False
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=UTC)
+    return expires_at < now
+
+
 @router.get("/public/share/{token}", response_model=PublicShareOut)
 @limiter.limit("30/minute")
 def get_public_share(request: Request, token: str, db: Db) -> PublicShareOut:
@@ -208,7 +216,7 @@ def get_public_share(request: Request, token: str, db: Db) -> PublicShareOut:
     # old links keep working; new links are issued with the HMAC scheme only.
     row = db.scalar(select(ShareLink).where(ShareLink.token_hash.in_(candidate_hashes(token))))
     now = datetime.now(UTC)
-    if row is None or not row.enabled or (row.expires_at and row.expires_at < now):
+    if row is None or not row.enabled or _is_expired(row.expires_at, now):
         raise HTTPException(status_code=404, detail="Share link not found")
 
     monitor = db.get(Monitor, row.monitor_id)
@@ -392,7 +400,7 @@ def preview_invite(request: Request, token: str, db: Db) -> dict:
         select(WorkspaceInvite).where(WorkspaceInvite.token_hash.in_(candidate_hashes(token)))
     )
     now = datetime.now(UTC)
-    if row is None or (row.expires_at and row.expires_at < now):
+    if row is None or _is_expired(row.expires_at, now):
         raise HTTPException(status_code=404, detail="Invite link not found")
     if row.use_count >= row.max_uses:
         raise HTTPException(status_code=410, detail="Invite link has expired")
@@ -429,7 +437,7 @@ def redeem_invite(
     row = db.scalar(
         select(WorkspaceInvite).where(WorkspaceInvite.token_hash.in_(candidate_hashes(token)))
     )
-    if row is None or (row.expires_at and row.expires_at < now):
+    if row is None or _is_expired(row.expires_at, now):
         raise HTTPException(status_code=404, detail="Invite link not found")
     if row.role == "owner":
         # Defense-in-depth: legacy owner-role invites (pre-fix) are inert at

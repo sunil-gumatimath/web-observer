@@ -9,7 +9,7 @@ from typing import Any
 
 import regex
 
-from app.models.entities import LIST_DIFF_MODES, VALUE_MODES
+from app.models.entities import LIST_DIFF_MODES
 from app.services.structured import diff_lists, items_from_normalized
 
 logger = logging.getLogger(__name__)
@@ -468,6 +468,7 @@ def should_alert(
             )
 
     # Generic diff size threshold
+    changed_chars: int | None = None
     if "min_diff_chars" in cfg:
         try:
             need = int(cfg["min_diff_chars"])
@@ -478,12 +479,9 @@ def should_alert(
                 # readable digest there is nothing comparable: skip the
                 # threshold rather than counting characters in a hash string.
                 diff_len = _visual_distance(prev_text, new_text)
-            elif mode in VALUE_MODES:
-                # "USD 19.99" -> "USD 24.99" has a length delta of 0 but is a
-                # real change — count the characters that actually differ.
-                diff_len = _changed_char_count(prev_text, new_text)
             else:
-                diff_len = _changed_char_count(prev_text, new_text)
+                changed_chars = _changed_char_count(prev_text, new_text)
+                diff_len = changed_chars
             if diff_len is not None and diff_len < need:
                 return False, f"diff {diff_len} chars < {need}"
         except (ValueError, TypeError) as exc:
@@ -493,8 +491,10 @@ def should_alert(
         try:
             pct = float(cfg["percent_change"])
             # Measure edited characters, not just the difference in total lengths.
+            if changed_chars is None:
+                changed_chars = _changed_char_count(prev_text, new_text)
             max_len = max(len(prev_text), len(new_text), 1)
-            change_pct = _changed_char_count(prev_text, new_text) / max_len * 100
+            change_pct = changed_chars / max_len * 100
             if change_pct < pct:
                 return False, f"edited content {change_pct:.1f}% < {pct}%"
         except (ValueError, TypeError, ZeroDivisionError) as exc:
@@ -519,25 +519,30 @@ def should_alert(
                 )
             if result:
                 return False, f"new content matches excluded {cfg['regex_must_not_match']}"
-        lowered = (new_text or "").lower()
-        if "keyword_must_include" in cfg:
-            terms = [
-                k.strip().lower() for k in str(cfg["keyword_must_include"]).split(",") if k.strip()
-            ]
-            if not terms:
-                return (
-                    False,
-                    f"invalid empty keyword_must_include rule: {cfg['keyword_must_include']}",
-                )
-            if not any(t in lowered for t in terms):
-                return False, f"new content missing keyword: {cfg['keyword_must_include']}"
-        if "keyword_must_exclude" in cfg:
-            terms = [
-                k.strip().lower() for k in str(cfg["keyword_must_exclude"]).split(",") if k.strip()
-            ]
-            matched = next((t for t in terms if t in lowered), None)
-            if matched is not None:
-                return False, f"new content matches excluded keyword: {matched}"
+        if "keyword_must_include" in cfg or "keyword_must_exclude" in cfg:
+            lowered = (new_text or "").lower()
+            if "keyword_must_include" in cfg:
+                terms = [
+                    k.strip().lower()
+                    for k in str(cfg["keyword_must_include"]).split(",")
+                    if k.strip()
+                ]
+                if not terms:
+                    return (
+                        False,
+                        f"invalid empty keyword_must_include rule: {cfg['keyword_must_include']}",
+                    )
+                if not any(t in lowered for t in terms):
+                    return False, f"new content missing keyword: {cfg['keyword_must_include']}"
+            if "keyword_must_exclude" in cfg:
+                terms = [
+                    k.strip().lower()
+                    for k in str(cfg["keyword_must_exclude"]).split(",")
+                    if k.strip()
+                ]
+                matched = next((t for t in terms if t in lowered), None)
+                if matched is not None:
+                    return False, f"new content matches excluded keyword: {matched}"
 
     return True, None
 

@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import unicodedata
+from functools import lru_cache
 from typing import Any
 
 import regex
@@ -36,6 +37,17 @@ _WS_RE = re.compile(r"[ \t]+")
 _BLANK_RE = re.compile(r"\n{3,}")
 # Trailing whitespace-only lines (blank lines that still carry spaces/tabs).
 _WS_ONLY_LINE_RE = re.compile(r"^[ \t]+$", re.MULTILINE)
+_EMPTY_LINK_RE = re.compile(r"\[\s*\]\(([^)\s]+)\)")
+_INLINE_IMG_PAD_RE = re.compile(r"(!\[[^\]]*\]\([^)\s]+\))(?=[A-Za-z0-9])")
+_ANY_WS_RE = re.compile(r"\s+")
+_DIGIT_RE = re.compile(r"\d")
+_SEP_RE = re.compile(r"[.,]")
+
+
+@lru_cache(maxsize=256)
+def _compile_ignore_regex(pattern: str) -> Any:
+    # pi-lens-ignore: python-unsafe-regex - validated, time-bounded, auth-scoped
+    return regex.compile(pattern, flags=regex.MULTILINE)
 
 
 _NON_CONTENT_TAGS = "script, style, noscript, template, video, audio, canvas, svg, iframe"
@@ -158,8 +170,7 @@ def apply_ignore_regexes(text: str, patterns: list[str], *, preserve_markdown: b
                 f"Ignore regex longer than {_MAX_IGNORE_REGEX_PATTERN_LEN} characters",
             )
         try:
-            # pi-lens-ignore: python-unsafe-regex - validated, time-bounded, auth-scoped
-            rx = regex.compile(pattern, flags=regex.MULTILINE)
+            rx = _compile_ignore_regex(pattern)
         except (regex.error, re.error) as exc:
             raise ExtractionError(
                 "normalization_failed", f"Invalid ignore regex: {pattern}"
@@ -255,24 +266,17 @@ def _normalize_markdown_fragment(text: str) -> str:
     text = html.unescape(text)
     text = unicodedata.normalize("NFKC", text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = re.sub(r"\[\s*\]\(([^)\s]+)\)", r"\1", text)
+    text = _EMPTY_LINK_RE.sub(r"\1", text)
     # Ensure inline images followed immediately by link/card text have a space
-    text = re.sub(r"(!\[[^\]]*\]\([^)\s]+\))(?=[A-Za-z0-9])", r"\1 ", text)
+    text = _INLINE_IMG_PAD_RE.sub(r"\1 ", text)
     lines = [_WS_RE.sub(" ", line).strip() for line in text.split("\n")]
     text = "\n".join(lines)
     text = _BLANK_RE.sub("\n\n", text)
     return text.strip()
 
 
-def _fragment_to_markdown(
-    fragment_html: str,
-    *,
-    ignore_regexes: list[str] | None = None,
-) -> str:
-    """Convert already-cleaned HTML markup to normalized Markdown."""
-    if markdownify is None:
-        return extract_text(fragment_html, ignore_regexes=ignore_regexes)
-    converter = _ObserverMarkdownConverter(
+_MARKDOWN_CONVERTER = (
+    _ObserverMarkdownConverter(
         heading_style="ATX",
         bullets="-",
         convert=[
@@ -319,7 +323,20 @@ def _fragment_to_markdown(
             "figure",
         ],
     )
-    md_text = converter.convert(fragment_html)
+    if markdownify is not None
+    else None
+)
+
+
+def _fragment_to_markdown(
+    fragment_html: str,
+    *,
+    ignore_regexes: list[str] | None = None,
+) -> str:
+    """Convert already-cleaned HTML markup to normalized Markdown."""
+    if _MARKDOWN_CONVERTER is None:
+        return extract_text(fragment_html, ignore_regexes=ignore_regexes)
+    md_text = _MARKDOWN_CONVERTER.convert(fragment_html)
     text = _normalize_markdown_fragment(md_text)
     return apply_ignore_regexes(text, ignore_regexes or [], preserve_markdown=True)
 
@@ -384,7 +401,7 @@ def normalize_text(text: str) -> str:
     text = unicodedata.normalize("NFKC", text)
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     # Clean empty link tokens like [](url) -> url
-    text = re.sub(r"\[\s*\]\(([^)\s]+)\)", r"\1", text)
+    text = _EMPTY_LINK_RE.sub(r"\1", text)
     lines = [_WS_RE.sub(" ", line).strip() for line in text.split("\n")]
     text = "\n".join(line for line in lines if line != "")
     text = _BLANK_RE.sub("\n\n", text)
@@ -421,7 +438,7 @@ def normalize_markdown_text(text: str) -> str:
     # runs collapse consistently (indentation of blank lines is meaningless).
     text = _WS_ONLY_LINE_RE.sub("", text)
     # Collapse 3+ newlines (2+ blank lines) into a single blank line.
-    text = re.sub(r"\n{3,}", "\n\n", text)
+    text = _BLANK_RE.sub("\n\n", text)
     return text.strip("\n")
 
 
@@ -490,25 +507,39 @@ def _inside_tags(node: Any, tags: tuple[str, ...]) -> bool:
     return False
 
 
+_COOKIE_BANNER_SELECTOR = (
+    "#onetrust-banner-sdk, #onetrust-consent-sdk, #CybotCookiebotDialog, "
+    "#cookie-banner, #cookie-consent, #cookie-notice, #gdpr-cookie-notice, "
+    '[data-testid="cookie-banner"], [data-cookieconsent]'
+)
+_BOILERPLATE_SELECTOR = (
+    "nav, header, footer, aside, button, select, input, textarea, "
+    '[role="navigation"], [role="banner"], [role="contentinfo"], '
+    '[role="toolbar"], [role="combobox"], [role="listbox"], [role="tablist"], '
+    ".nav, .navbar, .header, .footer, .cookie, .cookies"
+)
+
+
 def _strip_cookie_banners(tree: HTMLParser) -> None:
     """Remove cookie/consent modals and floating banners without touching articles."""
-    for sel in (
-        "#onetrust-banner-sdk",
-        "#onetrust-consent-sdk",
-        "#CybotCookiebotDialog",
-        "#cookie-banner",
-        "#cookie-consent",
-        "#cookie-notice",
-        "#gdpr-cookie-notice",
-        '[data-testid="cookie-banner"]',
-        "[data-cookieconsent]",
-    ):
-        try:
-            for node in tree.css(sel):
-                if node.css_first("main, article") is None:
-                    node.decompose()
-        except Exception:
-            pass
+    # Precompute ancestors of <main>/<article> in O(depth * count) so we never
+    # run O(subtree) node.css_first("main, article") inside the node loop.
+    main_ancestors: set[int] = set()
+    for m in tree.css("main, article"):
+        cur = m
+        while cur is not None:
+            nid = id(cur)
+            if nid in main_ancestors:
+                break
+            main_ancestors.add(nid)
+            cur = cur.parent
+
+    try:
+        for node in tree.css(_COOKIE_BANNER_SELECTOR):
+            if id(node) not in main_ancestors:
+                node.decompose()
+    except Exception:
+        pass
 
     candidates = tree.css(
         "dialog, [role], [aria-modal], [id], [class], [aria-label], div, section, aside, p"
@@ -518,7 +549,7 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
             continue
         if node.tag in {"html", "body", "main", "article"}:
             continue
-        if node.css_first("main, article") is not None:
+        if id(node) in main_ancestors:
             continue
 
         is_dialog_or_attr = _is_dialog_node(node) or _has_cookie_attr(node)
@@ -549,34 +580,11 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
 
 def _strip_boilerplate(tree: HTMLParser) -> None:
     """Remove common chrome that trafilatura/markdownify miss on React-heavy pages."""
-    for sel in (
-        "nav",
-        "header",
-        "footer",
-        "aside",
-        "button",
-        "select",
-        "input",
-        "textarea",
-        '[role="navigation"]',
-        '[role="banner"]',
-        '[role="contentinfo"]',
-        '[role="toolbar"]',
-        '[role="combobox"]',
-        '[role="listbox"]',
-        '[role="tablist"]',
-        ".nav",
-        ".navbar",
-        ".header",
-        ".footer",
-        ".cookie",
-        ".cookies",
-    ):
-        try:
-            for node in tree.css(sel):
-                node.decompose()
-        except Exception:
-            pass
+    try:
+        for node in tree.css(_BOILERPLATE_SELECTOR):
+            node.decompose()
+    except Exception:
+        pass
     _strip_cookie_banners(tree)
 
 
@@ -722,15 +730,15 @@ def _normalize_amount(raw: str, *, dot_is_grouping: bool = False) -> str:
     with a 3-digit tail is a thousands group (``1,200``). Trailing-symbol
     (European) prices opt into dot-as-grouping at the candidate layer.
     """
-    s = re.sub(r"\s+", "", raw).strip(".,")
-    if not s or not re.search(r"\d", s):
+    s = _ANY_WS_RE.sub("", raw).strip(".,")
+    if not s or not _DIGIT_RE.search(s):
         return ""
     last_dot, last_comma = s.rfind("."), s.rfind(",")
     if last_dot != -1 and last_comma != -1:
         # Both present → later one separates decimals, the other groups.
         dec_idx = max(last_dot, last_comma)
         dec_part = s[dec_idx + 1 :]
-        int_part = re.sub(r"[.,]", "", s[:dec_idx])
+        int_part = _SEP_RE.sub("", s[:dec_idx])
         return f"{int_part}.{dec_part}"
     sep_char = "." if last_dot != -1 else ("," if last_comma != -1 else "")
     if sep_char:
@@ -739,14 +747,14 @@ def _normalize_amount(raw: str, *, dot_is_grouping: bool = False) -> str:
             # A 3-digit group: ``1,200`` everywhere, and ``1.200 ¥`` on the
             # trailing-symbol (European) path. Bare ``10.000``/``0.500``
             # keep their dot: losing it would 1000x the price.
-            return re.sub(r"[.,]", "", s)
+            return _SEP_RE.sub("", s)
         if sep_char == "." and s.count(".") > 1:
             # Multiple dots are grouping (``1.234.567``).
-            return re.sub(r"[.,]", "", s)
+            return _SEP_RE.sub("", s)
         if 1 <= len(tail) <= 3:
             # ``19.99``, ``19,99``, ``10.000``, ``0.500``.
             return f"{head.replace(',', '').replace('.', '')}.{tail}"
-        return re.sub(r"[.,]", "", s)
+        return _SEP_RE.sub("", s)
     return s
 
 
@@ -755,6 +763,19 @@ def _normalize_amount(raw: str, *, dot_is_grouping: bool = False) -> str:
 # first candidate must not be tagged "now" by the second one's label.
 _CURRENT_PRICE_RE = re.compile(r"\b(now|final|current|sale|today)\b", re.I)
 _COMPARE_AT_RE = re.compile(r"\b(was|old|reg(?:ular)?|compare(?:-at)?|rrp|list)\b", re.I)
+
+
+_PRICE_SYM_CLS = re.escape(_PRICE_SYMBOLS)
+_PRICE_CODE_ALT = "|".join(_PRICE_CODES)
+_PRICE_PREFIX_ALT = "|".join(
+    re.escape(p) for p in sorted(_PREFIXED_PRICE_SYMBOLS, key=len, reverse=True)
+)
+_PREFIXED_PRICE_RE = re.compile(rf"(?<![A-Za-z])({_PRICE_PREFIX_ALT})\s*{_AMOUNT}", re.IGNORECASE)
+_SYMBOL_LED_PRICE_RE = re.compile(rf"([{_PRICE_SYM_CLS}])\s*{_AMOUNT}")
+_SYMBOL_AFTER_PRICE_RE = re.compile(rf"{_AMOUNT}\s*([{_PRICE_SYM_CLS}])")
+_CODE_BEFORE_PRICE_RE = re.compile(rf"\b({_PRICE_CODE_ALT})\s*{_AMOUNT}", re.IGNORECASE)
+_CODE_AFTER_PRICE_RE = re.compile(rf"{_AMOUNT}\s*\b({_PRICE_CODE_ALT})\b", re.IGNORECASE)
+_BARE_PRICE_RE = re.compile(r"(?:price|cost|amount)\D{0,20}?" + _AMOUNT, re.I)
 
 
 def _price_candidates(text: str) -> list[tuple[int, str, str]]:
@@ -767,16 +788,10 @@ def _price_candidates(text: str) -> list[tuple[int, str, str]]:
             context = text[max(0, position - 64) : position].lower()
             candidates.append((position, f"{code} {amount}", context))
 
-    sym_cls = re.escape(_PRICE_SYMBOLS)
-    code_alt = "|".join(_PRICE_CODES)
-    prefix_alt = "|".join(
-        re.escape(p) for p in sorted(_PREFIXED_PRICE_SYMBOLS, key=len, reverse=True)
-    )
-
     # 0) Prefixed symbols (CA$19.99, A$29.99, R$99,90, CN¥100, etc.) take
     #    precedence over bare '$' / '¥' at the same position.
     covered_symbol_positions: set[int] = set()
-    for match in re.finditer(rf"(?<![A-Za-z])({prefix_alt})\s*{_AMOUNT}", text, re.IGNORECASE):
+    for match in _PREFIXED_PRICE_RE.finditer(text):
         prefix = match.group(1).upper()
         code = _PREFIXED_PRICE_SYMBOLS.get(prefix)
         if code:
@@ -784,13 +799,13 @@ def _price_candidates(text: str) -> list[tuple[int, str, str]]:
             covered_symbol_positions.add(match.start(1) + len(prefix) - 1)
 
     # 1) Symbol-led: $19.99, € 20, £15.00, ¥1,200
-    for match in re.finditer(rf"([{sym_cls}])\s*{_AMOUNT}", text):
+    for match in _SYMBOL_LED_PRICE_RE.finditer(text):
         if match.start(1) in covered_symbol_positions:
             continue
         add(match.start(), _SYMBOL_TO_CODE.get(match.group(1), "USD"), match.group(2))
 
     # 2) Symbol-after (common in Europe): 19,99 €, 1290 Ft-style trailing symbol
-    for match in re.finditer(rf"{_AMOUNT}\s*([{sym_cls}])", text):
+    for match in _SYMBOL_AFTER_PRICE_RE.finditer(text):
         # Trailing symbol = European convention: 1.200 is a grouped thousand.
         add(
             match.start(),
@@ -800,16 +815,16 @@ def _price_candidates(text: str) -> list[tuple[int, str, str]]:
         )
 
     # 3) ISO code before or after the number: USD 19.99 / 19.99 EUR
-    for match in re.finditer(rf"\b({code_alt})\s*{_AMOUNT}", text, re.IGNORECASE):
+    for match in _CODE_BEFORE_PRICE_RE.finditer(text):
         add(match.start(), match.group(1).upper(), match.group(2))
-    for match in re.finditer(rf"{_AMOUNT}\s*\b({code_alt})\b", text, re.IGNORECASE):
+    for match in _CODE_AFTER_PRICE_RE.finditer(text):
         add(match.start(), match.group(2).upper(), match.group(1))
 
     # 4) Bare decimal labelled as price-like text. Only used as a last resort
-    # when no currency symbol or ISO code was found, so that an attribute like
-    # class="price" cannot shadow a real "$29.99" candidate.
+    #    when no currency symbol or ISO code was found, so that an attribute like
+    #    class="price" cannot shadow a real "$29.99" candidate.
     if not candidates:
-        bare = re.search(r"(?:price|cost|amount)\D{0,20}?" + _AMOUNT, text, re.I)
+        bare = _BARE_PRICE_RE.search(text)
         if bare:
             amount = _normalize_amount(bare.group(1))
             if amount:

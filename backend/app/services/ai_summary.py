@@ -21,9 +21,7 @@ import httpx
 
 from app.config import get_settings
 from app.security.ssrf import (
-    PinnedIPTransport,
     SSRFError,
-    resolve_and_validate,
     validate_url_for_fetch,
 )
 from app.services.model_catalog import (
@@ -664,27 +662,9 @@ def _extract_usage(data: dict) -> int:
 
 def _pinned_post(url: str, *, headers: dict, payload: dict, timeout: float) -> httpx.Response:
     """POST to a freshly validated, pinned public IP without following redirects."""
-    parsed = urlparse(url)
-    hostname = parsed.hostname
-    if hostname is None:
-        raise ValueError("LLM provider URL must include a hostname")
-    resolved_ips = resolve_and_validate(url)
-    last_exc: Exception | None = None
-    for ip in resolved_ips:
-        try:
-            transport = PinnedIPTransport(pinned_ip=ip, server_hostname=hostname)
-            with httpx.Client(
-                transport=transport,
-                timeout=timeout,
-                follow_redirects=False,
-            ) as client:
-                return client.post(url, headers=headers, json=payload)
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
-            last_exc = exc
-            continue
-    if last_exc is not None:
-        raise last_exc
-    raise RuntimeError("LLM provider resolved no usable public addresses")
+    from app.security.ssrf import pinned_post
+
+    return pinned_post(url, headers=headers, payload=payload, timeout=timeout)
 
 
 def _post_with_retries(

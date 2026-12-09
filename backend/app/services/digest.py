@@ -312,6 +312,13 @@ def due_digest_workspaces(
     ).all()
     for ws in workspaces:
         hour = int(ws.digest_hour_utc if ws.digest_hour_utc is not None else 14)
+        if not 0 <= hour <= 23:
+            logger.warning(
+                "digest_invalid_hour workspace_id=%s digest_hour_utc=%s",
+                ws.id,
+                hour,
+            )
+            continue
         scheduled = now.replace(hour=hour, minute=0, second=0, microsecond=0)
         if scheduled > now:
             scheduled -= timedelta(days=1)
