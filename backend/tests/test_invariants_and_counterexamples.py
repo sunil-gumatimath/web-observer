@@ -16,7 +16,7 @@ from app.workers.notifications import reap_stuck_outbox_messages
 
 
 def test_invariant_reap_stuck_processing_outbox_resets_to_pending(monkeypatch) -> None:
-    """Counterexample 3.2a: stuck PROCESSING outbox rows must reset to PENDING so claim succeeds."""
+    """Counterexample 3.2a: stuck PROCESSING outbox rows must reset to PENDING via fenced UPDATE."""
     stuck = SimpleNamespace(
         id=uuid.uuid4(),
         status=OutboxStatus.PROCESSING.value,
@@ -27,6 +27,7 @@ def test_invariant_reap_stuck_processing_outbox_resets_to_pending(monkeypatch) -
 
     fake_db = MagicMock()
     fake_db.scalars.return_value.all.return_value = [stuck]
+    fake_db.execute.return_value = SimpleNamespace(rowcount=1)
 
     enqueued: list[str] = []
     monkeypatch.setattr(
@@ -36,7 +37,7 @@ def test_invariant_reap_stuck_processing_outbox_resets_to_pending(monkeypatch) -
 
     reaped = reap_stuck_outbox_messages(fake_db, older_than_seconds=600)
     assert reaped == 1
-    assert stuck.status == OutboxStatus.PENDING.value
+    assert fake_db.execute.called
     assert enqueued == [str(stuck.id)]
 
 

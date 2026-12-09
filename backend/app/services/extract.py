@@ -275,57 +275,53 @@ def _normalize_markdown_fragment(text: str) -> str:
     return text.strip()
 
 
-_MARKDOWN_CONVERTER = (
-    _ObserverMarkdownConverter(
-        heading_style="ATX",
-        bullets="-",
-        convert=[
-            "a",
-            "img",
-            "strong",
-            "em",
-            "code",
-            "pre",
-            "li",
-            "h1",
-            "h2",
-            "h3",
-            "h4",
-            "h5",
-            "h6",
-            "p",
-            "blockquote",
-            "table",
-            "div",
-            "section",
-            "article",
-            "figure",
-            "figcaption",
-            "dl",
-            "dt",
-            "dd",
-            "span",
-            "time",
-            "small",
-            "label",
-        ],
-        # Without this, markdownify silently drops any <img> whose direct
-        # parent is an inline element (<a><img></a>, <span>, <p> wrappers...)
-        # and keeps only its alt text — losing most linked logos/thumbnails.
-        keep_inline_images_in=[
-            "a",
-            "p",
-            "div",
-            "td",
-            "th",
-            "li",
-            "span",
-            "figure",
-        ],
-    )
-    if markdownify is not None
-    else None
-)
+_MARKDOWN_CONVERTER_KWARGS: dict[str, Any] = {
+    "heading_style": "ATX",
+    "bullets": "-",
+    "convert": [
+        "a",
+        "img",
+        "strong",
+        "em",
+        "code",
+        "pre",
+        "li",
+        "h1",
+        "h2",
+        "h3",
+        "h4",
+        "h5",
+        "h6",
+        "p",
+        "blockquote",
+        "table",
+        "div",
+        "section",
+        "article",
+        "figure",
+        "figcaption",
+        "dl",
+        "dt",
+        "dd",
+        "span",
+        "time",
+        "small",
+        "label",
+    ],
+    # Without this, markdownify silently drops any <img> whose direct
+    # parent is an inline element (<a><img></a>, <span>, <p> wrappers...)
+    # and keeps only its alt text — losing most linked logos/thumbnails.
+    "keep_inline_images_in": [
+        "a",
+        "p",
+        "div",
+        "td",
+        "th",
+        "li",
+        "span",
+        "figure",
+    ],
+}
 
 
 def _fragment_to_markdown(
@@ -334,9 +330,10 @@ def _fragment_to_markdown(
     ignore_regexes: list[str] | None = None,
 ) -> str:
     """Convert already-cleaned HTML markup to normalized Markdown."""
-    if _MARKDOWN_CONVERTER is None:
+    if markdownify is None:
         return extract_text(fragment_html, ignore_regexes=ignore_regexes)
-    md_text = _MARKDOWN_CONVERTER.convert(fragment_html)
+    converter = _ObserverMarkdownConverter(**_MARKDOWN_CONVERTER_KWARGS)
+    md_text = converter.convert(fragment_html)
     text = _normalize_markdown_fragment(md_text)
     return apply_ignore_regexes(text, ignore_regexes or [], preserve_markdown=True)
 

@@ -88,10 +88,15 @@ def test_prop_is_same_browser_host_normalization(
 
 @given(s=st.text(min_size=0, max_size=80))
 def test_prop_domain_from_url_never_hardcodes_github(s: str) -> None:
-    """Schemeless strings without a valid hostname must never silently return 'github.com'."""
-    if "github.com" in s.lower():
+    """Strings without a parsed authority must return 'unknown' and never 'github.com'."""
+    from urllib.parse import urlparse
+
+    try:
+        parsed_host = urlparse(s).hostname
+    except ValueError:
         return
-    assert domain_from_url(s) != "github.com"
+    if parsed_host is None:
+        assert domain_from_url(s) == "unknown"
 
 
 def test_prop_browser_host_resolver_empty_ips_fails() -> None:
@@ -230,13 +235,19 @@ def test_prop_resolve_json_path_negative_indexing(xs: list[int], idx: int) -> No
     assert resolve_json_path(xs, f"[{neg}]") == xs[idx]
 
 
-@given(s=st.text(max_size=200))
+@given(s=st.text(min_size=0, max_size=200).filter(lambda x: "&" not in x and "\ufeff" not in x))
 def test_prop_normalize_text_and_markdown_idempotent(s: str) -> None:
-    """Normalization must be idempotent: f(f(s)) == f(s)."""
+    """Normalization is idempotent on plain text (single-pass entity/BOM decoding aside)."""
     n1 = normalize_text(s)
     assert normalize_text(n1) == n1
     m1 = normalize_markdown_text(s)
     assert normalize_markdown_text(m1) == m1
+
+
+def test_normalize_single_pass_entity_and_bom() -> None:
+    """Explicitly document single-pass HTML unescape and BOM strip behavior."""
+    assert normalize_text("&amp;lt;") == "&lt;"
+    assert normalize_markdown_text("\ufeff\ufeffhello") == "\ufeffhello"
 
 
 @given(
@@ -274,8 +285,12 @@ def test_prop_api_key_role_never_owner_and_fails_closed(role: str | None) -> Non
     resolved = _api_key_role(SimpleNamespace(role=role))
     assert resolved != "owner"
     assert resolved in ROLE_RANK
-    if role not in {"viewer", "editor", "admin"}:
+    normalized = (role or "").strip().lower()
+    allowed = set(ROLE_RANK) - {"owner"}
+    if normalized not in allowed:
         assert resolved == "viewer"
+    else:
+        assert resolved == normalized
 
 
 # ---------------------------------------------------------------------------

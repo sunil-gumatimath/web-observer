@@ -317,11 +317,21 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
         # a stuck PROCESSING row means its worker died mid-delivery.
         if old_status == OutboxStatus.PENDING.value and outbox.attempts > 0:
             continue
-        if old_status == OutboxStatus.PROCESSING.value:
-            outbox.status = OutboxStatus.PENDING.value
-        outbox.updated_at = datetime.now(UTC)
-        db.add(outbox)
-        db.flush()
+        claim = db.execute(
+            sa_update(NotificationOutbox)
+            .where(
+                NotificationOutbox.id == outbox.id,
+                NotificationOutbox.status == old_status,
+                NotificationOutbox.attempts == outbox.attempts,
+                NotificationOutbox.updated_at == outbox.updated_at,
+            )
+            .values(
+                status=OutboxStatus.PENDING.value,
+                updated_at=datetime.now(UTC),
+            )
+        )
+        if getattr(claim, "rowcount", 0) != 1:
+            continue
         enqueued.append(str(outbox.id))
         reaped += 1
         logger.warning(
@@ -338,7 +348,10 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
         # until the next reaper cycle.
         db.commit()
         for outbox_id in enqueued:
-            deliver_outbox_message.send(outbox_id)
+            try:
+                deliver_outbox_message.send(outbox_id)
+            except Exception:  # noqa: BLE001 - isolate broker failure per row
+                logger.exception("reaped_outbox_enqueue_failed outbox_id=%s", outbox_id)
     return reaped
 
 

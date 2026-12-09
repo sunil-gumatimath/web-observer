@@ -187,7 +187,7 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
     # PROCESSING. Dramatiq is at-least-once and the reaper re-enqueues rows,
     # so a redelivered message racing a live attempt sees rowcount 0 and
     # exits instead of double-delivering.
-    claim = db.execute(
+    claim_stmt = (
         sa_update(WebhookDelivery)
         .where(
             WebhookDelivery.id == delivery.id,
@@ -198,14 +198,15 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
             attempts=WebhookDelivery.attempts + 1,
             updated_at=datetime.now(UTC),
         )
+        .returning(WebhookDelivery.attempts)
     )
+    claimed_row = db.execute(claim_stmt).first()
     db.commit()
-    # rowcount exists on CursorResult; the Result stub omits it.
-    if claim.rowcount != 1:  # type: ignore[attr-defined]
+    if claimed_row is None:
         return
+    claimed_attempts = int(claimed_row[0])
     # Reload claimed fields (ORM copy is stale after the bulk UPDATE).
     db.refresh(delivery)
-    claimed_attempts = delivery.attempts
 
     def _finish_delivery(**values: object) -> bool:
         res = db.execute(
