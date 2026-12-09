@@ -206,6 +206,7 @@ def import_monitors(
             for u, err in pool.map(_check_url, candidate_urls):
                 url_validation_cache[u] = err
 
+    pending_versions: list[MonitorConfigVersion] = []
     for idx, raw in enumerate(rows):
         try:
             row = _normalize_row(raw)
@@ -401,7 +402,7 @@ def import_monitors(
             base_interval_minutes=row["schedule_interval_minutes"],
         )
         db.add(mon)
-        db.add(
+        pending_versions.append(
             MonitorConfigVersion(
                 monitor_id=mon.id,
                 version=1,
@@ -414,6 +415,8 @@ def import_monitors(
         result.created.append(str(mon.id))
 
     if result.created:
+        db.flush()
+        db.add_all(pending_versions)
         db.flush()
 
     return result
