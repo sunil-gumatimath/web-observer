@@ -83,3 +83,18 @@ def test_invariant_multiday_claim_slot_never_exceeds_now_on_dst_spring_forward()
             now = start + timedelta(minutes=15 * step)
             slot = _claim_slot(now, minutes, timezone="America/New_York")
             assert slot <= now, f"slot {slot} > now {now} for interval={minutes}"
+
+
+def test_invariant_extract_preserves_main_inside_cookie_wrapper_and_nested_boilerplate() -> None:
+    """Cookie/boilerplate stripping must never delete <main> ancestors or crash on nested nodes."""
+    from app.services.extract import extract_markdown
+
+    html = (
+        "<html><body>"
+        "<nav><button>Menu</button></nav>"
+        '<div id="cookie-banner"><main><p>We use cookies to keep real article content.</p></main></div>'
+        "</body></html>"
+    )
+    out = extract_markdown(html)
+    assert "real article content" in out
+    assert "Menu" not in out

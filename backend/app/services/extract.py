@@ -528,7 +528,7 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
     for m in tree.css("main, article"):
         cur = m
         while cur is not None:
-            nid = id(cur)
+            nid = cur.mem_id
             if nid in main_ancestors:
                 break
             main_ancestors.add(nid)
@@ -536,7 +536,7 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
 
     try:
         for node in tree.css(_COOKIE_BANNER_SELECTOR):
-            if id(node) not in main_ancestors:
+            if node.parent is not None and node.mem_id not in main_ancestors:
                 node.decompose()
     except Exception:
         pass
@@ -549,7 +549,7 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
             continue
         if node.tag in {"html", "body", "main", "article"}:
             continue
-        if id(node) in main_ancestors:
+        if node.mem_id in main_ancestors:
             continue
 
         is_dialog_or_attr = _is_dialog_node(node) or _has_cookie_attr(node)
@@ -582,7 +582,8 @@ def _strip_boilerplate(tree: HTMLParser) -> None:
     """Remove common chrome that trafilatura/markdownify miss on React-heavy pages."""
     try:
         for node in tree.css(_BOILERPLATE_SELECTOR):
-            node.decompose()
+            if node.parent is not None:
+                node.decompose()
     except Exception:
         pass
     _strip_cookie_banners(tree)
