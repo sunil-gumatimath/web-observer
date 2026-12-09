@@ -521,9 +521,9 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
     """Remove cookie/consent modals and floating banners without touching articles."""
     # Precompute ancestors of <main>/<article> in O(depth * count) so we never
     # run O(subtree) node.css_first("main, article") inside the node loop.
-    main_ancestors: set[int] = set()
+    main_ancestors: set[Any] = set()
     for m in tree.css("main, article"):
-        cur = m
+        cur: Any = m
         while cur is not None:
             nid = cur.mem_id
             if nid in main_ancestors:
