@@ -241,6 +241,7 @@ def pinned_post(
     payload: dict,
     headers: dict | None = None,
     timeout: float = 30.0,
+    retry_exceptions: tuple[type[Exception], ...] = (httpx.TimeoutException, httpx.TransportError),
 ) -> httpx.Response:
     """POST JSON to a validated, IP-pinned public URL without following redirects."""
     hostname = urlparse(url).hostname
@@ -257,7 +258,7 @@ def pinned_post(
                 follow_redirects=False,
             ) as client:
                 return client.post(url, headers=headers, json=payload)
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
+        except retry_exceptions as exc:
             last_exc = exc
             continue
     if last_exc is not None:

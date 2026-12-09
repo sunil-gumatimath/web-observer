@@ -362,7 +362,14 @@ def _pinned_post(url: str, payload: dict, *, timeout: float = 30.0) -> httpx.Res
     if not url.startswith("https://"):
         raise ValueError("Webhook URL must be https")
     try:
-        return pinned_post(url, payload=payload, timeout=timeout)
+        # Only retry across IPs on connect failures so non-idempotent chat webhooks
+        # never double-post after a ReadTimeout or mid-response transport error.
+        return pinned_post(
+            url,
+            payload=payload,
+            timeout=timeout,
+            retry_exceptions=(httpx.ConnectError, httpx.ConnectTimeout),
+        )
     except SSRFError as exc:
         raise ValueError(f"Blocked webhook address: {exc}") from exc
 
