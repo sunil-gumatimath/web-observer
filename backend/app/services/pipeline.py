@@ -1532,8 +1532,8 @@ def apply_fetch_result(
     async_enrich = (
         enrichment is not None and getattr(enrichment, "provider", None) == "heuristic_pending"
     )
-    outbox_ids: list[str] = []
-    webhook_ids: list[str] = []
+    outbox_ids: list[uuid.UUID] = []
+    webhook_ids: list[uuid.UUID] = []
     if not async_enrich:
         outbox_ids, webhook_ids = _queue_notifications(db, monitor, change, ctx)
 
