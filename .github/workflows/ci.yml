@@ -74,8 +74,10 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         continue-on-error: false
+      - name: Property & invariant tests
+        run: pytest -q tests/test_bug_history_properties.py tests/test_invariants_and_counterexamples.py
       - name: Unit tests
-        run: pytest -q -m "not integration"
+        run: pytest -q -m "not integration" --ignore=tests/test_bug_history_properties.py --ignore=tests/test_invariants_and_counterexamples.py
 
   backend-integration:
     name: Backend integration tests

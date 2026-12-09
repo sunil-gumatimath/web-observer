@@ -233,3 +233,34 @@ class PinnedIPTransport(httpx.HTTPTransport):
             return super().handle_request(request)
         finally:
             request.url = original
+
+
+def pinned_post(
+    url: str,
+    *,
+    payload: dict,
+    headers: dict | None = None,
+    timeout: float = 30.0,
+    retry_exceptions: tuple[type[Exception], ...] = (httpx.TimeoutException, httpx.TransportError),
+) -> httpx.Response:
+    """POST JSON to a validated, IP-pinned public URL without following redirects."""
+    hostname = urlparse(url).hostname
+    if hostname is None:
+        raise ValueError("Target URL must include a hostname")
+    resolved_ips = resolve_and_validate(url)
+    last_exc: Exception | None = None
+    for ip in resolved_ips:
+        try:
+            transport = PinnedIPTransport(pinned_ip=ip, server_hostname=hostname)
+            with httpx.Client(
+                transport=transport,
+                timeout=timeout,
+                follow_redirects=False,
+            ) as client:
+                return client.post(url, headers=headers, json=payload)
+        except retry_exceptions as exc:
+            last_exc = exc
+            continue
+    if last_exc is not None:
+        raise last_exc
+    raise RuntimeError("Target resolved no usable public addresses")

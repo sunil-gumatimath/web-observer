@@ -1346,8 +1346,6 @@ def pause_monitor(
 ) -> Monitor:
     monitor = _get_monitor(db, workspace_id, monitor_id)
     monitor.enabled = False
-    db.commit()
-    db.refresh(monitor)
     write_audit(
         db,
         workspace_id=workspace_id,
@@ -1358,6 +1356,7 @@ def pause_monitor(
         meta={"enabled": False},
     )
     db.commit()
+    db.refresh(monitor)
     return monitor
 
 
@@ -1375,8 +1374,6 @@ def resume_monitor(
     monitor = _get_monitor(db, workspace_id, monitor_id)
     monitor.enabled = True
     monitor.next_run_at = datetime.now(UTC) + timedelta(seconds=5)
-    db.commit()
-    db.refresh(monitor)
     write_audit(
         db,
         workspace_id=workspace_id,
@@ -1387,6 +1384,7 @@ def resume_monitor(
         meta={"enabled": True},
     )
     db.commit()
+    db.refresh(monitor)
     return monitor
 
 
@@ -1423,7 +1421,6 @@ def bulk_action(
     if body.action == "pause":
         for m in monitors:
             m.enabled = False
-        db.commit()
         write_audit(
             db,
             workspace_id=workspace_id,
@@ -1439,7 +1436,6 @@ def bulk_action(
         for m in monitors:
             m.enabled = True
             m.next_run_at = now
-        db.commit()
         write_audit(
             db,
             workspace_id=workspace_id,
@@ -1457,7 +1453,6 @@ def bulk_action(
         deleted_mids.append(m.id)
         object_keys.extend(_purge_monitor_rows(db, workspace_id, m))
     db.expunge_all()
-    db.commit()
     write_audit(
         db,
         workspace_id=workspace_id,
@@ -1486,7 +1481,6 @@ def pause_all_monitors(
         .where(Monitor.workspace_id == workspace_id, Monitor.enabled.is_(True))
         .values(enabled=False)
     )
-    db.commit()
     updated = getattr(res, "rowcount", 0)
     write_audit(
         db,
@@ -1516,7 +1510,6 @@ def resume_all_monitors(
         .where(Monitor.workspace_id == workspace_id, Monitor.enabled.is_(False))
         .values(enabled=True, next_run_at=now)
     )
-    db.commit()
     updated = getattr(res, "rowcount", 0)
     write_audit(
         db,

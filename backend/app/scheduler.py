@@ -84,7 +84,11 @@ def _claim_slot(now: datetime, interval_minutes: int, timezone: str | None = Non
     slot_wall = datetime(1970, 1, 1) + timedelta(
         seconds=wall_epoch - (wall_epoch % interval_seconds)
     )
-    return slot_wall.replace(tzinfo=tz).astimezone(UTC)
+    slot_utc = slot_wall.replace(tzinfo=tz).astimezone(UTC)
+    while slot_utc > now:
+        slot_wall -= timedelta(seconds=interval_seconds)
+        slot_utc = slot_wall.replace(tzinfo=tz).astimezone(UTC)
+    return slot_utc
 
 
 def _next_run_for_slot(

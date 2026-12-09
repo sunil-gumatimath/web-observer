@@ -10,15 +10,11 @@ from __future__ import annotations
 import logging
 from dataclasses import dataclass
 from typing import SupportsFloat
-from urllib.parse import urlparse
 
 import httpx
 
 from app.config import get_settings
-from app.security.ssrf import (
-    PinnedIPTransport,
-    resolve_and_validate,
-)
+from app.security.ssrf import pinned_post
 
 logger = logging.getLogger(__name__)
 
@@ -57,27 +53,7 @@ class SubQDecision:
 
 def _pinned_post(url: str, *, headers: dict, payload: dict, timeout: float) -> httpx.Response:
     """POST to a validated, pinned public IP without following redirects (SSRF safe)."""
-    parsed = urlparse(url)
-    hostname = parsed.hostname
-    if hostname is None:
-        raise ValueError("Provider URL must include a hostname")
-    resolved_ips = resolve_and_validate(url)
-    last_exc: Exception | None = None
-    for ip in resolved_ips:
-        try:
-            transport = PinnedIPTransport(pinned_ip=ip, server_hostname=hostname)
-            with httpx.Client(
-                transport=transport,
-                timeout=timeout,
-                follow_redirects=False,
-            ) as client:
-                return client.post(url, headers=headers, json=payload)
-        except (httpx.TimeoutException, httpx.TransportError) as exc:
-            last_exc = exc
-            continue
-    if last_exc is not None:
-        raise last_exc
-    raise RuntimeError("Provider resolved no usable public addresses")
+    return pinned_post(url, headers=headers, payload=payload, timeout=timeout)
 
 
 def build_systemone_payload(

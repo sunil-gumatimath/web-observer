@@ -10,7 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import httpx
 
@@ -237,6 +237,73 @@ def _fetch_url_browser_inline(
     )
 
 
+def run_playwright_job(
+    subcommand: str,
+    args: list[str],
+    *,
+    out_path: str,
+    meta_path: str,
+    timeout_seconds: int,
+    error_prefix: str,
+    runner: Any = None,
+) -> tuple[bytes, dict]:
+    """Run ``app.services.playwright_job`` in an isolated Python subprocess."""
+    cmd = [sys.executable, "-m", "app.services.playwright_job", subcommand, *args]
+    env = os.environ.copy()
+    env["WEB_OBSERVER_PLAYWRIGHT_CHILD"] = "1"
+    backend_root = str(Path(__file__).resolve().parents[2])
+    prev_pp = env.get("PYTHONPATH", "")
+    env["PYTHONPATH"] = backend_root if not prev_pp else f"{backend_root}{os.pathsep}{prev_pp}"
+
+    run_fn = runner or subprocess.run
+    try:
+        proc = run_fn(
+            cmd,
+            capture_output=True,
+            timeout=max(60, timeout_seconds + 30),
+            env=env,
+            cwd=backend_root,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        raise FetchError("read_timeout", f"{error_prefix} subprocess timed out") from exc
+
+    if proc.returncode != 0:
+        err_payload: dict = {}
+        stderr = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
+        stdout = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
+        for blob in (stderr, stdout):
+            if not blob:
+                continue
+            for line in reversed(blob.splitlines()):
+                line = line.strip()
+                if line.startswith("{") and "error" in line:
+                    try:
+                        err_payload = json.loads(line)
+                        break
+                    except json.JSONDecodeError:
+                        continue
+            if err_payload:
+                break
+        code = err_payload.get("error_code") or "internal_error"
+        msg = err_payload.get("error") or stderr or stdout or f"exit {proc.returncode}"
+        raw_status = err_payload.get("http_status")
+        http_status = int(raw_status) if raw_status is not None else None
+        raise FetchError(str(code), f"{error_prefix} failed: {msg}", http_status=http_status)
+
+    if not Path(out_path).is_file() or not Path(meta_path).is_file():
+        raise FetchError("internal_error", f"{error_prefix} subprocess produced no output")
+
+    try:
+        content = Path(out_path).read_bytes()
+        meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise FetchError(
+            "internal_error", f"Invalid {error_prefix.lower()} subprocess metadata: {exc}"
+        ) from exc
+    return content, meta
+
+
 def _fetch_url_browser_subprocess(
     url: str,
     *,
@@ -250,11 +317,7 @@ def _fetch_url_browser_subprocess(
     with tempfile.TemporaryDirectory(prefix="wo-browser-") as tmp:
         out_path = str(Path(tmp) / "body.bin")
         meta_path = str(Path(tmp) / "meta.json")
-        cmd = [
-            sys.executable,
-            "-m",
-            "app.services.playwright_job",
-            "fetch",
+        args = [
             "--url",
             url,
             "--out",
@@ -267,65 +330,19 @@ def _fetch_url_browser_subprocess(
             str(max_response_bytes),
         ]
         if wait_selector:
-            cmd.extend(["--wait-selector", wait_selector])
+            args.extend(["--wait-selector", wait_selector])
 
-        env = os.environ.copy()
-        env["WEB_OBSERVER_PLAYWRIGHT_CHILD"] = "1"
-        backend_root = str(Path(__file__).resolve().parents[2])
-        prev_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = backend_root if not prev_pp else f"{backend_root}{os.pathsep}{prev_pp}"
-
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                timeout=max(60, timeout_seconds + 30),
-                env=env,
-                cwd=backend_root,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise FetchError("read_timeout", "Browser fetch subprocess timed out") from exc
-
-        if proc.returncode != 0:
-            err_payload: dict = {}
-            stderr = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
-            stdout = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
-            for blob in (stderr, stdout):
-                if not blob:
-                    continue
-                for line in reversed(blob.splitlines()):
-                    line = line.strip()
-                    if line.startswith("{") and "error" in line:
-                        try:
-                            err_payload = json.loads(line)
-                            break
-                        except json.JSONDecodeError:
-                            continue
-                if err_payload:
-                    break
-            code = err_payload.get("error_code") or "internal_error"
-            msg = err_payload.get("error") or stderr or stdout or f"exit {proc.returncode}"
-            raw_status = err_payload.get("http_status")
-            http_status = int(raw_status) if raw_status is not None else None
-            raise FetchError(str(code), f"Browser fetch failed: {msg}", http_status=http_status)
-
-        if not Path(out_path).is_file() or not Path(meta_path).is_file():
-            raise FetchError("internal_error", "Browser fetch subprocess produced no output")
-
-        try:
-            content = Path(out_path).read_bytes()
-            meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
-            html = content.decode("utf-8", errors="replace")
-            latency_ms = int(
-                meta.get("latency_ms") or round((time.perf_counter() - started) * 1000)
-            )
-            status_code = int(meta.get("status_code") or 200)
-        except (OSError, ValueError) as exc:
-            # json.JSONDecodeError subclasses ValueError; OSError covers reads.
-            raise FetchError(
-                "internal_error", f"Invalid browser fetch subprocess metadata: {exc}"
-            ) from exc
+        content, meta = run_playwright_job(
+            "fetch",
+            args,
+            out_path=out_path,
+            meta_path=meta_path,
+            timeout_seconds=timeout_seconds,
+            error_prefix="Browser fetch",
+        )
+        html = content.decode("utf-8", errors="replace")
+        latency_ms = int(meta.get("latency_ms") or round((time.perf_counter() - started) * 1000))
+        status_code = int(meta.get("status_code") or 200)
         final_url = str(meta.get("final_url") or url)
         try:
             validate_url_for_fetch(final_url, resolve_dns=True)

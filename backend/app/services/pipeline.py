@@ -1529,33 +1529,55 @@ def apply_fetch_result(
 
     # Step 4 – notification outbox & webhooks (deferred when async enrichment pending)
     enrichment = getattr(ctx, "enrichment", None)
-    if enrichment is not None and getattr(enrichment, "provider", None) == "heuristic_pending":
-        change_id = change.id
-        diff_text = ctx.diff_text
-        # Read the flag BEFORE the commit: commit() expires the ORM objects,
-        # so touching monitor.screenshots_enabled afterwards would lazy-load
-        # it and re-open a transaction - and the AI actor must be enqueued
-        # with the session idle and the change already durable.
-        screenshots_enabled = monitor.screenshots_enabled
-        monitor_mode = monitor.mode
-        monitor_id = monitor.id
-        run_id = run.id
-        prev_snapshot_id = ctx.prev_snapshot_id
-        prev_run_id = getattr(ctx.prev_run, "id", None)
-        prev_raw_key: str | None = None
-        if monitor_mode == "visual" and prev_snapshot_id is not None:
-            prev_snap = db.get(Snapshot, prev_snapshot_id)
-            prev_raw_key = getattr(prev_snap, "raw_object_key", None)
-        # Fenced terminal write: only lands while the run is still RUNNING.
-        if not _commit_terminal_success(db, run):
+    async_enrich = (
+        enrichment is not None and getattr(enrichment, "provider", None) == "heuristic_pending"
+    )
+    outbox_ids: list[uuid.UUID] = []
+    webhook_ids: list[uuid.UUID] = []
+    if not async_enrich:
+        outbox_ids, webhook_ids = _queue_notifications(db, monitor, change, ctx)
+
+    # Read pre-commit values before commit expires ORM attributes.
+    change_id = change.id
+    diff_text = ctx.diff_text
+    monitor_mode = monitor.mode
+    monitor_id = monitor.id
+    screenshots_enabled = monitor.screenshots_enabled
+    run_id = run.id
+    prev_snapshot_id = ctx.prev_snapshot_id
+    prev_run_id = getattr(ctx.prev_run, "id", None)
+    prev_raw_key: str | None = None
+    if monitor_mode == "visual" and prev_snapshot_id is not None:
+        prev_snap = db.get(Snapshot, prev_snapshot_id)
+        prev_raw_key = getattr(prev_snap, "raw_object_key", None)
+
+    if not async_enrich:
+        live_status = _live_run_status(db, run)
+        if live_status != RunStatus.RUNNING.value:
+            logger.warning(
+                "run_fenced run_id=%s status=%s — rolling back results (reaped?)",
+                run.id,
+                live_status,
+            )
             db.rollback()
             return PipelineResult(
-                status=RunStatus.FAILED.value,
+                status=live_status or RunStatus.FAILED.value,
                 error_code="run_reaped",
                 error_message="Run was reaped or superseded before results could commit.",
             )
-        if screenshots_enabled:
-            _enqueue_alert_screenshot(change_id, monitor_id, monitor_mode)
+
+    if not _commit_terminal_success(db, run):
+        db.rollback()
+        return PipelineResult(
+            status=(None if async_enrich else _live_run_status(db, run)) or RunStatus.FAILED.value,
+            error_code="run_reaped",
+            error_message="Run was reaped or superseded before results could commit.",
+        )
+
+    if screenshots_enabled:
+        _enqueue_alert_screenshot(change_id, monitor_id, monitor_mode)
+
+    if async_enrich:
         from app.workers.ai_enrich import enrich_change_event
 
         try:
@@ -1563,9 +1585,6 @@ def apply_fetch_result(
             logger.info("ai_enrich_enqueued change_id=%s monitor_id=%s", change_id, monitor_id)
         except Exception as exc:  # noqa: BLE001
             logger.exception("ai_enrich_enqueue_failed change_id=%s error=%s", change_id, exc)
-            # The placeholder is already committed. A broker outage must not
-            # strand the change with a heuristic summary and no notification:
-            # fall back to running the enrichment inline in this worker.
             try:
                 enrich_change_event(str(change_id), diff_text)
                 logger.info("ai_enrich_inline_fallback_done change_id=%s", change_id)
@@ -1574,7 +1593,6 @@ def apply_fetch_result(
                 try:
                     from app.workers.ai_enrich import recover_exhausted_enrichment
 
-                    # Direct execution bypasses Dramatiq's exhaustion callback.
                     recover_exhausted_enrichment.fn(
                         {"args": [str(change_id), diff_text], "kwargs": {}},
                         {"retries": 0},
@@ -1583,71 +1601,7 @@ def apply_fetch_result(
                     logger.exception(
                         "ai_enrich_inline_notification_fallback_failed change_id=%s", change_id
                     )
-        if monitor_mode == "visual":
-            # Generate pixel-diff overlay after notifications/enrichment are
-            # dispatched, without re-opening a DB transaction on the idle session.
-            _store_visual_diff_overlay_by_ids(
-                None,
-                monitor_id=monitor_id,
-                run_id=run_id,
-                prev_snapshot_id=prev_snapshot_id,
-                prev_run_id=prev_run_id,
-                new_png=result.content,
-                prev_raw_key=prev_raw_key,
-            )
-        return PipelineResult(
-            status=run.status,
-            content_hash=digest,
-            change_event_id=change_id,
-            outbox_ids=[],
-        )
-    outbox_ids, webhook_ids = _queue_notifications(db, monitor, change, ctx)
-
-    # Read pre-commit values before commit expires ORM attributes.
-    monitor_mode_sync = monitor.mode
-    monitor_id_sync = monitor.id
-    screenshots_enabled_sync = monitor.screenshots_enabled
-    change_id_sync = change.id
-    run_id_sync = run.id
-    prev_snapshot_id_sync = ctx.prev_snapshot_id
-    prev_run_id_sync = getattr(ctx.prev_run, "id", None)
-    prev_raw_key_sync: str | None = None
-    if monitor_mode_sync == "visual" and prev_snapshot_id_sync is not None:
-        prev_snap_sync = db.get(Snapshot, prev_snapshot_id_sync)
-        prev_raw_key_sync = getattr(prev_snap_sync, "raw_object_key", None)
-
-    # Reaper fence (pre-commit): re-read status in-transaction; a run reaped
-    # during the pipeline must not be resurrected — roll back the snapshot,
-    # change event and outbox rows instead of committing them.
-    live_status = _live_run_status(db, run)
-    if live_status != RunStatus.RUNNING.value:
-        logger.warning(
-            "run_fenced run_id=%s status=%s — rolling back results (reaped?)",
-            run.id,
-            live_status,
-        )
-        db.rollback()
-        return PipelineResult(
-            status=live_status or RunStatus.FAILED.value,
-            error_code="run_reaped",
-            error_message="Run was reaped or superseded before results could commit.",
-        )
-    # Fence passed: this is the one true terminal commit for the run — a
-    # fenced conditional UPDATE so a reaper that wins the transition inside
-    # the read-to-commit window cannot be overwritten last-write-wins.
-    if not _commit_terminal_success(db, run):
-        db.rollback()
-        return PipelineResult(
-            status=_live_run_status(db, run) or RunStatus.FAILED.value,
-            error_code="run_reaped",
-            error_message="Run was reaped or superseded before results could commit.",
-        )
-
-    if screenshots_enabled_sync:
-        _enqueue_alert_screenshot(change_id_sync, monitor_id_sync, monitor_mode_sync)
-
-    # enqueue webhook deliveries after commit
-    if webhook_ids:
+    elif webhook_ids:
         try:
             from app.workers.webhooks import deliver_webhook_message
 
@@ -1656,20 +1610,20 @@ def apply_fetch_result(
         except Exception:  # noqa: BLE001
             logger.exception("webhook_enqueue_failed")
 
-    if monitor_mode_sync == "visual":
+    if monitor_mode == "visual":
         _store_visual_diff_overlay_by_ids(
             None,
-            monitor_id=monitor_id_sync,
-            run_id=run_id_sync,
-            prev_snapshot_id=prev_snapshot_id_sync,
-            prev_run_id=prev_run_id_sync,
+            monitor_id=monitor_id,
+            run_id=run_id,
+            prev_snapshot_id=prev_snapshot_id,
+            prev_run_id=prev_run_id,
             new_png=result.content,
-            prev_raw_key=prev_raw_key_sync,
+            prev_raw_key=prev_raw_key,
         )
 
     return PipelineResult(
         status=run.status,
         content_hash=digest,
-        change_event_id=change_id_sync,
+        change_event_id=change_id,
         outbox_ids=outbox_ids,
     )

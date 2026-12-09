@@ -4,24 +4,37 @@ from __future__ import annotations
 
 import hashlib
 import io
-import json
 import logging
 import math
+import operator
 import os
 import subprocess
-import sys
 import tempfile
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 
 from app.security.ssrf import (
     is_same_browser_host,
     validate_url_for_fetch,
 )
-from app.services.browser_fetch import launch_pinned_chromium
+from app.services.browser_fetch import launch_pinned_chromium, run_playwright_job
 from app.services.fetcher import FetchError, FetchResult, detect_bot_challenge
 
 logger = logging.getLogger(__name__)
+
+
+def _average_hash_from_gray(gray_img: object, *, hash_size: int = 8) -> str:
+    from PIL import Image
+
+    img = gray_img.resize((hash_size, hash_size), Image.Resampling.LANCZOS)  # type: ignore[attr-defined]
+    pixels = img.tobytes()
+    avg = sum(pixels) / len(pixels)
+    value = 0
+    for p in pixels:
+        value = (value << 1) | (1 if p >= avg else 0)
+    width = (hash_size * hash_size + 3) // 4
+    return f"{value:0{width}x}"
 
 
 def average_hash(image_bytes: bytes, *, hash_size: int = 8) -> str:
@@ -32,14 +45,7 @@ def average_hash(image_bytes: bytes, *, hash_size: int = 8) -> str:
         raise FetchError("internal_error", "Pillow is required for visual monitoring") from exc
 
     with Image.open(io.BytesIO(image_bytes)) as opened:
-        img = opened.convert("L").resize((hash_size, hash_size), Image.Resampling.LANCZOS)
-        pixels = list(img.tobytes())
-    avg = sum(pixels) / len(pixels)
-    bits = "".join("1" if p >= avg else "0" for p in pixels)
-    # pack to hex
-    value = int(bits, 2)
-    width = (hash_size * hash_size + 3) // 4
-    return f"{value:0{width}x}"
+        return _average_hash_from_gray(opened.convert("L"), hash_size=hash_size)
 
 
 def hamming_distance_hex(a: str, b: str) -> int:
@@ -70,27 +76,54 @@ _PHASH_INPUT_SIZE = 32
 _PHASH_LOW_FREQ = 16  # 16x16 = 256 bits
 
 
-def _dct_2d_low_freq(pixels: list[int], size: int, low_freq: int) -> list[list[float]]:
+@lru_cache(maxsize=8)
+def _dct_cos_table(size: int, low_freq: int) -> tuple[tuple[float, ...], ...]:
+    factor = math.pi / (2 * size)
+    return tuple(
+        tuple(math.cos(factor * (2 * i + 1) * k) for i in range(size)) for k in range(low_freq)
+    )
+
+
+def _dct_2d_low_freq(pixels: list[int] | bytes, size: int, low_freq: int) -> list[list[float]]:
     """Low-frequency block of the 2D DCT-II of a square grayscale image.
 
     Pure Python on purpose: numpy is not a dependency of this project and a
     32x32 DCT is a few milliseconds of work per capture.
     """
-    cos_table = [
-        [math.cos(math.pi * (2 * i + 1) * k / (2 * size)) for i in range(size)] for k in range(size)
+    cos_table = _dct_cos_table(size, low_freq)
+    mul = operator.mul
+    # rows[r][c] = DCT along the row axis for c in 0..low_freq-1
+    rows = [
+        [sum(map(mul, pixels[r * size : (r + 1) * size], cos_table[c])) for c in range(low_freq)]
+        for r in range(size)
     ]
-    # rows[r][k] = DCT along the row axis
-    rows: list[list[float]] = []
-    for r in range(size):
-        row = pixels[r * size : (r + 1) * size]
-        rows.append([sum(row[i] * cos_table[k][i] for i in range(size)) for k in range(size)])
-    # cols[c][k] = DCT along the column axis of the row-transformed matrix
-    cols: list[list[float]] = []
-    for c in range(size):
-        col = [rows[r][c] for r in range(size)]
-        cols.append([sum(col[i] * cos_table[k][i] for i in range(size)) for k in range(size)])
-    # cols[c][k_row] == D[k_row][k_col]
-    return [[cols[c][k] for c in range(low_freq)] for k in range(low_freq)]
+    # cols[k][c] = DCT along the column axis for k, c in 0..low_freq-1
+    return [
+        [sum(map(mul, (rows[r][c] for r in range(size)), cos_table[k])) for c in range(low_freq)]
+        for k in range(low_freq)
+    ]
+
+
+def _perceptual_hash_from_gray(
+    gray_img: object,
+    *,
+    input_size: int = _PHASH_INPUT_SIZE,
+    low_freq: int = _PHASH_LOW_FREQ,
+) -> str:
+    from PIL import Image
+
+    img = gray_img.resize((input_size, input_size), Image.Resampling.LANCZOS)  # type: ignore[attr-defined]
+    low = _dct_2d_low_freq(img.tobytes(), input_size, low_freq)
+    # Median of the AC coefficients decides which blocks are "darker" than
+    # the average — the standard pHash construction.
+    ac = [low[r][c] for r in range(low_freq) for c in range(low_freq) if (r or c)]
+    med = sorted(ac)[len(ac) // 2]
+    value = 0
+    for r in range(low_freq):
+        for c in range(low_freq):
+            value = (value << 1) | (1 if low[r][c] > med else 0)
+    width = (low_freq * low_freq + 3) // 4
+    return f"{value:0{width}x}"
 
 
 def perceptual_hash(
@@ -106,19 +139,9 @@ def perceptual_hash(
         raise FetchError("internal_error", "Pillow is required for visual monitoring") from exc
 
     with Image.open(io.BytesIO(image_bytes)) as opened:
-        img = opened.convert("L").resize((input_size, input_size), Image.Resampling.LANCZOS)
-        pixels = list(img.tobytes())
-    low = _dct_2d_low_freq(pixels, input_size, low_freq)
-    # Median of the AC coefficients decides which blocks are "darker" than
-    # the average — the standard pHash construction.
-    ac = [low[r][c] for r in range(low_freq) for c in range(low_freq) if (r or c)]
-    med = sorted(ac)[len(ac) // 2]
-    value = 0
-    for r in range(low_freq):
-        for c in range(low_freq):
-            value = (value << 1) | (1 if low[r][c] > med else 0)
-    width = (low_freq * low_freq + 3) // 4
-    return f"{value:0{width}x}"
+        return _perceptual_hash_from_gray(
+            opened.convert("L"), input_size=input_size, low_freq=low_freq
+        )
 
 
 @dataclass
@@ -538,11 +561,7 @@ def _capture_screenshot_subprocess(
     with tempfile.TemporaryDirectory(prefix="wo-visual-") as tmp:
         out_png = str(Path(tmp) / "shot.png")
         meta_path = str(Path(tmp) / "meta.json")
-        cmd = [
-            sys.executable,
-            "-m",
-            "app.services.playwright_job",
-            "screenshot",
+        args = [
             "--url",
             url,
             "--out",
@@ -554,77 +573,32 @@ def _capture_screenshot_subprocess(
             "--full-page" if full_page else "--no-full-page",
         ]
         if clip_selector:
-            cmd.extend(["--clip-selector", clip_selector])
+            args.extend(["--clip-selector", clip_selector])
         if wait_selector:
-            cmd.extend(["--wait-selector", wait_selector])
+            args.extend(["--wait-selector", wait_selector])
         for sel in (ignore_selectors or [])[:20]:
             cleaned_sel = str(sel or "").strip()
             if cleaned_sel:
-                cmd.extend(["--ignore-selector", cleaned_sel])
+                args.extend(["--ignore-selector", cleaned_sel])
         if allow_public_assets:
-            cmd.append("--allow-public-assets")
+            args.append("--allow-public-assets")
         if extract_html:
-            cmd.append("--extract-html")
+            args.append("--extract-html")
         if max_height_px is not None:
-            cmd.extend(["--max-height", str(max_height_px)])
+            args.extend(["--max-height", str(max_height_px)])
 
-        env = os.environ.copy()
-        env["WEB_OBSERVER_PLAYWRIGHT_CHILD"] = "1"
-        # Ensure backend package root is on path when workers spawn children
-        backend_root = str(Path(__file__).resolve().parents[2])
-        prev_pp = env.get("PYTHONPATH", "")
-        env["PYTHONPATH"] = backend_root if not prev_pp else f"{backend_root}{os.pathsep}{prev_pp}"
-
-        try:
-            proc = subprocess.run(
-                cmd,
-                capture_output=True,
-                timeout=max(60, timeout_seconds + 30),
-                env=env,
-                cwd=backend_root,
-                check=False,
-            )
-        except subprocess.TimeoutExpired as exc:
-            raise FetchError("read_timeout", "Visual capture subprocess timed out") from exc
-
-        if proc.returncode != 0:
-            err_payload: dict = {}
-            stderr = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
-            stdout = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
-            for blob in (stderr, stdout):
-                if not blob:
-                    continue
-                # last line may be JSON error from playwright_job
-                for line in reversed(blob.splitlines()):
-                    line = line.strip()
-                    if line.startswith("{") and "error" in line:
-                        try:
-                            err_payload = json.loads(line)
-                            break
-                        except json.JSONDecodeError:
-                            continue
-                if err_payload:
-                    break
-            code = err_payload.get("error_code") or "internal_error"
-            msg = err_payload.get("error") or stderr or stdout or f"exit {proc.returncode}"
-            raw_status = err_payload.get("http_status")
-            http_status = int(raw_status) if raw_status is not None else None
-            raise FetchError(str(code), f"Screenshot failed: {msg}", http_status=http_status)
-
-        if not Path(out_png).is_file() or not Path(meta_path).is_file():
-            raise FetchError("internal_error", "Screenshot subprocess produced no output")
-
-        try:
-            png = Path(out_png).read_bytes()
-            meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
-            width = int(meta.get("width") or 0)
-            height = int(meta.get("height") or 0)
-            status_code = int(meta.get("status_code") or 200)
-        except (OSError, ValueError) as exc:
-            # json.JSONDecodeError subclasses ValueError; OSError covers reads.
-            raise FetchError(
-                "internal_error", f"Invalid screenshot subprocess metadata: {exc}"
-            ) from exc
+        png, meta = run_playwright_job(
+            "screenshot",
+            args,
+            out_path=out_png,
+            meta_path=meta_path,
+            timeout_seconds=timeout_seconds,
+            error_prefix="Screenshot",
+            runner=subprocess.run,
+        )
+        width = int(meta.get("width") or 0)
+        height = int(meta.get("height") or 0)
+        status_code = int(meta.get("status_code") or 200)
         return VisualCapture(
             png_bytes=png,
             ahash=str(meta.get("ahash") or average_hash(png)),
@@ -701,21 +675,21 @@ def _capture_from_png(
     status_code: int = 200,
 ) -> VisualCapture:
     """Build a VisualCapture with hashes from already-captured PNG bytes."""
-    ahash = average_hash(png)
     sha = hashlib.sha256(png).hexdigest()
     try:
-        phash = perceptual_hash(png)
+        from PIL import Image
+    except ImportError as exc:
+        raise FetchError("internal_error", "Pillow is required for visual monitoring") from exc
+
+    with Image.open(io.BytesIO(png)) as im:
+        width, height = im.size
+        gray = im.convert("L")
+    ahash = _average_hash_from_gray(gray)
+    try:
+        phash = _perceptual_hash_from_gray(gray)
     except Exception as phash_exc:  # noqa: BLE001 - degrade to aHash
         logger.warning("phash_failed error=%s", phash_exc)
         phash = ""
-    width, height = 0, 0
-    try:
-        from PIL import Image
-
-        with Image.open(io.BytesIO(png)) as im:
-            width, height = im.size
-    except Exception as dim_exc:  # noqa: BLE001 - dimensions are metadata
-        logger.debug("image_dimensions_unavailable error=%s", dim_exc)
     return VisualCapture(
         png_bytes=png,
         ahash=ahash,

@@ -1203,6 +1203,24 @@ def list_members(
     ]
 
 
+def _assert_not_last_owner(db: Db, workspace_id: UUID) -> None:
+    """Lock workspace row and verify at least one other owner remains."""
+    db.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
+    owner_count = (
+        db.scalar(
+            select(func.count())
+            .select_from(WorkspaceMember)
+            .where(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.role == "owner",
+            )
+        )
+        or 0
+    )
+    if owner_count <= 1:
+        raise HTTPException(status_code=400, detail="Cannot remove the last owner")
+
+
 @router.patch("/workspaces/{workspace_id}/members/{user_id}")
 def update_member_role(
     workspace_id: UUID,
@@ -1223,21 +1241,7 @@ def update_member_role(
     if membership is None:
         raise HTTPException(status_code=404, detail="Member not found")
     if membership.role == "owner" and body.role != "owner":
-        # Lock the workspace row so concurrent owner demotions serialize.
-        db.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
-        owner_count = (
-            db.scalar(
-                select(func.count())
-                .select_from(WorkspaceMember)
-                .where(
-                    WorkspaceMember.workspace_id == workspace_id,
-                    WorkspaceMember.role == "owner",
-                )
-            )
-            or 0
-        )
-        if owner_count <= 1:
-            raise HTTPException(status_code=400, detail="Cannot remove the last owner")
+        _assert_not_last_owner(db, workspace_id)
     membership.role = body.role
     write_audit(
         db,
@@ -1270,21 +1274,7 @@ def remove_member(
     if membership is None:
         raise HTTPException(status_code=404, detail="Member not found")
     if membership.role == "owner":
-        # Lock the workspace row so concurrent owner removals serialize.
-        db.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
-        owner_count = (
-            db.scalar(
-                select(func.count())
-                .select_from(WorkspaceMember)
-                .where(
-                    WorkspaceMember.workspace_id == workspace_id,
-                    WorkspaceMember.role == "owner",
-                )
-            )
-            or 0
-        )
-        if owner_count <= 1:
-            raise HTTPException(status_code=400, detail="Cannot remove the last owner")
+        _assert_not_last_owner(db, workspace_id)
     db.delete(membership)
     write_audit(
         db,
