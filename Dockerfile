@@ -102,7 +102,6 @@ COPY --chown=app:app backend/ ./backend/
 WORKDIR /app/frontend
 COPY --chown=app:app --from=frontend-deps /app/node_modules ./node_modules
 COPY --chown=app:app --from=frontend-build /app/.next ./.next
-COPY --chown=app:app --from=frontend-build /app/public ./public
 COPY --chown=app:app --from=frontend-build /app/package.json ./package.json
 COPY --chown=app:app --from=frontend-build /app/next.config.ts ./next.config.ts
 
