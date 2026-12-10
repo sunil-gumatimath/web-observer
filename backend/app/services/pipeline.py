@@ -656,7 +656,7 @@ def _detect_change(
     # started, followed by the reaper marking it "stuck in running".
     if prev is None or prev.content_hash is None:
         if not _finish_early_run(db, monitor, run):
-            return _reaped_result(run)
+            return _reaped_result()
         return PipelineResult(status=run.status, content_hash=digest, is_baseline=True)
 
     ctx.prev_run = prev
@@ -710,7 +710,7 @@ def _detect_change(
 
     if prev.content_hash == digest or lists_unchanged:
         if not _finish_early_run(db, monitor, run):
-            return _reaped_result(run)
+            return _reaped_result()
         return PipelineResult(status=run.status, content_hash=digest, unchanged=True)
 
     # Detect preview truncation: no text_object_key or storage miss, and DB preview indicates truncation
@@ -736,7 +736,7 @@ def _detect_change(
             )
             if "Visual similar" in v_summary:
                 if not _finish_early_run(db, monitor, run):
-                    return _reaped_result(run)
+                    return _reaped_result()
                 return PipelineResult(status=run.status, content_hash=digest, unchanged=True)
             ctx.summary = v_summary
             ctx.diff_text = v_diff
@@ -1186,7 +1186,7 @@ def _live_run_status(db: Session, run: MonitorRun) -> str | None:
     return probe_live_run_state(db, run, strict=True, status_only=True)[0]
 
 
-def _reaped_result(status: str | None) -> PipelineResult:
+def _reaped_result(status: str | None = None) -> PipelineResult:
     return PipelineResult(
         status=status or RunStatus.FAILED.value,
         error_code="run_reaped",
