@@ -15,7 +15,7 @@ Web Observer is a web change-detection and alerting platform. You create a monit
 - **10 monitoring modes:** page content (including `js_required` SPAs), sitemaps, RSS/Atom, GitHub READMEs, prices, CSS-selector lists, JSON values, visual screenshots, Cloudflare security scans, and HTML/meta facts.
 - **Signal, not spam:** content-hash and perceptual-image diffs, conditional thresholds, watch-note AI triage, noise marking, adaptive intervals, and an alerts inbox.
 - **Reliable delivery:** email (Resend), Slack, Discord, HMAC-signed webhooks, and in-app alerts, driven by an outbox with bounded retries.
-- **Runs anywhere:** local processes against hosted Neon Postgres and local Redis, with opt-in $0 Cloudflare edge workers for failover fetching, share-page caching, and security verdicts.
+- **Runs anywhere:** local processes against hosted Neon Postgres and local Redis, with opt-in $0 Cloudflare edge features for share-page caching, R2 snapshots, and URL Scanner security verdicts.
 - **Built for teams:** workspaces, RBAC, audit log, API keys, invite links, public share pages, and per-workspace BYO keys.
 
 > **Status:** Phases 0 through 7 complete. Post-roadmap work added the alerts inbox, conditional thresholds (including stock tracking and keyword filters), AI triage, Redis dedup caching, tags, run-log exports, brand enrichment, encrypted webhook secrets and HTTP request headers, JS selector previews, `wait_selector`, visual masks with `.diff.png` highlight overlays, and per-principal rate limits. Schema head: Alembic `027_ai_enrichment_recovery`. Test counts change as fixes land, so [CI](.github/workflows/ci.yml) is the source of truth.
@@ -43,7 +43,7 @@ flowchart LR
     ST["Snapshots<br/>disk or S3/R2"]
     OUT["Resend · Slack · Discord<br/>signed webhooks · inbox"]
     AUTH["Clerk · JWT + JWKS"]
-    EDGE["Cloudflare edge<br/>share cache · failover · URL Scanner"]
+    EDGE["Cloudflare edge<br/>share cache · URL Scanner"]
 
     YOU --> UI
     UI -->|REST + SSE| API
@@ -86,7 +86,6 @@ flowchart TB
     end
 
     subgraph Edge["Cloudflare edge: opt-in, free tier"]
-        BF["browser-failover worker<br/>disabled until Chromium DNS can be pinned"]
         SCS["share-cache worker<br/>caches /share/ on the app hostname (routes + CACHE_HOST)"]
         SCAN["URL Scanner<br/>security_scan verdicts"]
     end
@@ -111,8 +110,6 @@ flowchart TB
     WBROWSER --> ST
     WHTTP --> TARGET
     WBROWSER --> TARGET
-    WBROWSER -->|"local Playwright fetch failed"| BF
-    BF --> TARGET
     WHTTP -->|"security_scan mode"| SCAN
     WNOTIFY --> CHANNELS
     JOBS <--> PG
@@ -354,7 +351,7 @@ RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace sw
 
 ### Cloudflare free tier (optional)
 
-Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). Browser Rendering failover is disabled until Chromium requests can be pinned to validated DNS addresses. The `share-cache` Worker's shipped configuration is inert (routes disabled, `CACHE_HOST` empty) until configured for your domain. Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
+Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). The `share-cache` Worker's shipped configuration is inert (routes disabled, `CACHE_HOST` empty) until configured for your domain. Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
 
 Monitor previews are snapshots from the last successful check, not live views. With `STORAGE_BACKEND=local` they live on the machine that ran the check; moving the database needs fresh runs (or S3 storage). Bot-protected, login-only, and private-network URLs can fail even if accepted. See [fetch reliability](docs/guides/monitoring-modes.md#fetch-reliability-and-previews).
 

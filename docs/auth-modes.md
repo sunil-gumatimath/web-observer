@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="../../assets/web-observer.svg" alt="Web Observer logo" width="320" />
+  <img src="../assets/web-observer.svg" alt="Web Observer logo" width="320" />
 </p>
 
 # Auth modes
@@ -33,37 +33,9 @@ Public share and invite links are separate token surfaces. Their tokens travel i
 > secret. In a production build the frontend forces Clerk auth and the token
 > is not used. Never point a public deployment at the internal-token mode.
 
-## Clerk dashboard
+## Clerk environment
 
-1. Create an application at [clerk.com](https://clerk.com).  
-2. Copy **Publishable key** and **Secret key**.  
-3. Note Frontend API URL / issuer (e.g. `https://verb-noun-00.clerk.accounts.dev`).  
-4. JWKS URL: `https://<same-host>/.well-known/jwks.json`.
-
-## Frontend env (`frontend/.env.local`)
-
-```env
-# Port must match the running API
-NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8002
-NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
-CLERK_SECRET_KEY=sk_test_...
-NEXT_PUBLIC_CLERK_SIGN_IN_URL=/sign-in
-NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
-```
-
-## Backend env (`backend/.env`)
-
-```env
-CLERK_JWKS_URL=https://verb-noun-00.clerk.accounts.dev/.well-known/jwks.json
-CLERK_ISSUER=https://verb-noun-00.clerk.accounts.dev
-# Optional hardening: expected JWT audience (see guides/clerk.md)
-CLERK_AUDIENCE=
-INTERNAL_API_TOKEN=dev-internal-token
-```
-
-The backend does not read `CLERK_SECRET_KEY` (no such Settings field; unknown env vars are ignored there — the secret key is a frontend-server concern). JWT verification uses the JWKS URL and issuer; when `CLERK_AUDIENCE` is set a token must present a matching `aud`, and a token carrying any `aud` while it is unset is rejected.
-
-Restart API after changing env.
+Clerk configuration (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `CLERK_JWKS_URL`, `CLERK_ISSUER`, optional `CLERK_AUDIENCE`) is documented in [docs/guides/clerk.md](guides/clerk.md). The backend does not read `CLERK_SECRET_KEY`; when `CLERK_AUDIENCE` is set it enforces matching `aud` claims and rejects unexpected audiences.
 
 ## Flow (Clerk)
 

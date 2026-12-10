@@ -5,20 +5,17 @@ opt-in, runs at $0 under the free quota, and can be switched off independently
 by unsetting its env var. The only live runtime is local Docker, which does not
 include a Cloudflare Worker, so requests pass through by default in a fresh
 setup. The shipped `workers/share-cache/wrangler.toml` leaves `routes`
-commented out with placeholder values (`app.example.com`,
-`YOUR_CLOUDFLARE_ZONE_ID`) and sets `CACHE_HOST = ""`, so caching is disabled
-by default until configured for a domain you control.
-The two Workers have extra caveats, see §4 and §6 below.
+commented out (`app.example.com`, `YOUR_CLOUDFLARE_ZONE_ID`) and sets
+`CACHE_HOST = ""`, so caching is disabled by default until configured for a domain you control.
 
 | Feature | What it does here | Needs | Guide |
 | ------- | ----------------- | ----- | ----- |
 | **R2 Object Storage** | Stores raw HTML snapshots, normalized text, brand assets and screenshots (`STORAGE_BACKEND=s3`), 10 GB free, zero egress | `S3_*` | §1 below |
 | **R2 screenshot bucket** | Puts screenshots in a *separate* public bucket so they can be served from a CDN domain instead of the API proxy | `S3_SCREENSHOT_BUCKET` + `NEXT_PUBLIC_SCREENSHOT_CDN_URL` | below |
-| **Browser Rendering** | Disabled until Chromium requests can be pinned to validated DNS addresses | Not available | §4 below |
-| **URL Scanner** | Backs the `security_scan` monitoring mode (verdict / categories / tech stack) | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN` | below |
+| **URL Scanner** | Backs the `security_scan` monitoring mode (verdict / categories / tech stack) | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN` | §4 below |
 | **Web Analytics** | Cookie-less, no-individual-tracking beacon on the Next.js UI | `NEXT_PUBLIC_CF_BEACON_TOKEN` | §3 below |
 | **Cloudflare Tunnel** | Exposes the local stack publicly without port-forwarding | connector token | below |
-| **Workers** | `browser-failover` (disabled pending DNS pinning) and `share-cache` (edge cache for share pages; shipped config inert — routes commented out, `CACHE_HOST = ""`) | Wrangler deploy + configuration | §4 / §6 |
+| **Workers** | `share-cache` (edge cache for share pages; shipped config inert — routes commented out, `CACHE_HOST = ""`) | Wrangler deploy + configuration | §5 below |
 
 Account-level features work regardless of whether a domain is attached. The
 zone-level ones (Tunnel hostnames, Cache Rules, WAF, Zero Trust Access) need a
@@ -183,23 +180,9 @@ path, the same defer-first behaviour as Cloudflare's official snippet.
 - The beacon is loaded from `static.cloudflareinsights.com`. If you run the
   app in an air-gapped or privacy-stripped environment, leave the token unset.
 
-## 4. Cloudflare Browser Rendering failover (disabled)
+## 4. Cloudflare URL Scanner (`security_scan` mode)
 
-`js_required` checks use local Playwright only. The optional edge path is
-currently disabled in both the backend and Worker: resolving a hostname in the
-Worker does not pin Browser Rendering's Chromium connection to that address,
-so DNS rebinding or split-horizon resolution could bypass the checker's SSRF
-validation. The Worker returns `503`, and setting the legacy
-`CLOUDFLARE_BROWSER_URL` / `CLOUDFLARE_BROWSER_TOKEN` values does not enable
-backend failover.
-
-Re-enable this only after the edge request path can enforce that every
-Chromium connection uses an address validated by the Worker. Until then, a
-local Playwright failure is surfaced as a failed check. Covered by
-`backend/tests/test_browser_failover.py` and
-`workers/browser-failover/test/index.test.js`.
-
-## 5. Cloudflare URL Scanner (`security_scan` mode)
+(`js_required` checks run via local Playwright only; edge Browser Rendering failover was removed.)
 
 ```env
 # backend/.env
@@ -223,7 +206,7 @@ hostnames such as `example.com`; the run fails with that message in the Logs
 page and the next scheduled run tries again. Use a real site for smoke tests.
 Mode reference: [monitoring-modes.md](monitoring-modes.md).
 
-## 6. Share-page edge cache Worker
+## 5. Share-page edge cache Worker
 
 `workers/share-cache/` is a Worker that *can* cache `/share/` and
 `/_next/static/` on the edge. It complements zone-level Cache Rules with

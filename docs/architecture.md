@@ -45,7 +45,6 @@ flowchart TB
         TARGET["Monitored web pages"]
     end
     subgraph Edge["Cloudflare edge (optional, $0 tier)"]
-        CFW["Worker: browser-failover\ndisabled until Chromium DNS can be pinned"]
         CFS["Worker: share-cache\nedge cache for /share/ + /_next/static/\n(only when CACHE_HOST is set)"]
         SCAN["Cloudflare URL Scanner\nsecurity_scan mode verdicts"]
     end
@@ -78,8 +77,6 @@ flowchart TB
     LIVE -->|"re-reads authoritative\nrun state every tick"| NEO
     HTTPW -->|"fetch_url"| TARGET
     BROWW -->|"fetch_url_browser / screenshot"| TARGET
-    BROWW -->|"failover: local fetch failed"| CFW
-    CFW --> TARGET
     HTTPW -->|"security_scan mode"| SCAN
     SCAN --> HTTPW
     HTTPW --> NEO
@@ -446,15 +443,12 @@ flowchart TD
 ```mermaid
 flowchart TB
     subgraph BrandSrc["Brand Source of Truth, assets/"]
-        SVG["web-observer.svg 380×72 wordmark\n+ web-observer-icon.svg 64×64 icon"]
+        SVG["web-observer.svg 380×72 wordmark"]
     end
     subgraph NextApp["Next.js App Router, frontend/src/app"]
         ICON["icon.svg → /icon.svg\napple-icon.svg → /apple-icon.svg\nopengraph-image.svg → /opengraph-image.svg"]
         MANIFEST["manifest.ts → /manifest.webmanifest"]
         LAYOUT["layout.tsx\nmetadata.icons + openGraph"]
-    end
-    subgraph Public["Static Public, frontend/public"]
-        PUB["web-observer.svg\nweb-observer-icon.svg"]
     end
     subgraph Components["Components, frontend/src/components"]
         LOGO["logo.tsx\nLogoIcon (terminal chevron + cursor)\nLogo (lowercase web / observer)"]
@@ -462,20 +456,17 @@ flowchart TB
     end
 
     SVG -->|"same mark, maintained by hand in src/app"| ICON
-    SVG -->|"static copy"| PUB
     LAYOUT --> ICON
     LAYOUT --> MANIFEST
     LOGO --> SHELL
-    PUB -->|"served directly"| SHELL
     ICON -->|"file-based metadata route"| SHELL
 ```
 
-**Brand spec: `assets/web-observer.svg:1` / `assets/web-observer-icon.svg:1` / `frontend/src/components/logo.tsx:8`**
+**Brand spec: `assets/web-observer.svg:1` / `frontend/src/app/icon.svg` / `frontend/src/components/logo.tsx:8`**
 
 * Wordmark asset: `web-observer.svg` is `380×72`, a lowercase `web / observer` breadcrumb plus a tagline, with a dark-scheme `@media` block.
-* Icon asset: `web-observer-icon.svg` is `64×64`, a rounded `#0f1011` square with a violet terminal chevron (`#828fff`) and a green cursor (`#34d399`).
 * React: `Logo` renders lowercase `web / observer` using CSS variables (`--fg`, `--ink-tertiary`, `--ink-subtle`) and a mono slash; `LogoIcon` inlines the chevron/cursor mark. `shell.tsx:67` passes `iconSize={32}`. There is no copy-on-build step in the Dockerfile.
-* Assets: source in `assets/`, with hand-maintained copies in `frontend/public/` for direct serving and `frontend/src/app/` for Next.js file-based metadata. Root `README.md` header uses `assets/web-observer.svg` (320w).
+* Assets: `assets/web-observer.svg` is used in docs/README headers; app icons live in `frontend/src/app/` as Next.js file-based metadata routes.
 
 ## Notes
 
@@ -484,8 +475,7 @@ flowchart TB
 * **Outbox pattern**: change detection writes `NotificationOutbox` + `WebhookDelivery` rows, then workers fan out. This decouples detection from delivery and gives at-least-once send with retry (`max_retries=5`).
 * **Rate limiting** (`app/rate_limit.py`): default 60/min per verified principal (or IP), enforced on every route by `SlowAPIMiddleware` (decorated endpoints keep stricter limits). Counters are shared via Redis; when Redis is unreachable the limiter **fails open** to per-process in-memory counters with automatic recovery (`in_memory_fallback_enabled`), so a Redis outage cannot turn unrelated requests into 500s.
 * **Delivery reliability (review follow-ups)**: outbox and webhook sends claim rows atomically (`PENDING→PROCESSING`) with an attempts cap and a reaper that re-enqueues abandoned rows; usage counters use Postgres `ON CONFLICT` upserts + atomic increments; the browser-check daily quota is plan-aware with a once-per-run reservation; the stuck-run reaper uses a fenced conditional `UPDATE...WHERE status`, and `run_guard` refuses to run hooks/claims for runs not in `scheduled`/`queued`, preventing double-sends after retries.
-* **SSRF guard** (`security/ssrf.py`): blocks private/loopback/link-local/metadata IPs and credentialed URLs before any fetch; redirects are re-validated in the fetcher. The pinned fetcher (`services/fetcher.py:_pinned_stream`) tries every validated IP in turn, so one dead CDN PoP can't fail a check, only connect-level errors trigger failover. `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default-branch otherwise), then fall back to raw probes bounded by a wall-clock budget.
-* **Cloudflare Browser Rendering failover** (`services/browser_fetch.py`): disabled in both the backend and Worker. DNS validation alone cannot pin Chromium's actual connection to the checked address, so a rebinding or split-DNS window remains. Configuring `CLOUDFLARE_BROWSER_URL` and `CLOUDFLARE_BROWSER_TOKEN` does not enable it; local Playwright errors are surfaced. Re-enable only after the edge network path can enforce address pinning. Worker source: `workers/browser-failover/`; covered by `backend/tests/test_browser_failover.py`.
+* **SSRF guard** (`security/ssrf.py`): blocks private/loopback/link-local/metadata IPs and credentialed URLs before any fetch; redirects are re-validated in the fetcher. The pinned fetcher (`services/fetcher.py:_stream_pinned_with_redirects`) tries every validated IP in turn, so one dead CDN PoP can't fail a check, only connect-level errors trigger failover. `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default-branch otherwise), then fall back to raw probes bounded by a wall-clock budget.
 * **`security_scan` mode** (`services/security_scan.py`): the URL is submitted to the Cloudflare URL Scanner and the result is flattened into a deterministic one-fact-per-line digest (`malicious=`, `categories=`, `tags=`, `task.status=`, `task.apexDomain=`, `certificate=`, `server=`, `asn=`, `tech=`). Volatile counters are deliberately excluded so an unchanged page does not alert on noise, and the fact list diffs as an item set. The mode needs `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN`; without a token the check fails loudly instead of silently passing. It renders on Cloudflare's edge, so `js_required` is rejected.
 * **Screenshot storage** (`services/storage.py`): object keys starting with `screenshots/` route to `S3_SCREENSHOT_BUCKET` when it is set, so screenshots can live in a separate public bucket behind a CDN custom domain (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`) while snapshots and brand assets stay in the primary bucket behind the API's asset proxy. The bucket is chosen per key, not per process.
 * **Visual change detail** (`routers/monitors.py:get_change`): for `visual` monitors the change-detail response carries `previous_run_id` (from the previous snapshot's run), `diff_screenshot_url` (`screenshots/<monitor_id>/<run_id>.diff.png` highlight overlay generated after alert/webhook enqueueing), and a perceptual-hash diff built by `services/visual.py:visual_diff_summary` using the threshold recorded in `diff_summary` at capture time instead of mutating historical comparisons on config edits; `GET .../snapshots/{id}` exposes `run_id` too. The UI keys screenshots by run, `screenshots/<monitor_id>/<run_id>.png`, so the before/after pair is the pair that was actually compared, not the two newest screenshots. When only one change exists, monitor detail falls back to the preceding succeeded run as the baseline.
@@ -499,4 +489,4 @@ flowchart TB
 * **Crypto purpose separation** (`services/crypto.py`): Fernet keys, share-link/invite tokens, and API-key hashes are each derived from `SECRET_KEY` via HKDF with distinct purpose labels; `v2` formats keep verifying legacy `v1`/plaintext schemes for backward compatibility (no data migration required).
 * **ReDoS/size caps**: `must_match`/`must_not_match` regexes and CSS selectors are validated and capped at the schema layer (pattern count, length) and enforced again at runtime in `extract.py`/`_bounded_search` in `conditional.py`. Each window gets a 50 ms timeout; long pages are matched in head and tail windows with a `$` re-check against the real end of the text. Oversized, invalid or timed-out patterns suppress with a reason (fail-closed). `ChangeEvent.change_category` (`entities.py`) records the enrichment category.
 * **Lease + reaper**: scheduler claims monitors with a 60s lease; `run_reaper` recovers stuck runs so HA scheduler/workers don't double-run.
-* **Branding pipeline**: `assets/` is the source of truth; `frontend/public/web-observer.svg` and `web-observer-icon.svg` are the static copies; `frontend/src/app/icon.svg` etc are Next.js metadata routes (generates `/icon.svg`, `/manifest.webmanifest`). `LogoIcon` is inline SVG (not `<img>`) so it inherits CSS-variable theming and scales via its `size` prop (`shell.tsx:67` `iconSize={32}`). OG image `opengraph-image.svg` (1200×630) is served from `src/app` and referenced in `layout.tsx`.
+* **Branding pipeline**: `assets/web-observer.svg` backs the documentation header; `frontend/src/app/icon.svg` and `apple-icon.svg` are Next.js metadata routes (generates `/icon.svg`, `/manifest.webmanifest`). `LogoIcon` is inline SVG (not `<img>`) so it inherits CSS-variable theming and scales via its `size` prop (`shell.tsx:67` `iconSize={32}`). OG image `opengraph-image.svg` (1200×630) is served from `src/app` and referenced in `layout.tsx`.

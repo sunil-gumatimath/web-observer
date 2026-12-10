@@ -226,7 +226,7 @@ Fetch behavior worth knowing while debugging:
 - `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default branch otherwise), then fall back to raw probes bounded by a wall-clock budget (fits inside the worker's 120s time limit).
 - LLM summaries fail over across `LLM_FALLBACK_MODELS`; `none` disables failover. The catalog default is the model list of the provider that `LLM_API_BASE` points at (see `backend/app/services/model_catalog.py`).
 - The Kilo picker offers only the single best verified free model from `GET https://api.kilo.ai/api/gateway/models` (`kilo-auto/free`, re-checked 2026-12-07), which passed summary + triage JSON, Q&A, and digest probes fastest and auto-routes around upstream free-model churn. `verified_at=800` gives it an 800-token output cap automatically via `output_cap_for` so reasoning does not exhaust the budget. Free availability and rate limits can change and Kilo's auto-free tier may log prompts.
-- `js_required` monitors use local Playwright only. Cloudflare Browser Rendering failover is disabled because Chromium's DNS resolution cannot currently be pinned to the Worker's SSRF-validated answers; the Worker returns `503` and backend failover settings are ignored. See `backend/tests/test_browser_failover.py` and `workers/browser-failover/test/index.test.js`.
+- `js_required` monitors use local Playwright only (plus optional Context.dev markdown/price fallback when `CONTEXT_DEV_API_KEY` is configured).
 - `security_scan` monitors run on Cloudflare's edge via the URL Scanner (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN`). With no token the check fails with a clear error instead of silently passing.
 - Scheduled checks use each monitor's `timezone` field (default `UTC`, `backend/app/models/entities.py`). The scheduler resolves IANA names, falls back to UTC for unknown names, and measures sub-daily slots in elapsed UTC seconds since local midnight so both occurrences of a repeated DST fall-back hour get distinct slots and idempotency keys (`backend/app/scheduler.py`).
 - Conditional `must_match`/`must_not_match` regexes are capped at 256 characters and 200,000 text characters, run with a 50 ms budget per window, and search both the head and tail of longer pages. A hit at a window cut is rechecked against the full text; invalid, oversized or timed-out patterns are indeterminate rather than a silent pass (`backend/app/services/conditional.py`).
@@ -364,16 +364,15 @@ values for normal workspaces.
 The security rationale behind the limits lives in the
 [threat model](security/threat-model.md).
 
-## 11. Cloudflare Workers
+## 11. Cloudflare Worker
 
-Two Workers live in `workers/` and are deployed separately from the app:
+The optional Worker lives in `workers/share-cache/` and is deployed separately from the app:
 
 | Worker | Purpose | Source |
 | ------ | ------- | ------ |
-| `browser-failover` | Disabled until Chromium requests can be pinned to DNS addresses validated by the Worker; it returns `503`. | `workers/browser-failover/` |
 | `share-cache` | Opt-in edge cache Worker for public share pages and Next.js static assets (`/share/`, `/_next/static/`). `workers/share-cache/wrangler.toml` leaves `routes` commented out (`app.example.com` and `YOUR_CLOUDFLARE_ZONE_ID` placeholders) and sets `CACHE_HOST = ""` (fails closed, passing requests through). Configure your zone, routes, and `CACHE_HOST` before any deploy; this Worker is not part of the local Docker runtime. | `workers/share-cache/` |
 
-Neither Worker is required for the local Docker stack. Browser failover remains disabled even if `CLOUDFLARE_BROWSER_URL` is configured; a failed local browser check fails. The `share-cache` config in `workers/share-cache/wrangler.toml` leaves `routes` disabled and `CACHE_HOST` empty until configured for a domain you own.
+This Worker is not required for the local Docker stack. The `share-cache` config in `workers/share-cache/wrangler.toml` leaves `routes` disabled and `CACHE_HOST` empty until configured for a domain you own.
 
 ## 12. Secrets
 
@@ -392,7 +391,6 @@ Neither Worker is required for the local Docker stack. Browser failover remains 
 | `SECRET_KEY` | api (encryption key + API-key HMAC, pin in production) |
 | `INTERNAL_API_TOKEN` | admin |
 | `LLM_API_KEY` | api + workers (AI summaries, triage) |
-| `CLOUDFLARE_BROWSER_TOKEN` | legacy; unused while Browser Rendering failover is disabled |
 | `CLOUDFLARE_URLSCANNER_TOKEN` | workers (`security_scan` mode) |
 
 ## 13. Snapshot retention (matches `backend/app/services/retention.py`)
@@ -474,14 +472,10 @@ npm run lint
 npm test
 npm run build
 
-# Cloudflare Workers (config validation only, not part of the local Docker runtime)
-cd ..\workers\browser-failover
-npm ci
+# Cloudflare Worker (config validation only, not part of the local Docker runtime)
+cd ..\workers\share-cache
 npm test
-npx wrangler deploy --dry-run --outdir "$env:TEMP\browser-failover"
-cd ..\share-cache
-npm test
-..\browser-failover\node_modules\.bin\wrangler deploy --dry-run --config wrangler.toml --outdir "$env:TEMP\share-cache"
+npx --yes wrangler@4 deploy --dry-run --config wrangler.toml --outdir "$env:TEMP\share-cache"
 
 # Container (from the repo root)
 cd ..\..
