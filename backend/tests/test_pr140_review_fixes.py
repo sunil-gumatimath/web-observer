@@ -10,10 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from PIL import Image
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from pydantic import ValidationError
-from starlette.requests import Request
 
 from app.models.entities import ChangeEvent, Monitor, MonitorRun, Snapshot
 from app.routers import enterprise
@@ -30,19 +28,8 @@ from app.services import (
 )
 from app.services.fetcher import FetchError, FetchResult
 from app.workers import checks
-
-
-def _req() -> Request:
-    return Request({"type": "http", "method": "POST", "path": "/", "headers": []})
-
-
-def _make_png(w: int = 16, h: int = 16, color: tuple[int, int, int] = (200, 200, 200)) -> bytes:
-    import io
-
-    img = Image.new("RGB", (w, h), color)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
+from tests.helpers import make_png as _make_png
+from tests.helpers import make_request as _req
 
 
 def _base_monitor(**kw) -> Monitor:

@@ -14,25 +14,7 @@ from PIL import Image
 
 from app.models.entities import ChangeEvent, Monitor, MonitorRun, Snapshot
 from app.services import pipeline, retention, storage, visual
-
-
-def _make_png(
-    width: int,
-    height: int,
-    color: tuple[int, int, int],
-    patch_box: tuple[int, int, int, int] | None = None,
-    patch_color: tuple[int, int, int] = (0, 0, 255),
-) -> bytes:
-    img = Image.new("RGB", (width, height), color)
-    if patch_box is not None:
-        x0, y0, x1, y1 = patch_box
-        for x in range(x0, x1):
-            for y in range(y0, y1):
-                img.putpixel((x, y), patch_color)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
-
+from tests.helpers import make_png as _make_png
 
 # ---------------------------------------------------------------------------
 # 1) Visual ignore_selectors masks

@@ -12,6 +12,7 @@ import app.services.ai_summary as ai_summary
 import app.services.usage as usage
 import app.workers.ai_enrich as ai_enrich
 from app.models import ChangeEvent, Monitor, Workspace
+from tests.helpers import sqlite_session_factory
 
 CHANGE_ID = uuid.uuid4()
 MONITOR_ID = uuid.uuid4()
@@ -415,22 +416,11 @@ def test_dispatch_recovery_notifications_continues_on_send_failure(monkeypatch) 
 def test_reap_stuck_webhook_deliveries_recovers_stranded_pending(monkeypatch) -> None:
     from datetime import timedelta
 
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
-
-    from app.db import Base
     from app.models import WebhookDelivery, WebhookEndpoint, Workspace
     from app.services import webhooks as webhook_svc
     from app.workers import webhooks as webhook_worker
 
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    engine, factory = sqlite_session_factory()
     sent: list[str] = []
     monkeypatch.setattr(webhook_worker.deliver_webhook_message, "send", sent.append)
 
@@ -485,22 +475,11 @@ def test_reap_stuck_webhook_deliveries_bumps_updated_at_and_prevents_duplicate_s
 ) -> None:
     from datetime import timedelta
 
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
-
-    from app.db import Base
     from app.models import WebhookDelivery, WebhookEndpoint, Workspace
     from app.services import webhooks as webhook_svc
     from app.workers import webhooks as webhook_worker
 
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    engine, factory = sqlite_session_factory()
     sent: list[str] = []
     posts: list[str] = []
     monkeypatch.setattr(webhook_worker.deliver_webhook_message, "send", sent.append)
@@ -574,22 +553,11 @@ def test_reap_stuck_webhook_deliveries_only_bumps_updated_at_when_enqueue_succee
 ) -> None:
     from datetime import timedelta
 
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
-
-    from app.db import Base
     from app.models import WebhookDelivery, WebhookEndpoint, Workspace
     from app.services import webhooks as webhook_svc
     from app.workers import webhooks as webhook_worker
 
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    engine, factory = sqlite_session_factory()
 
     should_fail = True
     sent: list[str] = []

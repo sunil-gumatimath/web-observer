@@ -12,6 +12,7 @@ from app.services.tokens import (
     legacy_hash_token,
     new_token,
 )
+from app.services.webhooks import new_webhook_secret, sign_payload
 
 
 def test_encrypt_round_trip() -> None:
@@ -81,3 +82,12 @@ def test_model_encrypts_webhook_secret_on_write() -> None:
     assert ep.secret != "plain-secret"
     assert is_encrypted(ep.secret)
     assert decrypt_secret(ep.secret) == "plain-secret"
+
+
+def test_webhook_signature_stable() -> None:
+    secret = new_webhook_secret()
+    body = b'{"a":1}'
+    s1 = sign_payload(secret, body, "100")
+    s2 = sign_payload(secret, body, "100")
+    assert s1 == s2
+    assert s1 != sign_payload(secret, body, "101")

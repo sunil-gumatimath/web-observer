@@ -1,4 +1,4 @@
-"""Regression tests for GitHub issues #19 and #23-#36."""
+"""Regression tests for GitHub issues #23-#36."""
 
 from __future__ import annotations
 
@@ -14,34 +14,7 @@ from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from sqlalchemy.exc import IntegrityError
 
-# ---------------------------------------------------------------------------
-# #19: digest_hour_utc=0 must not fall back to 14
-# ---------------------------------------------------------------------------
-
-
-def test_digest_hour_utc_zero_is_preserved() -> None:
-    from app.services.digest import due_digest_workspaces
-
-    ws = SimpleNamespace(
-        id=uuid.uuid4(),
-        digest_cadence="daily",
-        digest_hour_utc=0,
-    )
-
-    class _Scalars:
-        def all(self):
-            return [ws]
-
-    class _DB:
-        def scalars(self, stmt):
-            return _Scalars()
-
-    midnight = datetime(2026, 11, 25, 0, 5, 0, tzinfo=UTC)
-    two_pm = datetime(2026, 11, 25, 14, 5, 0, tzinfo=UTC)
-
-    assert len(due_digest_workspaces(_DB(), now=midnight)) == 1
-    assert len(due_digest_workspaces(_DB(), now=two_pm)) == 0
-
+from tests.helpers import FakeDB, make_request
 
 # ---------------------------------------------------------------------------
 # #23: single & bulk delete clean up screenshot keys (and bulk cleans brand)
@@ -67,25 +40,10 @@ def test_delete_monitor_includes_screenshot_keys(monkeypatch: pytest.MonkeyPatch
 
     snapshots = [SimpleNamespace(raw_object_key="raw/1", text_object_key="text/1", run_id=run_id)]
 
-    class _Scalars:
-        def all(self):
-            return snapshots
-
-    class _DB:
-        def scalars(self, stmt):
-            return _Scalars()
-
-        def execute(self, stmt, **kw):
-            return None
-
-        def expunge_all(self):
-            return None
-
-        def commit(self):
-            return None
-
     principal = SimpleNamespace(user_id=uuid.uuid4(), email="a@b.com")
-    monitors.delete_monitor(ws_id, mid, _DB(), principal, SimpleNamespace(id=ws_id))
+    monitors.delete_monitor(
+        ws_id, mid, FakeDB(scalars_rows=snapshots), principal, SimpleNamespace(id=ws_id)
+    )
 
     assert f"brand-assets/{mid}/logo.png" in deleted
     assert "raw/1" in deleted
@@ -94,8 +52,6 @@ def test_delete_monitor_includes_screenshot_keys(monkeypatch: pytest.MonkeyPatch
 
 
 def test_bulk_delete_includes_brand_and_screenshot_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    from starlette.requests import Request
-
     from app.routers import monitors
 
     mid = uuid.uuid4()
@@ -111,33 +67,17 @@ def test_bulk_delete_includes_brand_and_screenshot_keys(monkeypatch: pytest.Monk
     monkeypatch.setattr(monitors, "write_audit", lambda *a, **k: None)
     monkeypatch.setattr(monitors, "delete_object", lambda key: deleted.append(key))
     snapshots = [SimpleNamespace(raw_object_key="raw/b", text_object_key=None, run_id=run_id)]
-    calls = {"n": 0}
 
-    class _Scalars:
-        def __init__(self, rows):
-            self._rows = rows
-
-        def all(self):
-            return self._rows
-
-    class _DB:
-        def scalars(self, stmt):
-            calls["n"] += 1
-            return _Scalars([mon] if calls["n"] == 1 else snapshots)
-
-        def execute(self, stmt, **kw):
-            return None
-
-        def expunge_all(self):
-            return None
-
-        def commit(self):
-            return None
-
-    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     principal = SimpleNamespace(user_id=uuid.uuid4(), email="a@b.com")
     body = monitors.BulkActionIn(action="delete", monitor_ids=[mid])
-    res = monitors.bulk_action(req, ws_id, body, _DB(), principal, SimpleNamespace(id=ws_id))
+    res = monitors.bulk_action(
+        make_request(),
+        ws_id,
+        body,
+        FakeDB(scalars_seq=[[mon], snapshots]),
+        principal,
+        SimpleNamespace(id=ws_id),
+    )
     assert res["deleted"] == 1
     assert f"brand-assets/{mid}/hero.png" in deleted
     assert "raw/b" in deleted
@@ -250,14 +190,6 @@ def test_bulk_import_rejects_excessive_ignore_regexes(monkeypatch: pytest.Monkey
     )
     monkeypatch.setattr(bulk_import, "validate_url_for_fetch", lambda *a, **k: None)
 
-    class _Scalars:
-        def all(self):
-            return []
-
-    class _DB:
-        def scalars(self, stmt):
-            return _Scalars()
-
     rows = [
         {
             "name": "bad",
@@ -265,7 +197,7 @@ def test_bulk_import_rejects_excessive_ignore_regexes(monkeypatch: pytest.Monkey
             "ignore_regexes": [f"pat{i}" for i in range(21)],
         }
     ]
-    res = bulk_import.import_monitors(_DB(), SimpleNamespace(id=uuid.uuid4(), plan="free"), rows)
+    res = bulk_import.import_monitors(FakeDB(), SimpleNamespace(id=uuid.uuid4(), plan="free"), rows)
     assert len(res.created) == 0
     assert len(res.errors) == 1
 
@@ -348,12 +280,9 @@ def test_redeem_invite_existing_member_does_not_consume_use() -> None:
         def commit(self):
             self.committed += 1
 
-    from starlette.requests import Request
-
-    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     db = _DB()
     principal = SimpleNamespace(user=SimpleNamespace(id=uid))
-    out = redeem_invite(req, "tok", db, principal)
+    out = redeem_invite(make_request(), "tok", db, principal)
     assert out.workspace_id == ws_id
     assert db.executed == 0
     assert db.committed == 0
@@ -499,27 +428,9 @@ def test_run_guard_enqueues_outbox_for_domain_blocked_and_ssrf(
         id=mon_id, url="https://example.com", enabled=True, workspace_id=uuid.uuid4()
     )
     enqueued: list = []
+    db = FakeDB(get_map={run_id: run, mon_id: mon})
 
-    class _DB:
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *args):
-            return False
-
-        def get(self, model, pk):
-            return run if model.__name__ == "MonitorRun" else mon
-
-        def execute(self, stmt):
-            return SimpleNamespace(rowcount=1)
-
-        def commit(self):
-            return None
-
-        def close(self):
-            return None
-
-    monkeypatch.setattr(run_guard, "SessionLocal", lambda: _DB())
+    monkeypatch.setattr(run_guard, "SessionLocal", lambda: db)
     monkeypatch.setattr(run_guard, "fail_run", lambda *a, **k: None)
     monkeypatch.setattr(run_guard, "_record_failure_outcome", lambda *a, **k: ["outbox-1"])
     monkeypatch.setattr(run_guard, "enqueue_outbox", lambda ids: enqueued.extend(ids))

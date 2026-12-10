@@ -8,17 +8,15 @@ from types import SimpleNamespace
 import pytest
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, select
+from sqlalchemy import select
 from sqlalchemy.dialects import postgresql
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
 
 from app import auth
-from app.db import Base
 from app.main import app
 from app.models import User, Workspace, WorkspaceMember
 from app.routers.enterprise import BulkImportBody, bulk_import_monitors
 from app.services import bulk_import
+from tests.helpers import FakeDB, sqlite_session_factory
 
 # ---------------------------------------------------------------------------
 # #60: Unhandled exceptions return JSON 500 with CORS headers
@@ -77,13 +75,7 @@ def test_ensure_default_workspace_locks_user_row_on_postgres() -> None:
 
 
 def test_sync_clerk_principal_is_idempotent_for_default_workspace() -> None:
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
             u1 = auth.sync_clerk_principal(db, clerk_user_id="clerk_1", email="dup@example.com")
@@ -153,22 +145,24 @@ def test_import_monitors_bounds_reported_errors_and_rejects_over_cap(
         bulk_import, "get_plan", lambda ws: SimpleNamespace(name="free", min_interval_minutes=5)
     )
 
-    class _Scalars:
-        def all(self):
-            return []
-
-    class _DB:
-        def scalars(self, stmt):
-            return _Scalars()
-
     ws = SimpleNamespace(id=uuid.uuid4(), plan="free")
+    db = FakeDB(scalars_rows=[])
     invalid_rows = [{"name": "", "url": ""} for _ in range(250)]
-    res = bulk_import.import_monitors(_DB(), ws, invalid_rows)  # type: ignore[arg-type]
+    res = bulk_import.import_monitors(db, ws, invalid_rows)  # type: ignore[arg-type]
     assert len(res.errors) == bulk_import.MAX_IMPORT_ERRORS
 
     with pytest.raises(ValueError, match="exceeds maximum"):
         bulk_import.import_monitors(
-            _DB(),  # type: ignore[arg-type]
+            db,  # type: ignore[arg-type]
             ws,  # type: ignore[arg-type]
             [{"name": "m", "url": "https://example.com"}] * (bulk_import.MAX_IMPORT_ROWS + 1),
         )
+
+
+def test_parse_csv_and_normalize() -> None:
+    text = "name,url,mode\nA,https://example.com/,page_content\n"
+    rows = bulk_import.parse_csv(text)
+    assert len(rows) == 1
+    n = bulk_import._normalize_row(rows[0])
+    assert n["name"] == "A"
+    assert n["url"].startswith("https://")

@@ -5,13 +5,12 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from sqlalchemy import create_engine, select
-from sqlalchemy.orm import sessionmaker
-from sqlalchemy.pool import StaticPool
+from sqlalchemy import select
 
-from app.db import Base
+from app.config import Settings
 from app.models import (
     ChangeEvent,
     Monitor,
@@ -23,22 +22,13 @@ from app.models import (
     Workspace,
 )
 from app.models.entities import OutboxStatus, RunStatus
-from app.services import digest, failure_notify, pipeline, usage
+from app.services import digest, failure_notify, pipeline, usage, webhooks
 from app.services.domain_guard import DomainBlocked
 from app.services.fetcher import FetchError, FetchResult
 from app.workers import notifications as notif_worker
 from app.workers import run_guard
-
-
-def _sqlite_session_factory():
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    return engine, sessionmaker(bind=engine, autocommit=False, autoflush=False)
-
+from tests.helpers import FakeDB
+from tests.helpers import sqlite_session_factory as _sqlite_session_factory
 
 # ---------------------------------------------------------------------------
 # #56: Notification outbox retry budget matches Dramatiq max_retries + reaper
@@ -596,3 +586,67 @@ def test_execute_monitored_run_charges_check_quota_once_across_outcomes(
             assert counter.checks_count == 1
     finally:
         engine.dispose()
+
+
+def test_period_start_is_midnight_utc() -> None:
+    now = datetime(2026, 7, 10, 15, 45, 0, tzinfo=UTC)
+    start = usage.period_start_utc(now)
+    assert start.hour == 0
+    assert start.minute == 0
+    assert start.day == 10
+
+
+def test_failure_notice_respects_notification_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = Settings()
+    settings.consecutive_failure_notify_threshold = 3
+    monkeypatch.setattr(failure_notify, "get_settings", lambda: settings)
+
+    def quota_exceeded(db, workspace):
+        raise usage.QuotaExceeded("quota")
+
+    monkeypatch.setattr(usage, "assert_can_use_notifications", quota_exceeded)
+
+    monitor = SimpleNamespace(
+        id="monitor-1",
+        workspace_id="workspace-1",
+        consecutive_failures=2,
+        name="Docs",
+        url="https://example.com",
+    )
+    outbox_ids = failure_notify.record_run_outcome(
+        FakeDB(get_map={"workspace-1": SimpleNamespace(id="workspace-1")}),  # type: ignore[arg-type]
+        monitor=monitor,  # type: ignore[arg-type]
+        succeeded=False,
+    )
+    assert outbox_ids == []
+
+
+def test_digest_respects_notification_quota(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        digest, "build_digest_body", lambda db, workspace, since, until=None: ("body", 1)
+    )
+
+    def quota_exceeded(db, workspace):
+        raise usage.QuotaExceeded("quota")
+
+    monkeypatch.setattr(usage, "assert_can_use_notifications", quota_exceeded)
+    workspace = SimpleNamespace(id="workspace-1")  # type: ignore[arg-type]
+    assert digest.enqueue_workspace_digest(object(), workspace, since=None, period_key="p") == []  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize("status", [408, 425, 429, 500, 502, 503, 504])
+def test_transient_statuses_are_retried(status: int) -> None:
+    assert webhooks._is_retryable_status(status) is True
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 405, 410, 413, 422])
+def test_client_rejections_are_terminal(status: int) -> None:
+    assert webhooks._is_retryable_status(status) is False
+
+
+def test_backoff_grows_and_is_capped() -> None:
+    assert [webhooks._backoff_seconds(n) for n in (1, 2, 3, 4, 5)] == [30, 120, 480, 1800, 1800]
+
+
+def test_backoff_tolerates_a_zero_attempt_count() -> None:
+    assert webhooks._backoff_seconds(0) == 30

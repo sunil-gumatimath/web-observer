@@ -18,7 +18,9 @@ from fastapi.testclient import TestClient
 from app.auth import AuthPrincipal
 from app.config import Settings
 from app.db import get_db
+from app.models.entities import Workspace
 from app.routers import enterprise
+from app.services.plans import PLANS, get_plan
 
 
 def _make_stripe_sig(payload: bytes, secret: str, ts: int | None = None) -> str:
@@ -795,3 +797,9 @@ def test_stripe_webhook_shares_deleted_subscription_across_workers(monkeypatch) 
             assert refreshed.stripe_subscription_id is None
     finally:
         engine.dispose()
+
+
+def test_plans_exist() -> None:
+    assert "free" in PLANS and "pro" in PLANS
+    ws = Workspace(name="x", plan="pro")
+    assert get_plan(ws).max_monitors >= PLANS["free"].max_monitors

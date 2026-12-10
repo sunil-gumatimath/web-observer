@@ -6,6 +6,7 @@ import pytest
 from sqlalchemy import select
 
 from app.models import Monitor, Workspace
+from app.services import sitemap
 from app.services.bulk_import import import_monitors
 from app.services.sitemap import (
     SitemapError,
@@ -171,3 +172,23 @@ def test_import_from_sitemap_dedupes(db_session) -> None:  # noqa: ANN001
     # Second row is a duplicate URL and should be skipped, not created.
     assert len(result.created) == 1
     assert len(result.skipped) == 1
+
+
+def test_sitemap_monitor_text_uses_per_monitor_byte_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[int] = []
+
+    def fake_fetch(url, *, timeout_seconds, max_bytes):
+        seen.append(max_bytes)
+        return """<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  <url><loc>https://example.com/a</loc></url>
+</urlset>
+"""
+
+    monkeypatch.setattr(sitemap, "_fetch_text", fake_fetch)
+    out = sitemap.sitemap_monitor_text(
+        "https://example.com/", timeout_seconds=7, max_response_bytes=9_000_000
+    )
+
+    assert out == "https://example.com/a"
+    assert seen and all(limit == 9_000_000 for limit in seen)

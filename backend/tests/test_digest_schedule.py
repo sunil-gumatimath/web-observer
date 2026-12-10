@@ -7,18 +7,11 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 from app.services.digest import DIGEST_CATCHUP_HOURS, due_digest_workspaces
+from tests.helpers import FakeDB, sqlite_session_factory
 
 
 def _db(*workspaces):
-    class _Scalars:
-        def all(self):
-            return list(workspaces)
-
-    class _DB:
-        def scalars(self, _stmt):
-            return _Scalars()
-
-    return _DB()
+    return FakeDB(scalars_rows=list(workspaces))
 
 
 def _ws(cadence: str = "daily", hour: int = 14):
@@ -88,23 +81,14 @@ def test_hour_zero_is_still_honoured() -> None:
 
 
 def test_build_digest_body_batch_loads_monitors_without_n_plus_one(monkeypatch) -> None:
-    from sqlalchemy import create_engine, event
-    from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
+    from sqlalchemy import event
 
-    from app.db import Base
     from app.models import ChangeEvent, Monitor, Snapshot, Workspace
     from app.services import digest
 
     monkeypatch.setattr(digest, "generate_ai_digest_summary", lambda _ws, _bullets: None)
 
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    engine, factory = sqlite_session_factory()
     try:
         now = datetime(2026, 11, 25, 14, 0, tzinfo=UTC)
         with factory() as db:
@@ -183,23 +167,13 @@ def test_build_digest_body_batch_loads_monitors_without_n_plus_one(monkeypatch) 
 
 
 def test_build_digest_body_bounds_window_and_notes_truncation(monkeypatch) -> None:
-    from sqlalchemy import create_engine
-    from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
 
-    from app.db import Base
     from app.models import ChangeEvent, Monitor, Snapshot, Workspace
     from app.services import digest
 
     monkeypatch.setattr(digest, "generate_ai_digest_summary", lambda _ws, _bullets: None)
 
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    engine, factory = sqlite_session_factory()
     try:
         scheduled = datetime(2026, 11, 25, 14, 0, tzinfo=UTC)
         since = scheduled - timedelta(days=1)
@@ -257,11 +231,8 @@ def test_build_digest_body_bounds_window_and_notes_truncation(monkeypatch) -> No
 
 
 def test_enqueue_workspace_digest_excludes_post_schedule_events(monkeypatch) -> None:
-    from sqlalchemy import create_engine, select
-    from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
+    from sqlalchemy import select
 
-    from app.db import Base
     from app.models import (
         ChangeEvent,
         Monitor,
@@ -274,13 +245,7 @@ def test_enqueue_workspace_digest_excludes_post_schedule_events(monkeypatch) -> 
 
     monkeypatch.setattr(digest, "generate_ai_digest_summary", lambda _ws, _bullets: None)
 
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    engine, factory = sqlite_session_factory()
     try:
         scheduled = datetime(2026, 11, 25, 14, 0, tzinfo=UTC)
         since = scheduled - timedelta(days=1)
@@ -341,11 +306,8 @@ def test_enqueue_workspace_digest_excludes_post_schedule_events(monkeypatch) -> 
 def test_enqueue_workspace_digest_uses_period_key_cadence_over_mutated_workspace(
     monkeypatch,
 ) -> None:
-    from sqlalchemy import create_engine, select
-    from sqlalchemy.orm import sessionmaker
-    from sqlalchemy.pool import StaticPool
+    from sqlalchemy import select
 
-    from app.db import Base
     from app.models import (
         ChangeEvent,
         Monitor,
@@ -358,13 +320,7 @@ def test_enqueue_workspace_digest_uses_period_key_cadence_over_mutated_workspace
 
     monkeypatch.setattr(digest, "generate_ai_digest_summary", lambda _ws, _bullets: None)
 
-    engine = create_engine(
-        "sqlite://",
-        connect_args={"check_same_thread": False},
-        poolclass=StaticPool,
-    )
-    Base.metadata.create_all(engine)
-    factory = sessionmaker(bind=engine, autocommit=False, autoflush=False)
+    engine, factory = sqlite_session_factory()
     try:
         scheduled = datetime(2026, 11, 23, 14, 0, tzinfo=UTC)
         since = scheduled - timedelta(days=7)

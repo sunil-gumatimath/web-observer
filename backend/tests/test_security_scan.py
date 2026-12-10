@@ -6,7 +6,7 @@ import pytest
 import app.services.security_scan as ss
 from app.config import Settings
 from app.services.fetcher import FetchError
-from app.services.security_scan import scan_digest_text
+from app.services.security_scan import _poll_deadline_seconds, scan_digest_text
 
 # A trimmed URL Scanner v2 result payload.
 _RESULT = {
@@ -276,3 +276,13 @@ def test_scanner_uses_bearer_token_for_submit_and_poll() -> None:
 
     assert result == {"task": {"status": "finished"}}
     assert client.authorization_headers == ["Bearer secret-token", "Bearer secret-token"]
+
+
+def test_poll_deadline_preserves_short_monitor_timeouts() -> None:
+    assert _poll_deadline_seconds(45) == 45.0
+
+
+def test_poll_deadline_is_capped_for_long_monitor_timeouts() -> None:
+    # Submit (20s) + poll (75s) + one in-flight result GET (20s) = 115s,
+    # under the run_http_check actor's 120s time_limit.
+    assert _poll_deadline_seconds(120) == 75.0
