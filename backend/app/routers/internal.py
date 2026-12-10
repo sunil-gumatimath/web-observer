@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hmac
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
@@ -8,6 +7,7 @@ from pydantic import EmailStr
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.auth import is_valid_internal_token
 from app.config import get_settings
 from app.db import get_db
 from app.models import (
@@ -18,18 +18,11 @@ from app.models import (
 from app.schemas import SeedResponse
 from app.services.retention import purge_expired_snapshots
 
-settings = get_settings()
-
 router = APIRouter(prefix="/api/v1", tags=["internal"])
 
 
 def require_internal_token(x_internal_token: str | None = Header(default=None)) -> None:
-    # Never authenticate against an empty configured token: that would make an
-    # absent header ("" == "") a valid credential.
-    if not settings.internal_api_token or not hmac.compare_digest(
-        (x_internal_token or "").encode("utf-8"),
-        settings.internal_api_token.encode("utf-8"),
-    ):
+    if not is_valid_internal_token(x_internal_token, get_settings()):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid internal token"
         )

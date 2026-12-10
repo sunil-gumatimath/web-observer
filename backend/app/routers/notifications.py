@@ -59,6 +59,18 @@ def list_notification_channels(
     )
 
 
+def _get_channel(db: Session, workspace_id: UUID, channel_id: UUID) -> NotificationChannel:
+    channel = db.scalar(
+        select(NotificationChannel).where(
+            NotificationChannel.id == channel_id,
+            NotificationChannel.workspace_id == workspace_id,
+        )
+    )
+    if channel is None:
+        raise HTTPException(status_code=404, detail="Notification channel not found")
+    return channel
+
+
 def _validate_channel_address(channel_type: str, address: str) -> None:
     normalized = channel_type.lower()
     if normalized == "email":
@@ -104,33 +116,30 @@ def create_notification_channel(
     )
     if existing is not None:
         existing.enabled = body.enabled
-        write_audit(
-            db,
+        channel = existing
+        audit_action = "notification_channel.updated"
+        audit_id: str | None = str(existing.id)
+        audit_meta = {"type": body.type, "enabled": body.enabled}
+    else:
+        channel = NotificationChannel(
             workspace_id=workspace_id,
-            principal=principal,
-            action="notification_channel.updated",
-            resource_type="notification_channel",
-            resource_id=str(existing.id),
-            meta={"type": body.type, "enabled": body.enabled},
+            type=body.type,
+            address=str(body.address),
+            enabled=body.enabled,
         )
-        db.commit()
-        db.refresh(existing)
-        return existing
+        db.add(channel)
+        audit_action = "notification_channel.created"
+        audit_id = None
+        audit_meta = {"type": body.type}
 
-    channel = NotificationChannel(
-        workspace_id=workspace_id,
-        type=body.type,
-        address=str(body.address),
-        enabled=body.enabled,
-    )
-    db.add(channel)
     write_audit(
         db,
         workspace_id=workspace_id,
         principal=principal,
-        action="notification_channel.created",
+        action=audit_action,
         resource_type="notification_channel",
-        meta={"type": body.type},
+        resource_id=audit_id,
+        meta=audit_meta,
     )
     db.commit()
     db.refresh(channel)
@@ -149,14 +158,7 @@ def update_notification_channel(
     principal: Principal,
     _workspace: MemberWs,
 ) -> NotificationChannel:
-    channel = db.scalar(
-        select(NotificationChannel).where(
-            NotificationChannel.id == channel_id,
-            NotificationChannel.workspace_id == workspace_id,
-        )
-    )
-    if channel is None:
-        raise HTTPException(status_code=404, detail="Notification channel not found")
+    channel = _get_channel(db, workspace_id, channel_id)
 
     data = body.model_dump(exclude_unset=True)
     channel_type = (channel.type or "email").lower()
@@ -190,14 +192,7 @@ def delete_notification_channel(
     principal: Principal,
     _workspace: MemberWs,
 ) -> None:
-    channel = db.scalar(
-        select(NotificationChannel).where(
-            NotificationChannel.id == channel_id,
-            NotificationChannel.workspace_id == workspace_id,
-        )
-    )
-    if channel is None:
-        raise HTTPException(status_code=404, detail="Notification channel not found")
+    channel = _get_channel(db, workspace_id, channel_id)
     write_audit(
         db,
         workspace_id=workspace_id,
@@ -239,14 +234,7 @@ def test_notification_channel(
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
-    channel = db.scalar(
-        select(NotificationChannel).where(
-            NotificationChannel.id == channel_id,
-            NotificationChannel.workspace_id == workspace_id,
-        )
-    )
-    if channel is None:
-        raise HTTPException(status_code=404, detail="Notification channel not found")
+    channel = _get_channel(db, workspace_id, channel_id)
 
     title = "[Web Observer] Test notification"
     body = (

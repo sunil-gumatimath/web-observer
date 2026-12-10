@@ -37,7 +37,6 @@ from app.models import (
 )
 from app.models.entities import (
     LIST_DIFF_MODES,
-    MONITOR_MODES,
     PLAIN_HTTP_MODES,
     VALUE_MODES,
     RunStatus,
@@ -64,6 +63,7 @@ from app.schemas import (
     RunLogPage,
     SnapshotAccessOut,
     ValueHistoryOut,
+    _MonitorRuleMixin,
     normalize_tags,
     validate_http_request_policy,
     validate_json_wildcard_numeric_rules,
@@ -190,6 +190,73 @@ def _get_monitor(db: Session, workspace_id: UUID, monitor_id: UUID) -> Monitor:
     if monitor is None:
         raise HTTPException(status_code=404, detail="Monitor not found")
     return monitor
+
+
+def _validate_url_or_400(url: str, *, resolve_dns: bool = False) -> None:
+    try:
+        validate_url_for_fetch(url, resolve_dns=resolve_dns)
+    except SSRFError as exc:
+        raise HTTPException(
+            status_code=400, detail={"error_code": exc.code, "message": str(exc)}
+        ) from exc
+
+
+def _normalize_readme_url_or_400(url: str, *, message_suffix: str = "") -> str:
+    try:
+        from app.services.readme import normalize_readme_url
+
+        return normalize_readme_url(url)
+    except Exception as exc:  # noqa: BLE001
+        code = getattr(exc, "code", "invalid_url")
+        raise HTTPException(
+            status_code=400,
+            detail={"error_code": code, "message": f"{exc}{message_suffix}"},
+        ) from exc
+
+
+def _enforce_plan_min_interval(workspace: Workspace, interval: int | None) -> None:
+    from app.services.plans import get_plan
+
+    plan = get_plan(workspace)
+    if (interval or 0) < plan.min_interval_minutes:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Minimum interval for plan {plan.name} is {plan.min_interval_minutes} minutes",
+        )
+
+
+def _read_snapshot_text(
+    snap: Snapshot, log_context: str, *, strict_inline_bound: bool = False
+) -> tuple[str, bool]:
+    key = getattr(snap, "text_object_key", None)
+    if key:
+        stored = get_bytes(key)
+        if stored is not None:
+            return stored.decode("utf-8", errors="replace"), False
+        logger.warning(
+            "snapshot_text_storage_miss key=%s snapshot_id=%s falling_back_to_%s",
+            key,
+            snap.id,
+            log_context,
+        )
+        text = snap.normalized_text or ""
+        truncated = bool(text and len(text) >= SNAPSHOT_DB_PREVIEW_CHARS)
+        if truncated:
+            text = text + "\n" + PREVIEW_TRUNCATION_MARKER
+        return text, truncated
+
+    text = snap.normalized_text or ""
+    truncated = bool(
+        text
+        and (
+            len(text) > SNAPSHOT_DB_PREVIEW_CHARS
+            if strict_inline_bound
+            else len(text) >= SNAPSHOT_DB_PREVIEW_CHARS
+        )
+    )
+    if truncated and strict_inline_bound:
+        text = text + "\n" + PREVIEW_TRUNCATION_MARKER
+    return text, truncated
 
 
 @router.get("/workspaces/{workspace_id}/monitors/{monitor_id}/events")
@@ -437,25 +504,11 @@ def list_monitors(
 
     monitors: list[Monitor] = []
     for monitor_row, ce in rows:
-        latest: LatestChangeOut | None = (
-            LatestChangeOut(
-                id=ce.id,
-                change_category=ce.change_category,
-                ai_summary=ce.ai_summary,
-                diff_summary=ce.diff_summary,
-                title=ce.title,
-                impact=ce.impact,
-                confidence=ce.confidence,
-                is_read=ce.is_read,
-                is_noise=ce.is_noise,
-                created_at=ce.created_at,
-            )
-            if ce is not None
-            else None
-        )
         # Monitor has no latest_change column; the ORM instance just carries
         # it for the response serializer (MonitorOut.latest_change).
-        monitor_row.latest_change = latest  # type: ignore[attr-defined]
+        monitor_row.latest_change = (  # type: ignore[attr-defined]
+            LatestChangeOut.model_validate(ce) if ce is not None else None
+        )
         monitors.append(monitor_row)
     return monitors
 
@@ -489,43 +542,20 @@ def create_monitor(
 ) -> Monitor:
     workspace = db.get(Workspace, workspace_id)
     assert workspace is not None
-    from app.services.plans import assert_can_create_monitor, get_plan
+    from app.services.plans import assert_can_create_monitor
 
     try:
         assert_can_create_monitor(db, workspace)
     except QuotaExceeded as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    plan = get_plan(workspace)
-    if (body.schedule_interval_minutes or 0) < plan.min_interval_minutes:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Minimum interval for plan {plan.name} is {plan.min_interval_minutes} minutes",
-        )
+    _enforce_plan_min_interval(workspace, body.schedule_interval_minutes)
 
     if body.mode == "readme":
-        # Validate the GitHub repo and store its canonical URL so share links
-        # and alert emails never show a bare "owner/repo" shorthand.
-        try:
-            from app.services.readme import normalize_readme_url
-
-            readme_url = normalize_readme_url(body.url)
-        except Exception as exc:  # noqa: BLE001
-            code = getattr(exc, "code", "invalid_url")
-            raise HTTPException(
-                status_code=400, detail={"error_code": code, "message": str(exc)}
-            ) from exc
+        readme_url = _normalize_readme_url_or_400(body.url)
     else:
         readme_url = body.url
-        try:
-            # No DNS at create time: the worker re-validates with resolve_dns=True
-            # before any outbound fetch. Doing it here only added ~20-70ms per
-            # request and blocked the API thread on a path where the caller never
-            # sees the resolution result. Keep the cheap scheme/host check only.
-            validate_url_for_fetch(body.url, resolve_dns=False)
-        except SSRFError as exc:
-            raise HTTPException(
-                status_code=400, detail={"error_code": exc.code, "message": str(exc)}
-            ) from exc
+        # Worker re-validates with resolve_dns=True before any outbound fetch.
+        _validate_url_or_400(body.url, resolve_dns=False)
     now = datetime.now(UTC)
     # Browser rendering is only used when explicitly requested (js_required).
     js_required = body.js_required
@@ -657,7 +687,7 @@ class SitemapDiscoverIn(BaseModel):
     max_urls: int = Field(default=200, ge=1, le=200)
 
 
-class SitemapCreateIn(BaseModel):
+class SitemapCreateIn(_MonitorRuleMixin, BaseModel):
     url: str
     # Bounded: each URL becomes a monitor row, so one request cannot create an
     # unbounded batch (individual monitors still count against plan quotas).
@@ -677,27 +707,6 @@ class SitemapCreateIn(BaseModel):
                 raise ValueError("individual URLs are capped at 2048 characters")
         return v
 
-    @field_validator("ignore_regexes")
-    @classmethod
-    def _check_ignore_regexes(cls, v: list[str] | None) -> list[str] | None:
-        from app.schemas import _validate_regex_patterns
-
-        return _validate_regex_patterns(v)
-
-    @field_validator("ignore_selectors")
-    @classmethod
-    def _check_ignore_selectors(cls, v: list[str] | None) -> list[str] | None:
-        from app.schemas import _validate_selector_list
-
-        return _validate_selector_list(v)
-
-    @field_validator("mode")
-    @classmethod
-    def validate_mode(cls, v: str) -> str:
-        if v not in MONITOR_MODES:
-            raise ValueError(f"mode must be one of {', '.join(MONITOR_MODES)}")
-        return v
-
 
 @router.post("/workspaces/{workspace_id}/monitors/discover-sitemap")
 @limiter.limit("10/minute")
@@ -713,12 +722,7 @@ def discover_sitemap(
     Read-only: does not create monitors. The client presents these for the
     user to select before calling ``from-sitemap``.
     """
-    try:
-        validate_url_for_fetch(body.url, resolve_dns=True)
-    except SSRFError as exc:
-        raise HTTPException(
-            status_code=400, detail={"error_code": exc.code, "message": str(exc)}
-        ) from exc
+    _validate_url_or_400(body.url, resolve_dns=True)
     try:
         urls = discover_sitemap_urls(
             body.url,
@@ -748,12 +752,7 @@ def create_from_sitemap(
     validation, and scheduler enrollment all behave identically to CSV/JSON
     import.
     """
-    try:
-        validate_url_for_fetch(body.url, resolve_dns=True)
-    except SSRFError as exc:
-        raise HTTPException(
-            status_code=400, detail={"error_code": exc.code, "message": str(exc)}
-        ) from exc
+    _validate_url_or_400(body.url, resolve_dns=True)
 
     rows = [
         {
@@ -799,12 +798,7 @@ def monitor_brand_info(
     Authentication required (brand lookup is only a convenience); the result is
     plaintext meta + remote image URLs that the client can show before saving.
     """
-    try:
-        validate_url_for_fetch(body.url, resolve_dns=True)
-    except SSRFError as exc:
-        raise HTTPException(
-            status_code=400, detail={"error_code": exc.code, "message": str(exc)}
-        ) from exc
+    _validate_url_or_400(body.url, resolve_dns=True)
     meta = fetch_brand_info(body.url)
     return BrandInfoOut(
         title=meta.title,
@@ -849,12 +843,7 @@ def selector_preview(
     the HTML inertly (no script execution, clicks intercepted) and lets the
     user click an element to synthesize a resilient CSS selector.
     """
-    try:
-        validate_url_for_fetch(body.url, resolve_dns=True)
-    except SSRFError as exc:
-        raise HTTPException(
-            status_code=400, detail={"error_code": exc.code, "message": str(exc)}
-        ) from exc
+    _validate_url_or_400(body.url, resolve_dns=True)
     try:
         preview = fetch_selector_preview(body.url, js_required=body.js_required)
     except PreviewError as exc:
@@ -992,20 +981,8 @@ def update_monitor(
                 detail=f"{_non_null_field} cannot be null",
             )
 
-    if "schedule_interval_minutes" in data:
-        _interval = data["schedule_interval_minutes"]
-        if _interval is not None:
-            from app.services.plans import get_plan
-
-            plan = get_plan(workspace)
-            if _interval < plan.min_interval_minutes:
-                raise HTTPException(
-                    status_code=400,
-                    detail=(
-                        f"Minimum interval for plan {plan.name} is "
-                        f"{plan.min_interval_minutes} minutes"
-                    ),
-                )
+    if "schedule_interval_minutes" in data and data["schedule_interval_minutes"] is not None:
+        _enforce_plan_min_interval(workspace, data["schedule_interval_minutes"])
 
     config_fields = {
         "url",
@@ -1030,17 +1007,7 @@ def update_monitor(
             db.rollback()
             raise HTTPException(status_code=400, detail="url cannot be null")
         if effective_mode == "readme":
-            # Store the canonical GitHub URL so share links and alert emails
-            # never show a bare "owner/repo" shorthand.
-            try:
-                from app.services.readme import normalize_readme_url
-
-                data["url"] = normalize_readme_url(str(data["url"]))
-            except Exception as exc:  # noqa: BLE001
-                code = getattr(exc, "code", "invalid_url")
-                raise HTTPException(
-                    status_code=400, detail={"error_code": code, "message": str(exc)}
-                ) from exc
+            data["url"] = _normalize_readme_url_or_400(str(data["url"]))
         else:
             raw_url = str(data["url"]).strip()
             if not (raw_url.startswith("http://") or raw_url.startswith("https://")):
@@ -1049,31 +1016,12 @@ def update_monitor(
                     status_code=422,
                     detail="url must start with http:// or https:// (owner/repo only for readme mode)",
                 )
-            try:
-                validate_url_for_fetch(data["url"], resolve_dns=True)
-            except SSRFError as exc:
-                raise HTTPException(
-                    status_code=400, detail={"error_code": exc.code, "message": str(exc)}
-                ) from exc
+            _validate_url_or_400(data["url"], resolve_dns=True)
     elif effective_mode == "readme" and "mode" in data:
-        # Switching an existing monitor to readme mode: its current URL must
-        # be a GitHub repository, otherwise every run would fail.
-        try:
-            from app.services.readme import normalize_readme_url
-
-            data["url"] = normalize_readme_url(str(monitor.url))
-        except Exception as exc:  # noqa: BLE001
-            code = getattr(exc, "code", "invalid_url")
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "error_code": code,
-                    "message": (
-                        f"{exc} — set the monitor's URL to a GitHub repository "
-                        "when switching it to readme mode"
-                    ),
-                },
-            ) from exc
+        data["url"] = _normalize_readme_url_or_400(
+            str(monitor.url),
+            message_suffix=" — set the monitor's URL to a GitHub repository when switching it to readme mode",
+        )
 
     # Brand assets (logo/hero/screenshot) belong to the old URL; drop them and
     # re-discover for the new one so the banner never shows another site's brand.
@@ -1333,6 +1281,32 @@ def delete_monitor(
     _delete_monitor_storage_objects([mid], object_keys)
 
 
+def _set_monitor_enabled(
+    db: Session,
+    workspace_id: UUID,
+    monitor_id: UUID,
+    principal: AuthPrincipal,
+    *,
+    enabled: bool,
+) -> Monitor:
+    monitor = _get_monitor(db, workspace_id, monitor_id)
+    monitor.enabled = enabled
+    if enabled:
+        monitor.next_run_at = datetime.now(UTC) + timedelta(seconds=5)
+    write_audit(
+        db,
+        workspace_id=workspace_id,
+        principal=principal,
+        action="monitor.resumed" if enabled else "monitor.paused",
+        resource_type="monitor",
+        resource_id=str(monitor_id),
+        meta={"enabled": enabled},
+    )
+    db.commit()
+    db.refresh(monitor)
+    return monitor
+
+
 @router.post(
     "/workspaces/{workspace_id}/monitors/{monitor_id}/pause",
     response_model=MonitorOut,
@@ -1344,20 +1318,7 @@ def pause_monitor(
     principal: Principal,
     _workspace: MemberWs,
 ) -> Monitor:
-    monitor = _get_monitor(db, workspace_id, monitor_id)
-    monitor.enabled = False
-    write_audit(
-        db,
-        workspace_id=workspace_id,
-        principal=principal,
-        action="monitor.paused",
-        resource_type="monitor",
-        resource_id=str(monitor_id),
-        meta={"enabled": False},
-    )
-    db.commit()
-    db.refresh(monitor)
-    return monitor
+    return _set_monitor_enabled(db, workspace_id, monitor_id, principal, enabled=False)
 
 
 @router.post(
@@ -1371,21 +1332,7 @@ def resume_monitor(
     principal: Principal,
     _workspace: MemberWs,
 ) -> Monitor:
-    monitor = _get_monitor(db, workspace_id, monitor_id)
-    monitor.enabled = True
-    monitor.next_run_at = datetime.now(UTC) + timedelta(seconds=5)
-    write_audit(
-        db,
-        workspace_id=workspace_id,
-        principal=principal,
-        action="monitor.resumed",
-        resource_type="monitor",
-        resource_id=str(monitor_id),
-        meta={"enabled": True},
-    )
-    db.commit()
-    db.refresh(monitor)
-    return monitor
+    return _set_monitor_enabled(db, workspace_id, monitor_id, principal, enabled=True)
 
 
 class BulkActionIn(BaseModel):
@@ -1466,6 +1413,34 @@ def bulk_action(
     return {"deleted": len(monitors), "missing": missing}
 
 
+def _set_all_monitors_enabled(
+    db: Session,
+    workspace_id: UUID,
+    principal: AuthPrincipal,
+    *,
+    enabled: bool,
+) -> dict:
+    values: dict[str, object] = {"enabled": enabled}
+    if enabled:
+        values["next_run_at"] = datetime.now(UTC) + timedelta(seconds=5)
+    res = db.execute(
+        sa_update(Monitor)
+        .where(Monitor.workspace_id == workspace_id, Monitor.enabled.is_(not enabled))
+        .values(**values)
+    )
+    updated = getattr(res, "rowcount", 0)
+    write_audit(
+        db,
+        workspace_id=workspace_id,
+        principal=principal,
+        action="monitor.resume_all" if enabled else "monitor.pause_all",
+        resource_type="monitor",
+        meta={"updated": updated},
+    )
+    db.commit()
+    return {"updated": updated}
+
+
 @router.post("/workspaces/{workspace_id}/monitors/pause-all")
 @limiter.limit("20/minute")
 def pause_all_monitors(
@@ -1476,22 +1451,7 @@ def pause_all_monitors(
     _workspace: MemberWs,
 ) -> dict:
     """Disable every monitor in the workspace (bulk pause, persisted to the DB)."""
-    res = db.execute(
-        sa_update(Monitor)
-        .where(Monitor.workspace_id == workspace_id, Monitor.enabled.is_(True))
-        .values(enabled=False)
-    )
-    updated = getattr(res, "rowcount", 0)
-    write_audit(
-        db,
-        workspace_id=workspace_id,
-        principal=principal,
-        action="monitor.pause_all",
-        resource_type="monitor",
-        meta={"updated": updated},
-    )
-    db.commit()
-    return {"updated": updated}
+    return _set_all_monitors_enabled(db, workspace_id, principal, enabled=False)
 
 
 @router.post("/workspaces/{workspace_id}/monitors/resume-all")
@@ -1504,23 +1464,7 @@ def resume_all_monitors(
     _workspace: MemberWs,
 ) -> dict:
     """Re-enable every paused monitor and schedule their next run promptly."""
-    now = datetime.now(UTC) + timedelta(seconds=5)
-    res = db.execute(
-        sa_update(Monitor)
-        .where(Monitor.workspace_id == workspace_id, Monitor.enabled.is_(False))
-        .values(enabled=True, next_run_at=now)
-    )
-    updated = getattr(res, "rowcount", 0)
-    write_audit(
-        db,
-        workspace_id=workspace_id,
-        principal=principal,
-        action="monitor.resume_all",
-        resource_type="monitor",
-        meta={"updated": updated},
-    )
-    db.commit()
-    return {"updated": updated}
+    return _set_all_monitors_enabled(db, workspace_id, principal, enabled=True)
 
 
 @router.post(
@@ -1657,8 +1601,6 @@ def _resolve_screenshot_url(
     monitor_id: UUID,
     run_id: UUID | None,
     raw_object_key: str | None = None,
-    *,
-    try_presign: bool = True,
 ) -> str | None:
     key: str | None = None
     if raw_object_key and is_screenshot_asset_key(raw_object_key):
@@ -1667,11 +1609,10 @@ def _resolve_screenshot_url(
         key = f"screenshots/{monitor_id}/{run_id}.png"
     if key is None:
         return None
-    if try_presign:
-        try:
-            return presigned_get_url(key, expires_in=3600)
-        except StorageError:
-            pass
+    try:
+        return presigned_get_url(key, expires_in=3600)
+    except StorageError:
+        pass
     return sign_screenshot_asset_url(key, expires_in=3600)
 
 
@@ -1731,9 +1672,7 @@ def get_run(
             ChangeEvent.run_id == run.id, ChangeEvent.workspace_id == workspace_id
         )
     )
-    return MonitorRunDetailOut(
-        **run_log_out(run, monitor, change_id=change_id, changed=change_id is not None).model_dump()
-    )
+    return run_log_out(run, monitor, change_id=change_id, changed=change_id is not None)
 
 
 @router.get("/workspaces/{workspace_id}/runs", response_model=RunLogPage)
@@ -2038,48 +1977,12 @@ def get_change(
         if prev and prev.workspace_id == workspace_id:
             prev_run_id = prev.run_id
             prev_raw_key = getattr(prev, "raw_object_key", None)
-            prev_key = getattr(prev, "text_object_key", None)
-            if prev_key:
-                b = get_bytes(prev_key)
-                if b is not None:
-                    prev_text = b.decode("utf-8", errors="replace")
-                else:
-                    logger.warning(
-                        "snapshot_text_storage_miss key=%s snapshot_id=%s falling_back_to_db_preview_change",
-                        prev_key,
-                        prev.id,
-                    )
-                    prev_text = prev.normalized_text or ""
-                    if prev_text and len(prev_text) >= SNAPSHOT_DB_PREVIEW_CHARS:
-                        prev_truncated = True
-                        prev_text = prev_text + "\n" + PREVIEW_TRUNCATION_MARKER
-            else:
-                prev_text = prev.normalized_text or ""
-                if prev_text and len(prev_text) >= SNAPSHOT_DB_PREVIEW_CHARS:
-                    prev_truncated = True
+            prev_text, prev_truncated = _read_snapshot_text(prev, "db_preview_change")
 
     new_snap = db.get(Snapshot, change.new_snapshot_id)
     if new_snap and new_snap.workspace_id == workspace_id:
         new_raw_key = getattr(new_snap, "raw_object_key", None)
-        new_key = getattr(new_snap, "text_object_key", None)
-        if new_key:
-            b = get_bytes(new_key)
-            if b is not None:
-                new_text = b.decode("utf-8", errors="replace")
-            else:
-                logger.warning(
-                    "snapshot_text_storage_miss key=%s snapshot_id=%s falling_back_to_db_preview_change",
-                    new_key,
-                    new_snap.id,
-                )
-                new_text = new_snap.normalized_text or ""
-                if new_text and len(new_text) >= SNAPSHOT_DB_PREVIEW_CHARS:
-                    new_truncated = True
-                    new_text = new_text + "\n" + PREVIEW_TRUNCATION_MARKER
-        else:
-            new_text = new_snap.normalized_text or ""
-            if new_text and len(new_text) >= SNAPSHOT_DB_PREVIEW_CHARS:
-                new_truncated = True
+        new_text, new_truncated = _read_snapshot_text(new_snap, "db_preview_change")
 
     prev_text = _cap_text(prev_text)
     new_text = _cap_text(new_text)
@@ -2291,32 +2194,15 @@ def list_alerts(
     q = q.order_by(ChangeEvent.created_at.desc()).limit(limit)
     # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
     rows = db.execute(q).all()
-    items: list[AlertInboxItem] = []
-    for change, monitor in rows:
-        items.append(
-            AlertInboxItem(
-                id=change.id,
-                workspace_id=change.workspace_id,
-                monitor_id=change.monitor_id,
-                run_id=change.run_id,
-                previous_snapshot_id=change.previous_snapshot_id,
-                new_snapshot_id=change.new_snapshot_id,
-                previous_hash=change.previous_hash,
-                new_hash=change.new_hash,
-                diff_summary=change.diff_summary,
-                ai_summary=change.ai_summary,
-                change_category=change.change_category,
-                title=change.title,
-                impact=change.impact,
-                confidence=change.confidence,
-                is_noise=bool(change.is_noise),
-                is_read=bool(getattr(change, "is_read", False)),
-                created_at=change.created_at,
-                monitor_name=monitor.name,
-                monitor_url=monitor.url,
-                monitor_brand=monitor.brand,
-            )
+    items = [
+        AlertInboxItem(
+            **ChangeEventOut.model_validate(change).model_dump(),
+            monitor_name=monitor.name,
+            monitor_url=monitor.url,
+            monitor_brand=monitor.brand,
         )
+        for change, monitor in rows
+    ]
     return items
 
 
@@ -2461,23 +2347,7 @@ def get_snapshot(
         else:
             raw_url = f"/api/v1/workspaces/{workspace_id}/snapshots/{snapshot_id}/raw"
 
-    full_text = snap.normalized_text or ""
-    snap_key = getattr(snap, "text_object_key", None)
-    stored = get_bytes(snap_key) if snap_key else None
-    if stored is not None:
-        full_text = stored.decode("utf-8", errors="replace")
-    elif full_text:
-        # When text_object_key exists but storage missed, >= SNAPSHOT_DB_PREVIEW_CHARS
-        # indicates DB truncation; when text_object_key is absent, an exact
-        # SNAPSHOT_DB_PREVIEW_CHARS inline snapshot is complete unless strictly larger.
-        truncated = (
-            len(full_text) >= SNAPSHOT_DB_PREVIEW_CHARS
-            if snap_key
-            else len(full_text) > SNAPSHOT_DB_PREVIEW_CHARS
-        )
-        if truncated:
-            full_text = full_text + "\n…[preview truncated – full content unavailable]"
-
+    full_text, _ = _read_snapshot_text(snap, "db_preview", strict_inline_bound=True)
     full_text = _cap_text(strip_item_identities(full_text))
 
     return SnapshotAccessOut(

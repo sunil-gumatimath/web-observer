@@ -34,18 +34,19 @@ Db = Annotated[Session, Depends(get_db)]
 router = APIRouter(prefix="/api/v1", tags=["workspaces"])
 
 
-@router.get("/me", response_model=MeOut)
-def me(principal: Principal, db: Db) -> MeOut:
-    # The auth dependency is deliberately read-only: first-login Clerk users
-    # have no User row yet, so a background task normally provisions them
-    # *after* the response. /me is the frontend's bootstrap call and expects
-    # to see the default workspace immediately; provision synchronously here
-    # so a following createWorkspace cannot 401 or duplicate the workspace.
+def _ensure_clerk_user(db: Session, principal: AuthPrincipal) -> None:
     if principal.user is None and principal.clerk_user_id and not principal.is_internal:
         email = principal.email or f"{principal.clerk_user_id}@users.clerk.local"
         user = sync_clerk_principal(db, clerk_user_id=principal.clerk_user_id, email=email)
         principal.user = user
         principal.email = user.email
+
+
+@router.get("/me", response_model=MeOut)
+def me(principal: Principal, db: Db) -> MeOut:
+    # /me bootstraps the Clerk user & default workspace synchronously because
+    # the background auth provisioner runs after the response.
+    _ensure_clerk_user(db, principal)
     workspaces = list_user_workspaces(db, principal)
     return MeOut(
         id=principal.user_id,
@@ -72,12 +73,7 @@ def create_workspace(body: WorkspaceCreate, principal: Principal, db: Db) -> Wor
         db.refresh(workspace)
         return workspace
 
-    if principal.user is None and principal.clerk_user_id and not principal.is_internal:
-        principal.user = sync_clerk_principal(
-            db,
-            clerk_user_id=principal.clerk_user_id,
-            email=principal.email or f"{principal.clerk_user_id}@users.clerk.local",
-        )
+    _ensure_clerk_user(db, principal)
 
     if principal.user is None:
         raise HTTPException(status_code=401, detail="Unauthenticated")
@@ -169,23 +165,16 @@ def update_workspace(
     for key, value in data.items():
         if key not in allowed:
             continue
-        # Blank strings clear a stored secret; encrypt sensitive keys at rest
-        if key in ("llm_api_key", "resend_api_key"):
-            if isinstance(value, str) and value.strip() == "":
+        # Blank strings clear a stored secret/optional field; encrypt sensitive keys at rest
+        if key in ("llm_api_key", "resend_api_key", "llm_api_base", "llm_model", "email_from"):
+            is_blank = value is None or (isinstance(value, str) and value.strip() == "")
+            if is_blank:
                 setattr(workspace, key, None)
-                continue
-            if value is None:
-                setattr(workspace, key, None)
-                continue
-            setattr(workspace, key, encrypt_secret(str(value)))
+            elif key in ("llm_api_key", "resend_api_key"):
+                setattr(workspace, key, encrypt_secret(str(value)))
+            else:
+                setattr(workspace, key, value)
             continue
-        if key in ("llm_api_base", "llm_model", "email_from"):
-            if isinstance(value, str) and value.strip() == "":
-                setattr(workspace, key, None)
-                continue
-            if value is None:
-                setattr(workspace, key, None)
-                continue
         setattr(workspace, key, value)
     changed = sorted(data.keys())
     db.commit()

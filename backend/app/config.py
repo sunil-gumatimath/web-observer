@@ -209,6 +209,18 @@ class Settings(BaseSettings):
     cloudflare_urlscanner_token: str | None = None
 
     @property
+    def cors_origin_list(self) -> list[str]:
+        """Explicit allowed origins parsed from ``CORS_ORIGINS`` + ``FRONTEND_URL``."""
+        import re
+
+        raw = (self.cors_origins or "").strip()
+        origins = [o.strip() for o in re.split(r"[,\s]+", raw) if o.strip()] if raw else []
+        frontend = (self.frontend_url or "").strip()
+        if frontend and frontend not in origins:
+            origins.append(frontend)
+        return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+    @property
     def is_development(self) -> bool:
         """True only when APP_ENV was *explicitly* set to a development value.
 
