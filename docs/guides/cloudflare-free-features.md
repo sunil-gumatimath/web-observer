@@ -18,7 +18,7 @@ The two Workers have extra caveats, see §4 and §6 below.
 | **URL Scanner** | Backs the `security_scan` monitoring mode (verdict / categories / tech stack) | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN` | below |
 | **Web Analytics** | Cookie-less, no-individual-tracking beacon on the Next.js UI | `NEXT_PUBLIC_CF_BEACON_TOKEN` | §3 below |
 | **Cloudflare Tunnel** | Exposes the local stack publicly without port-forwarding | connector token | below |
-| **Workers** | `browser-failover` (disabled pending DNS pinning) and `share-cache` (edge cache for share pages, not deployed for this project) | Wrangler deploy + configuration | §4 / §6 |
+| **Workers** | `browser-failover` (disabled pending DNS pinning) and `share-cache` (edge cache for share pages; shipped config inert — routes commented out, `CACHE_HOST = ""`) | Wrangler deploy + configuration | §4 / §6 |
 
 Account-level features work regardless of whether a domain is attached. The
 zone-level ones (Tunnel hostnames, Cache Rules, WAF, Zero Trust Access) need a
@@ -89,8 +89,9 @@ egress.
 
 ## 2. R2 screenshot bucket (optional)
 
-Snapshots are private, but screenshots are shown on public share pages and in
-the alerts inbox. By default they are served through the API's asset proxy
+Snapshots are private, but screenshots are shown in the app (monitor/change
+pages and the alerts inbox; public share pages are summaries-only). By default
+they are served through the API's asset proxy
 (`GET /api/v1/public/assets/<key>`). To take the API out of the picture, put
 screenshots in their own **public** bucket:
 
@@ -137,7 +138,7 @@ stores, the beacon only fires on page loads of the frontend.
 ### Turn it on
 
 Dashboard → **Web Analytics** → **Add a site** → enter the hostname the UI is
-served from (e.g. `app.example.com`, or `localhost` for a local check) → copy
+served from (e.g. `app.example.com`; the beacon never loads on `localhost` — see Notes) → copy
 the **token** from the installation snippet. It is the `token` value inside
 the `data-cf-beacon` JSON, not the whole snippet.
 
@@ -171,8 +172,7 @@ path, the same defer-first behaviour as Cloudflare's official snippet.
 ### Notes
 
 - **Local development does not need the token.** It only matters for the
-  tunnel / deployed hostname. If you set it for `localhost`, your local
-  browsing shows up in the same dashboard as production traffic.
+  tunnel / deployed hostname. The beacon suppresses itself on `localhost`/`127.0.0.1`/`[::1]` even with a token set, so local browsing never reaches the dashboard.
 - **The backend is not involved.** There is no server-side analytics code; the
   only analytics-shaped endpoint in the API is `GET /metrics`, which serves
   Prometheus-compatible metrics for *your own* monitoring and is unrelated to
@@ -292,7 +292,7 @@ real `INTERNAL_API_TOKEN`, and do not use the development placeholder.
 | Zero Trust Access | Account-level only; the API is deliberately **not** behind Access, because a login wall in front of every cross-origin call the UI makes would break the app. Gate the UI hostname only. |
 | Cache Rules | Optional zone-level TTLs for `/share/*`, Next.js static assets and the screenshots CDN. The `share-cache` Worker is the code-level complement. |
 | WAF / Bot Fight Mode | Optional zone-level rules. The `/api/v1/internal/*` routes are gated by `X-Internal-Token` in every environment, and production requires a pinned `INTERNAL_API_TOKEN` (`backend/app/config.py`), so blocking them at the edge is an extra layer, not the only control. |
-| Turnstile | There is **no public form to protect** and no backend `siteverify` call. `TURNSTILE_SITEKEY` and `TURNSTILE_SECRET_KEY` appear in `.env.example`, but `backend/app/config.py` defines no matching Settings fields, so those values are ignored. The only code path is challenge detection in `backend/app/services/fetcher.py:28`, which recognizes Turnstile markers in fetched pages. |
+| Turnstile | There is **no public form to protect**: no `TURNSTILE_SITEKEY`/`TURNSTILE_SECRET_KEY` Settings fields and no backend `siteverify` call. The only code path is bot-challenge detection (`detect_bot_challenge` in `backend/app/services/fetcher.py`), which recognizes Turnstile/Cloudflare markers in fetched pages. |
 | Active share-page edge cache | The `share-cache` Worker is unconfigured by default (`routes` commented out and `CACHE_HOST = ""` in `wrangler.toml`), so there is no edge caching until configured and deployed per §6. |
 | D1, Queues, Cron + Hyperdrive, Pages | Not used. |
 

@@ -133,6 +133,8 @@ flowchart LR
 
 ## 3. Data Model (Class Diagram / ERD)
 
+Abbreviated: operational/timestamp/lease fields omitted; only load-bearing columns shown.
+
 ```mermaid
 classDiagram
     class User {
@@ -146,6 +148,8 @@ classDiagram
         +String plan  free|pro|business|enterprise
         +String digest_cadence  none|daily|weekly
         +bool ai_summaries_enabled
+        +String plan_status
+        +String llm_api_key / llm_api_base / llm_model / resend_api_key  (per-workspace BYO keys)
     }
     class WorkspaceMember {
         +UUID id
@@ -201,6 +205,9 @@ classDiagram
         +String parsed_value_mode  (migration 021, nullable)
         +String raw_object_key
         +String text_object_key
+        +UUID workspace_id
+        +String content_type
+        +int byte_size
     }
     class ChangeEvent {
         +UUID id
@@ -208,6 +215,8 @@ classDiagram
         +UUID run_id  (nullable, migration 015 SET NULL; events survive run/monitor cleanup)
         +UUID new_snapshot_id
         +UUID previous_snapshot_id
+        +String previous_hash / new_hash
+        +bool ai_enrichment_pending  (async enrichment in flight, migration 027)
         +String diff_summary
         +String ai_summary  (the model's own summary; a marker line prefixes it when the change was held back)
         +String title  (migration 012)
@@ -250,6 +259,8 @@ classDiagram
         +UUID workspace_id
         +String key_hash
         +String key_prefix
+        +String role  viewer|member|admin, never owner (migration 024)
+        +DateTime revoked_at
     }
     class ShareLink {
         +UUID id
@@ -343,17 +354,17 @@ sequenceDiagram
     else content_hash equal, or visual mode pHash within visual_phash_threshold
         P-->>W: PipelineResult(unchanged=true)
     else content differs
-        P->>P: should_alert() (conditional.py:355) over alert_config
+        P->>P: should_alert() in conditional.py over alert_config
         alt threshold not met (conditional suppression)
             P->>DB: insert ChangeEvent (is_noise=true, ai_summary=[Conditional] reason)
-            P-->>W: PipelineResult(noise early-return, pipeline.py:913-928 / 996-997, no outbox/webhook)
+            P-->>W: PipelineResult(noise early-return in _queue_notifications, no outbox/webhook)
         else threshold met
             P->>P: enrich_change with watch_note triage + semantic_trigger
             P->>DB: insert ChangeEvent (+ AI summary, title/impact/confidence)
             alt AI-triaged noise
                 P-->>W: PipelineResult(noise early-return, no outbox/webhook)
             else signal
-                P->>P: store screenshots/<monitor_id>/<run_id>.png key only (pipeline.py:1041-1046)
+                P->>P: store screenshots/<monitor_id>/<run_id>.png key only (screenshot_path assigned in pipeline.py _queue_notifications)
                 P->>DB: insert NotificationOutbox per channel
                 P->>DB: insert WebhookDelivery per endpoint
                 W->>R: deliver_outbox_message.send(oid)
@@ -363,8 +374,8 @@ sequenceDiagram
                 R->>WH: POST signed (X-MTW-Signature) payload
             end
     note over W,BW: after terminal commit, screenshots_enabled enqueues
-capture_alert_screenshot on browser_checks (pipeline.py:1481);
-browser runs enqueue capture_run_screenshot (browser_checks.py:204-217)
+capture_alert_screenshot on browser_checks (_enqueue_alert_screenshot in pipeline.py, after terminal commit);
+browser runs enqueue capture_run_screenshot (tail of run_browser_check in workers/browser_checks.py)
         end
     end
     note over W,P: terminal status staged only on committed paths.<br/>The pre-commit reaper fence probes it via a fresh session<br/>so a run's own staged state is never seen as external news
@@ -415,13 +426,13 @@ flowchart TD
     G -->|exists| I{content_hash equal?\nvisual: pHash within visual_phash_threshold}
     I -->|yes| J[(UNCHANGED\nno alert)]
     I -->|no| K[compute diff / list diff / value diff]
-    K --> T{should_alert?\nconditional.py:355 over alert_config}
-    T -->|threshold not met| S[(NOISE, ChangeEvent is_noise=true\nConditional reason, no notify\nnoise early-return pipeline.py:913-928 / 996-997)]
+    K --> T{should_alert?\nconditional.py over alert_config}
+    T -->|threshold not met| S[(NOISE, ChangeEvent is_noise=true\nConditional reason, no notify\nnoise early-return in _queue_notifications)]
     T -->|met| L[enrich_change, AI summary + title/impact/confidence\nwatch_note triage + semantic_trigger]
     L --> Q{AI-triaged noise?}
     Q -->|yes| S
-    Q -->|no signal| V[store screenshots/<monitor_id>/<run_id>.png key\npipeline.py:1041-1046]
-    V --> C2{cooldown / flapping guard?\nconditional.py:519-578}
+    Q -->|no signal| V[store screenshots/<monitor_id>/<run_id>.png key\npipeline.py _queue_notifications screenshot_path key]
+    V --> C2{cooldown / flapping guard?\nservices/conditional.py check_rate_limits}
     C2 -->|suppressed| S3[(change recorded, notify skipped)]
     C2 -->|allowed| M[queue NotificationOutbox\nper enabled channel]
     M --> N[enqueue WebhookDelivery\nper enabled endpoint]
@@ -473,18 +484,19 @@ flowchart TB
 * **Outbox pattern**: change detection writes `NotificationOutbox` + `WebhookDelivery` rows, then workers fan out. This decouples detection from delivery and gives at-least-once send with retry (`max_retries=5`).
 * **Rate limiting** (`app/rate_limit.py`): default 60/min per verified principal (or IP), enforced on every route by `SlowAPIMiddleware` (decorated endpoints keep stricter limits). Counters are shared via Redis; when Redis is unreachable the limiter **fails open** to per-process in-memory counters with automatic recovery (`in_memory_fallback_enabled`), so a Redis outage cannot turn unrelated requests into 500s.
 * **Delivery reliability (review follow-ups)**: outbox and webhook sends claim rows atomically (`PENDING→PROCESSING`) with an attempts cap and a reaper that re-enqueues abandoned rows; usage counters use Postgres `ON CONFLICT` upserts + atomic increments; the browser-check daily quota is plan-aware with a once-per-run reservation; the stuck-run reaper uses a fenced conditional `UPDATE...WHERE status`, and `run_guard` refuses to run hooks/claims for runs not in `scheduled`/`queued`, preventing double-sends after retries.
-* **SSRF guard** (`security/ssrf.py`): blocks private/loopback/link-local/metadata IPs and credentialed URLs before any fetch; redirects are re-validated in the fetcher. The pinned fetcher (`services/fetcher.py:_pinned_get`) tries every validated IP in turn, so one dead CDN PoP can't fail a check, only connect-level errors trigger failover. `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default-branch otherwise), then fall back to raw probes bounded by a wall-clock budget.
+* **SSRF guard** (`security/ssrf.py`): blocks private/loopback/link-local/metadata IPs and credentialed URLs before any fetch; redirects are re-validated in the fetcher. The pinned fetcher (`services/fetcher.py:_pinned_stream`) tries every validated IP in turn, so one dead CDN PoP can't fail a check, only connect-level errors trigger failover. `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default-branch otherwise), then fall back to raw probes bounded by a wall-clock budget.
 * **Cloudflare Browser Rendering failover** (`services/browser_fetch.py`): disabled in both the backend and Worker. DNS validation alone cannot pin Chromium's actual connection to the checked address, so a rebinding or split-DNS window remains. Configuring `CLOUDFLARE_BROWSER_URL` and `CLOUDFLARE_BROWSER_TOKEN` does not enable it; local Playwright errors are surfaced. Re-enable only after the edge network path can enforce address pinning. Worker source: `workers/browser-failover/`; covered by `backend/tests/test_browser_failover.py`.
 * **`security_scan` mode** (`services/security_scan.py`): the URL is submitted to the Cloudflare URL Scanner and the result is flattened into a deterministic one-fact-per-line digest (`malicious=`, `categories=`, `tags=`, `task.status=`, `task.apexDomain=`, `certificate=`, `server=`, `asn=`, `tech=`). Volatile counters are deliberately excluded so an unchanged page does not alert on noise, and the fact list diffs as an item set. The mode needs `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN`; without a token the check fails loudly instead of silently passing. It renders on Cloudflare's edge, so `js_required` is rejected.
 * **Screenshot storage** (`services/storage.py`): object keys starting with `screenshots/` route to `S3_SCREENSHOT_BUCKET` when it is set, so screenshots can live in a separate public bucket behind a CDN custom domain (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`) while snapshots and brand assets stay in the primary bucket behind the API's asset proxy. The bucket is chosen per key, not per process.
 * **Visual change detail** (`routers/monitors.py:get_change`): for `visual` monitors the change-detail response carries `previous_run_id` (from the previous snapshot's run), `diff_screenshot_url` (`screenshots/<monitor_id>/<run_id>.diff.png` highlight overlay generated after alert/webhook enqueueing), and a perceptual-hash diff built by `services/visual.py:visual_diff_summary` using the threshold recorded in `diff_summary` at capture time instead of mutating historical comparisons on config edits; `GET .../snapshots/{id}` exposes `run_id` too. The UI keys screenshots by run, `screenshots/<monitor_id>/<run_id>.png`, so the before/after pair is the pair that was actually compared, not the two newest screenshots. When only one change exists, monitor detail falls back to the preceding succeeded run as the baseline.
-* **Observability**: `GET /metrics` serves Prometheus-compatible text (monitors total, runs and changes in the last 24h, outbox and webhook backlog). The global default is 60/minute per principal (`app/rate_limit.py:74`); `/metrics` is a stricter exception at 30/minute (`main.py:209`). The rendered body is cached in-process for 30 seconds so scrapes cannot turn into repeated table scans. Setting `SENTRY_DSN` enables Sentry error tracking for the API process (`app/observability.py`; credential headers and cookies are scrubbed before events are sent).
+* **Observability**: `GET /metrics` serves Prometheus-compatible text (monitors total, runs and changes in the last 24h, outbox and webhook backlog). The global default is 60/minute per principal (`app/rate_limit.py:74`); `/metrics` is a stricter exception at 30/minute (`@limiter.limit("30/minute")` in `main.py`). The rendered body is cached in-process for 30 seconds so scrapes cannot turn into repeated table scans. Setting `SENTRY_DSN` enables Sentry error tracking for the API process (`app/observability.py`; credential headers and cookies are scrubbed before events are sent).
 * **Newer endpoints not in the diagrams above**: `GET .../runs` (workspace run logs, shared filters via `services/run_logs.py`), `GET .../export/runs` (CSV/JSON, 20k-run cap, audited), `GET .../monitors/{id}/events` (SSE live run status), `GET .../changes/activity` (dashboard card), `POST .../monitors/pause-all` / `resume-all`, `POST .../monitors/selector-preview` + `.../brand-info` (picker + brand auto-fill), `POST .../alerts/read-all`, `GET .../snapshots/{id}`, `POST .../changes/{id}/ask-ai` (change Q&A), `GET .../monitors/{id}/badge.svg` (public status badge), `GET .../monitors/{id}/value-history` (price/JSON series), `GET .../workspaces/{id}/usage`, `POST .../monitors/discover-sitemap` + `.../from-sitemap` (sitemap discovery and bulk create), `POST .../monitors/{id}/pause` + `.../resume`, `GET .../snapshots/{id}/raw`, `GET /model-catalog` (public LLM model catalog), `GET /billing/plans` + `POST .../billing/checkout` + `POST .../webhook-deliveries/{id}/retry` (enterprise billing), `GET /metrics` (Prometheus).
 * **Live status streaming** (`services/live_events.py`): an ORM `after_flush` hook installed in `models/__init__.py` publishes best-effort Redis hints on every `MonitorRun.status` write site (pipeline, workers, scheduler, reaper), one hook instead of ~15 instrumented call sites. The SSE endpoint always re-reads authoritative state from Postgres before emitting, so a lost or spurious hint changes latency only, never correctness. Without Redis the publisher circuit-breaks and the stream falls back to a 1.5s poll tick.
 * **Run-status staging** (`services/pipeline.py`): the terminal `SUCCEEDED` status is staged only on paths that commit immediately, so the pre-commit reaper fence never reads a run's own staged value as external news (a reaper bug once rolled back genuine changes on the *changed* path); the fence probe goes through a fresh session.
-* **AI enrichment providers**: `services/subq.py` implements the optional SubQ Decisions gatekeeper (`SUBQ_ENABLED`, `SUBQ_API_KEY`, `SUBQ_API_BASE`, `SUBQ_MODEL`, `SUBQ_NOISE_THRESHOLD`, `config.py:179-184`) for low-latency noise/category/impact decisions before the LLM call (`services/ai_summary.py:1160-1496`). `services/context_dev.py` is an optional fetch-failover and structured-enrichment client (`CONTEXT_DEV_API_KEY`, `config.py:186-188`); `workers/checks.py:32-138` uses it for `page_content` failover and price extraction. Other optional config names are `CLOUDFLARE_ACCOUNT_ID`, `SENTRY_DSN`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`; set them via the environment, never in this document.
+* **Async AI enrichment (opt-in, `AI_ASYNC_ENRICHMENT=true`)**: the pipeline commits a heuristic ChangeEvent with `ai_enrichment_pending=true` and enqueues `enrich_change_event` on `ai_enrichment`; that worker enriches in place, then queues notifications (noise/quota/cooldown via `_queue_notifications`). If the worker dies or retries exhaust (`on_retry_exhausted=recover_exhausted_enrichment`), notifications are queued from the committed heuristic summary instead of being lost; the scheduler also sweeps pending events older than 30 minutes (`recover_stale_ai_enrichments`). Default is inline enrichment (`false`), which is what the sequences above show.
+* **AI enrichment providers**: `services/subq.py` implements the optional SubQ Decisions gatekeeper (`SUBQ_ENABLED`, `SUBQ_API_KEY`, `SUBQ_API_BASE`, `SUBQ_MODEL`, `SUBQ_NOISE_THRESHOLD`, the `SUBQ_*` settings in `config.py`) for low-latency noise/category/impact decisions before the LLM call (`enrich_change` in `services/ai_summary.py`). `services/context_dev.py` is an optional fetch-failover and structured-enrichment client (`CONTEXT_DEV_API_KEY`, `context_dev_api_key` in `config.py`); `fetch_page_with_provider_fallback`/`fetch_product_price_with_provider` in `workers/checks.py` use it for `page_content` failover and price extraction. Other optional config names are `CLOUDFLARE_ACCOUNT_ID`, `SENTRY_DSN`, `STRIPE_SECRET_KEY` and `STRIPE_WEBHOOK_SECRET`; set them via the environment, never in this document.
 * **Quotas/plans** (`services/usage.py`, `services/plans.py`): daily check/notification/storage counters per workspace, gated by plan.
 * **Crypto purpose separation** (`services/crypto.py`): Fernet keys, share-link/invite tokens, and API-key hashes are each derived from `SECRET_KEY` via HKDF with distinct purpose labels; `v2` formats keep verifying legacy `v1`/plaintext schemes for backward compatibility (no data migration required).
-* **ReDoS/size caps**: `must_match`/`must_not_match` regexes and CSS selectors are validated and capped at the schema layer (pattern count, length) and enforced again at runtime in `extract.py`/`conditional.py:17-140` (`_bounded_search`). Each window gets a 50 ms timeout; long pages are matched in head and tail windows with a `$` re-check against the real end of the text. Oversized, invalid or timed-out patterns suppress with a reason (fail-closed). `ChangeEvent.change_category` (`entities.py:449`) records the enrichment category.
+* **ReDoS/size caps**: `must_match`/`must_not_match` regexes and CSS selectors are validated and capped at the schema layer (pattern count, length) and enforced again at runtime in `extract.py`/`_bounded_search` in `conditional.py`. Each window gets a 50 ms timeout; long pages are matched in head and tail windows with a `$` re-check against the real end of the text. Oversized, invalid or timed-out patterns suppress with a reason (fail-closed). `ChangeEvent.change_category` (`entities.py`) records the enrichment category.
 * **Lease + reaper**: scheduler claims monitors with a 60s lease; `run_reaper` recovers stuck runs so HA scheduler/workers don't double-run.
 * **Branding pipeline**: `assets/` is the source of truth; `frontend/public/web-observer.svg` and `web-observer-icon.svg` are the static copies; `frontend/src/app/icon.svg` etc are Next.js metadata routes (generates `/icon.svg`, `/manifest.webmanifest`). `LogoIcon` is inline SVG (not `<img>`) so it inherits CSS-variable theming and scales via its `size` prop (`shell.tsx:67` `iconSize={32}`). OG image `opengraph-image.svg` (1200×630) is served from `src/app` and referenced in `layout.tsx`.

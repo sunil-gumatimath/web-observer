@@ -68,7 +68,7 @@ DATABASE_URL=postgresql+psycopg://monitor:monitor@localhost:5432/web_observer
 
 Check the WSL side with `sudo grep -E '^\s*requirepass' /etc/redis/redis.conf`. If Windows→WSL forwarding breaks entirely, `wsl --shutdown` then `wsl` usually restores it.
 
-**Auto-start.** Nothing to do here: Redis runs **inside the Docker container** on `127.0.0.1:6379`, and the compose file starts it as part of `docker up`. (`redis-cli -h 127.0.0.1 -p 6379 ping` from WSL pokes it.) A failed start is surfaced by the container's health check.
+**Auto-start (Docker only).** For `docker up`, nothing to do: Redis runs **inside the container** on `127.0.0.1:6379` (container-internal only — compose does not publish 6379 to the host, so host/WSL `redis-cli` cannot poke it; use `docker exec` or the container logs). Running processes manually still needs a host Redis (above). The container health check curls the API/frontend, not Redis directly.
 
 ---
 
@@ -195,6 +195,8 @@ With Clerk keys set, the app requires **sign-in**; it will not fall back to the 
 
 ## 6. Notable endpoints & behavior (post-roadmap additions)
 
+Selective highlights, not an API reference — see the OpenAPI UI at `http://127.0.0.1:8002/docs` for the full surface (including monitor import and monitors/changes exports in `routers/enterprise.py`).
+
 | Capability | Endpoint / notes |
 | ------------ | ------------------ |
 | Change activity | `GET /api/v1/workspaces/{id}/changes/activity?days=14&include_noise=false`, per-day counts + per-category breakdown for the dashboard card (`days` 1–90, noise excluded by default, aggregated with SQL `GROUP BY` over the full range with no 20,000-row cap, null category → `uncategorized`) |
@@ -215,12 +217,12 @@ With Clerk keys set, the app requires **sign-in**; it will not fall back to the 
 | Prometheus metrics | `GET /metrics`, monitors total, runs/changes in 24h, outbox and webhook backlog (30/minute) |
 | Model catalog | `GET /api/v1/model-catalog` (public list of selectable LLM models by provider) |
 | Usage | `GET /api/v1/workspaces/{id}/usage` (workspace usage snapshot) |
-| Billing plans / checkout | `GET /api/v1/billing/plans`, `POST /api/v1/workspaces/{id}/billing/checkout` (simulated plan change without `STRIPE_SECRET_KEY`; returns 501 when Stripe is configured) |
+| Billing plans / checkout | `GET /api/v1/billing/plans`, `POST /api/v1/workspaces/{id}/billing/checkout` (simulated plan change in development without `STRIPE_SECRET_KEY`; real Stripe Checkout when `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` are set, 501 when Stripe is required but not configured), plus `POST /api/v1/billing/webhook` |
 | Webhook retry | `POST /api/v1/workspaces/{id}/webhook-deliveries/{delivery_id}/retry` (re-enqueues a failed or pending delivery without resetting its attempt count) |
 
 Fetch behavior worth knowing while debugging:
 
-- The SSRF-pinned fetcher tries **every** validated IP in turn, one dead CDN PoP won't fail a check; only connect-level errors trigger failover (`backend/app/services/fetcher.py:_pinned_get`).
+- The SSRF-pinned fetcher tries **every** validated IP in turn, one dead CDN PoP won't fail a check; only connect-level errors trigger failover (`backend/app/services/fetcher.py:_pinned_stream`).
 - `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default branch otherwise), then fall back to raw probes bounded by a wall-clock budget (fits inside the worker's 120s time limit).
 - LLM summaries fail over across `LLM_FALLBACK_MODELS`; `none` disables failover. The catalog default is the model list of the provider that `LLM_API_BASE` points at (see `backend/app/services/model_catalog.py`).
 - The Kilo picker offers only the single best verified free model from `GET https://api.kilo.ai/api/gateway/models` (`kilo-auto/free`, re-checked 2026-12-07), which passed summary + triage JSON, Q&A, and digest probes fastest and auto-routes around upstream free-model churn. `verified_at=800` gives it an 800-token output cap automatically via `output_cap_for` so reasoning does not exhaust the budget. Free availability and rate limits can change and Kilo's auto-free tier may log prompts.
@@ -251,6 +253,7 @@ LLM_API_BASE=https://api.kilo.ai/api/gateway
 LLM_MODEL=kilo-auto/free
 LLM_FALLBACK_MODELS=    # empty => catalog default for the active provider; "none" => primary only
 
+AI_ASYNC_ENRICHMENT=false  # true => heuristic event first, ai_enrichment worker enriches then notifies; scheduler sweeps pending events older than 30m
 STORAGE_BACKEND=local   # set to s3 + endpoint/keys for GCS/R2-compatible storage
 
 # Screenshots in their own public bucket (R2 + CDN custom domain)
@@ -353,8 +356,11 @@ a defect.
 
 Per-workspace quota **values** (max monitors, checks/day, browser checks/day,
 response size, storage, deliveries/day, per-domain rate and concurrency, API
-rate limit) are not repeated here, they are configuration, and
-[`.env.example`](../.env.example) is the source of truth for their defaults.
+rate limit) are not repeated here. Effective plan limits live in
+`backend/app/services/plans.py` (served at `GET /api/v1/billing/plans`); the
+`MAX_*` variables in [`.env.example`](../.env.example) are fallback defaults
+used only when a workspace has no plan row, so they are **not** the enforced
+values for normal workspaces.
 The security rationale behind the limits lives in the
 [threat model](security/threat-model.md).
 
@@ -381,7 +387,7 @@ Neither Worker is required for the local Docker stack. Browser failover remains 
 | `CONTEXT_DEV_API_KEY` | api + workers (fetch failover and enrichment) |
 | `CLOUDFLARE_ACCOUNT_ID` | api (`security_scan` mode) |
 | `SENTRY_DSN` | api (error tracking) |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | api (billing, not wired up yet) |
+| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_*` | api (billing checkout + webhook; without them, dev-only simulated upgrades) |
 | `RESEND_API_KEY` | notification worker |
 | `SECRET_KEY` | api (encryption key + API-key HMAC, pin in production) |
 | `INTERNAL_API_TOKEN` | admin |
@@ -456,6 +462,7 @@ headers:
 cd backend
 .\.venv\Scripts\ruff check app tests
 .\.venv\Scripts\ruff format --check app tests
+npx pyright app
 .\.venv\Scripts\python -m pytest tests -q -m "not integration"
 .\.venv\Scripts\alembic upgrade head
 .\.venv\Scripts\python -m pytest tests -q -m "integration"

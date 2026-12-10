@@ -234,7 +234,7 @@ INTERNAL_API_TOKEN=dev-internal-token
 SECRET_KEY=change-me-in-production
 CLERK_JWKS_URL=https://YOUR-INSTANCE.clerk.accounts.dev/.well-known/jwks.json
 CLERK_ISSUER=https://YOUR-INSTANCE.clerk.accounts.dev
-CLERK_SECRET_KEY=sk_test_...
+# Optional: CLERK_AUDIENCE=<your Clerk app's audience> (see docs/guides/clerk.md)
 ```
 
 - `APP_ENV` is not optional: an unset value is treated as non-development, so the production guards stay active.
@@ -280,7 +280,7 @@ python -m playwright install chromium
 cd ..\frontend; npm ci
 ```
 
-`npm ci` is CI-canonical (`bun install` also works). Python 3.12+ and Node.js 22.
+`npm ci` is CI-canonical. Python 3.12+ and Node.js 22.
 
 ### 3. Run the stack
 
@@ -354,7 +354,7 @@ RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace sw
 
 ### Cloudflare free tier (optional)
 
-Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). Browser Rendering failover is disabled until Chromium requests can be pinned to validated DNS addresses. The `share-cache` Worker is not deployed for this project, and its configuration leaves routes disabled and `CACHE_HOST` empty until configured for your domain. Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
+Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). Browser Rendering failover is disabled until Chromium requests can be pinned to validated DNS addresses. The `share-cache` Worker's shipped configuration is inert (routes disabled, `CACHE_HOST` empty) until configured for your domain. Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
 
 Monitor previews are snapshots from the last successful check, not live views. With `STORAGE_BACKEND=local` they live on the machine that ran the check; moving the database needs fresh runs (or S3 storage). Bot-protected, login-only, and private-network URLs can fail even if accepted. See [fetch reliability](docs/guides/monitoring-modes.md#fetch-reliability-and-previews).
 

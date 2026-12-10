@@ -27,7 +27,7 @@ Frontend API host: `suited-emu-70.clerk.accounts.dev` (development)
 | **Backend .env** | `CLERK_JWKS_URL` and `CLERK_ISSUER` for FastAPI JWT verification (set in `backend/.env`) |
 | **UI** | Sign in / Sign up / UserButton in nav |
 
-The backend declares `CLERK_SECRET_KEY` but does not read it. JWT verification uses the JWKS URL and issuer with RS256.
+The backend does not read `CLERK_SECRET_KEY` (no such Settings field). JWT verification uses the JWKS URL and issuer with RS256, and enforces the token audience when `CLERK_AUDIENCE` is set (a token carrying an unexpected `aud` is rejected).
 
 ### Get the keys
 
@@ -78,6 +78,7 @@ cd frontend
 clerk env pull --app app_3GJz6qgIFDXNyyMSm9ayJgXpZ6q
 cd ..
 # Update CLERK_ISSUER and CLERK_JWKS_URL in backend/.env to match the frontend Clerk instance.
+# Optional hardening: set CLERK_AUDIENCE=<your Clerk app audience> in backend/.env.
 ```
 
 ### Dashboard
@@ -128,6 +129,7 @@ Then wire backend JWKS/issuer:
 ```powershell
 cd ..
 # Update CLERK_ISSUER and CLERK_JWKS_URL in backend/.env to match the frontend Clerk instance.
+# Optional hardening: set CLERK_AUDIENCE=<your Clerk app audience> in backend/.env.
 ```
 
 Restart frontend and API.

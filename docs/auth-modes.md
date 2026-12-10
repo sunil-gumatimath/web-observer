@@ -56,10 +56,12 @@ NEXT_PUBLIC_CLERK_SIGN_UP_URL=/sign-up
 ```env
 CLERK_JWKS_URL=https://verb-noun-00.clerk.accounts.dev/.well-known/jwks.json
 CLERK_ISSUER=https://verb-noun-00.clerk.accounts.dev
+# Optional hardening: expected JWT audience (see guides/clerk.md)
+CLERK_AUDIENCE=
 INTERNAL_API_TOKEN=dev-internal-token
 ```
 
-The backend declares `CLERK_SECRET_KEY` but does not read it; JWT verification uses the JWKS URL and issuer.
+The backend does not read `CLERK_SECRET_KEY` (no such Settings field; unknown env vars are ignored there — the secret key is a frontend-server concern). JWT verification uses the JWKS URL and issuer; when `CLERK_AUDIENCE` is set a token must present a matching `aud`, and a token carrying any `aud` while it is unset is rejected.
 
 Restart API after changing env.
 
@@ -75,7 +77,8 @@ Restart API after changing env.
 1. Create a key in **Settings → API keys**. The raw `mtw_...` value is shown
    **once**; only a hash is stored.
 2. Send it as `Authorization: Bearer mtw_...` on every request.
-3. Revoke it from the same panel; revocation is immediate.
+3. Each key acts with a workspace role (`viewer`/`member`/`admin` — never `owner`; legacy/invalid roles fail closed to `viewer`), enforced by the same `require_role` checks as signed-in users.
+4. Revoke it from the same panel; revocation is immediate.
 
 New keys are hashed with an HKDF-derived purpose key and a `v2$` scheme prefix. Previously issued API keys used an unprefixed HMAC digest keyed by `SECRET_KEY`, and those still verify. The `v1$` prefix and unsalted SHA-256 scheme belong to share and invite tokens, not API keys. See `backend/app/services/api_keys.py` and `backend/app/services/tokens.py`.
 

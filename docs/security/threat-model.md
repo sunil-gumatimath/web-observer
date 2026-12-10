@@ -64,6 +64,7 @@ decision is recorded as an ADR.
 
 - Every query scoped by `workspace_id` from membership  
 - No reliance on security-through-obscurity of UUIDs alone  
+- One deliberate exception: the public `badge.svg` status badge is unauthenticated and treats the workspace+monitor UUID pair in its URL as a capability token; it leaks only coarse status (monitoring/paused/failing/changed), cached 60s  
 - Signed short-lived URLs for R2 objects  
 - Owner-invite self-promotion blocked at invite creation and redemption; legacy owner invites are inert  
 - Rate-limit keys derived from the verified principal only, never an unverified JWT sub  
@@ -124,6 +125,7 @@ decision is recorded as an ADR.
 
 - Never log credentials or sensitive headers  
 - Redact page content from default logs  
+- When configured, page/diff content leaves the host to third-party AI providers (the workspace/server LLM gateway, optional SubQ Decisions, optional Context.dev failover); treat those providers' retention/logging terms as part of your data exposure (e.g. the Kilo free tier may log prompts), and keep secrets out of monitored-page diffs sent for summarization  
 - Correlation IDs only (workspace, monitor, run, etc.)  
 - Sentry drops credential headers and sets send_default_pii=False  
 - Webhook deliveries carry HMAC signatures (X-MTW-Signature, X-MTW-Timestamp), and webhook secrets are encrypted at rest with dual-read of legacy plaintext  
@@ -131,7 +133,7 @@ decision is recorded as an ADR.
 - Fail-closed production startup guards for SECRET_KEY and INTERNAL_API_TOKEN, plus a startup check that no NEXT_PUBLIC_* value equals the internal owner token  
 - Custom monitor `request_headers` are encrypted at rest (`enc:v2:` HKDF Fernet), redacted from all API read/export/audit payloads (`configured_header_names` only), stripped automatically on cross-origin redirects, blocked over plain `http://` when carrying credential headers (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, etc.), rejected on JS/non-HTTP modes, and guarded on cross-origin `PATCH` URL changes; cross-origin and `https://` → `http://` `307`/`308` redirects that would forward `POST` bodies are rejected with `redirect_blocked`  
 
-Note: the gitleaks allowlist permits paths under `logs/`, but that path is not git-ignored, so a non-`.log` secret placed there would be silently skipped by the scan.
+Note: the gitleaks allowlist permits paths under `logs/`, `data/`, and `backend/data/`; all three are git-ignored runtime artifacts. Env files are deliberately **not** allowlisted — a staged `.env` must fail the scan.
 
 ## Out of scope (accepted residual risk)
 
