@@ -2,7 +2,7 @@
 
 import React, { useMemo, useState } from "react";
 import { cn, SegmentedControl } from "@/components/ui";
-import { resolveImageUrl, splitLineSegments } from "@/lib/image-md";
+import { resolveMarkdownAssetUrl, splitLineSegments } from "@/lib/image-md";
 
 /**
  * GitHub-style before/after diff with intelligent hunking (changes only).
@@ -134,7 +134,7 @@ function DiffLineText({ text, baseUrl }: { text: string; baseUrl?: string }) {
 			{segs.map((s, i) =>
 				s.type === "image" ? (
 					(() => {
-						const url = resolveImageUrl(s.src, baseUrl);
+						const url = resolveMarkdownAssetUrl(s.src, baseUrl);
 						return url ? (
 							// eslint-disable-next-line @next/next/no-img-element
 							<img

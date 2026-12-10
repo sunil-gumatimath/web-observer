@@ -2,7 +2,7 @@
 
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { Button } from "@/components/ui";
-import { resolveImageUrl } from "@/lib/image-md";
+import { resolveMarkdownAssetUrl } from "@/lib/image-md";
 
 function codePointEntity(raw: string, radix: number, fallback: string): string {
   const cp = parseInt(raw, radix);
@@ -74,7 +74,7 @@ function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[]
       const m = token.match(/^!\[([^\]]*)\]\(([^)\s]+)/);
       if (m) {
         const alt = m[1] || "";
-        const src = resolveImageUrl(m[2], baseUrl);
+        const src = resolveMarkdownAssetUrl(m[2], baseUrl);
         if (src) {
           nodes.push(
             // eslint-disable-next-line @next/next/no-img-element
@@ -97,7 +97,7 @@ function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[]
       const m = token.match(/^\[([\s\S]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)$/);
       if (m) {
         const label = m[1]?.trim() || m[2];
-        const href = resolveImageUrl(m[2], baseUrl) || m[2];
+        const href = resolveMarkdownAssetUrl(m[2], baseUrl) || m[2];
         const isSafe = /^https?:\/\//i.test(href) || /^\/(?!\/)/.test(href);
         if (isSafe) {
           nodes.push(
@@ -525,7 +525,7 @@ export function ReadableContent({
               if (block.type === "image") {
                 // Rejected/unsafe URLs resolve to null — never fall back to the
                 // raw src here, that would reintroduce the invalid URL.
-                const src = resolveImageUrl(block.src, baseUrl);
+                const src = resolveMarkdownAssetUrl(block.src, baseUrl);
                 if (!src) return null;
                 return (
                   <figure key={i} className="my-3 overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] p-2">

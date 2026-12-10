@@ -10,23 +10,21 @@ import {
 	Card,
 	CategoryBadge,
 	ErrorBox,
+	ImpactBadge,
 	PageHeader,
 	SectionTitle,
 	Spinner,
 } from "@/components/ui";
 import { BrandLogo } from "@/components/brand-logo";
-import { GithubDiff } from "@/components/github-diff";
-import { VisualDiff } from "@/components/visual-diff";
+import { ChangeDiffViewer } from "@/components/change-diff-viewer";
 import { DiffAiAssistant } from "@/components/diff-ai-assistant";
-import { api, brandAssetUrl, screenshotUrl } from "@/lib/api";
+import { api } from "@/lib/api";
 import type {
 	ChangeEventDetail,
 	Monitor,
-	MonitorMode,
 	MonitorRun,
 	SnapshotAccess,
 } from "@/lib/types";
-import { LIST_DIFF_MODES } from "@/lib/modes";
 import { ensureWorkspace } from "@/lib/workspace";
 import { invalidateCachePrefix } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
@@ -49,9 +47,6 @@ export default function ChangeDetailPage() {
 	const [aiSummariesEnabled, setAiSummariesEnabled] = useState(false);
 	const [assistantError, setAssistantError] = useState<string | null>(null);
 	const [reloadNonce, setReloadNonce] = useState(0);
-	const isListDiff = LIST_DIFF_MODES.includes(
-		(monitor?.mode ?? change?.mode) as MonitorMode,
-	);
 	useEffect(() => {
 		let cancelled = false;
 		(async () => {
@@ -210,21 +205,7 @@ export default function ChangeDetailPage() {
 				) : (
 					<Badge tone="success">signal</Badge>
 				)}
-				{change.impact ? (
-					<Badge
-						tone={
-							change.impact === "critical"
-								? "danger"
-								: change.impact === "high"
-								? "warn"
-								: change.impact === "medium"
-								? "info"
-								: "neutral"
-						}
-					>
-						impact: {change.impact}
-					</Badge>
-				) : null}
+				{change.impact ? <ImpactBadge impact={change.impact} /> : null}
 				{change.confidence !== undefined && change.confidence !== null ? (
 					<span className="inline-flex items-center rounded-full bg-[var(--surface-2)] border border-[var(--hairline)] px-2 py-0.5 text-[11px] font-medium text-[var(--ink)]">
 						{Math.round(change.confidence <= 1 ? change.confidence * 100 : change.confidence)}% confidence
@@ -320,30 +301,18 @@ export default function ChangeDetailPage() {
 				</div>
 			) : null}
 
-			{monitor?.mode === "visual" || change.mode === "visual" ? (
+			{(monitor?.mode ?? change.mode) === "visual" ? (
 				<div className="mb-6 space-y-4">
 					<SectionTitle>Visual comparison</SectionTitle>
-					<VisualDiff
-						before={
-							(change.previous_run_id || prevSnap?.run_id)
-								? screenshotUrl(
-										`screenshots/${change.monitor_id}/${change.previous_run_id || prevSnap?.run_id}.png`,
-										change.previous_screenshot_url || prevSnap?.raw_download_url,
-									)
-								: change.previous_screenshot_url || prevSnap?.raw_download_url
-								? brandAssetUrl(change.previous_screenshot_url || prevSnap?.raw_download_url)
-								: null
-						}
-						after={
-							change.run_id
-								? screenshotUrl(
-										`screenshots/${change.monitor_id}/${change.run_id}.png`,
-										change.screenshot_url || newSnap?.raw_download_url,
-									)
-								: change.screenshot_url || newSnap?.raw_download_url
-								? brandAssetUrl(change.screenshot_url || newSnap?.raw_download_url)
-								: null
-						}
+					<ChangeDiffViewer
+						mode="visual"
+						monitorId={change.monitor_id}
+						diff={change.diff}
+						runId={change.run_id}
+						previousRunId={change.previous_run_id || prevSnap?.run_id}
+						screenshotUrl={change.screenshot_url || newSnap?.raw_download_url}
+						previousScreenshotUrl={change.previous_screenshot_url || prevSnap?.raw_download_url}
+						diffScreenshotUrl={change.diff_screenshot_url}
 						beforeCaption={
 							prevSnap?.created_at
 								? new Date(prevSnap.created_at).toLocaleString()
@@ -354,37 +323,19 @@ export default function ChangeDetailPage() {
 								? new Date(newSnap.created_at).toLocaleString()
 								: null
 						}
-						diffOverlay={
-							change.diff_screenshot_url
-								? change.run_id
-									? screenshotUrl(
-											`screenshots/${change.monitor_id}/${change.run_id}.diff.png`,
-											change.diff_screenshot_url,
-										)
-									: screenshotUrl(null, change.diff_screenshot_url)
-								: null
-						}
+						useBrandAssetFallback
 					/>
-					{change.diff ? (
-						<details className="rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] p-3 text-xs">
-							<summary className="cursor-pointer font-medium text-[var(--ink-subtle)] hover:text-[var(--fg)]">
-								Perceptual hash details
-							</summary>
-							<pre className="mt-2 font-mono text-[11px] text-[var(--ink)] whitespace-pre-wrap">
-								{change.diff}
-							</pre>
-						</details>
-					) : null}
 				</div>
 			) : (change.previous_text || change.new_text) ? (
 				<div className="mb-6">
 					<SectionTitle>Before / After</SectionTitle>
-					<GithubDiff
-						before={change.previous_text}
-						after={change.new_text}
-						unifiedDiff={change.diff}
-						baseUrl={monitor?.url}
-						stripBullets={isListDiff}
+					<ChangeDiffViewer
+						mode={monitor?.mode ?? change.mode}
+						monitorId={change.monitor_id}
+						monitorUrl={monitor?.url}
+						previousText={change.previous_text}
+						newText={change.new_text}
+						diff={change.diff}
 					/>
 				</div>
 			) : null}

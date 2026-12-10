@@ -1,4 +1,4 @@
-import { isReadmeMode } from "@/lib/modes";
+import { isReadmeMode, requiresSelector } from "@/lib/modes";
 import type { MonitorMode } from "@/lib/types";
 
 export const DEFAULT_MIN_INTERVAL_MIN = 15;
@@ -151,3 +151,84 @@ export function parseHeadersInput(raw: string): {
 	}
 	return { headers: out, error: null };
 }
+
+export interface ValidatedMonitorFields {
+	interval: number;
+	timeout: number | null;
+	finalUrl: string;
+	headers: Record<string, string> | null;
+	ignoreSelectors: string[];
+	ignoreRegexes: string[];
+}
+
+export function validateMonitorSubmission({
+	url,
+	mode,
+	cssSelector,
+	intervalRaw,
+	minInterval,
+	timeoutRaw,
+	allowEmptyTimeout = false,
+	headersRaw,
+	parseHeaders = true,
+	ignoreSelectorsRaw,
+	ignoreRegexesRaw,
+}: {
+	url: string;
+	mode: MonitorMode;
+	cssSelector: string | null;
+	intervalRaw: string;
+	minInterval: number;
+	timeoutRaw: string;
+	allowEmptyTimeout?: boolean;
+	headersRaw: string;
+	parseHeaders?: boolean;
+	ignoreSelectorsRaw: string;
+	ignoreRegexesRaw: string;
+}):
+	| { ok: true; data: ValidatedMonitorFields }
+	| { ok: false; error: string; focusId?: string } {
+	const interval = parseInterval(intervalRaw);
+	const intervalProblem = intervalError(interval, minInterval);
+	if (intervalProblem) {
+		return { ok: false, error: intervalProblem, focusId: "interval" };
+	}
+	const timeoutProblem = timeoutError(timeoutRaw, { allowEmpty: allowEmptyTimeout });
+	if (timeoutProblem) {
+		return { ok: false, error: timeoutProblem, focusId: "timeoutSeconds" };
+	}
+	const timeout = timeoutRaw.trim() ? parseTimeout(timeoutRaw) : null;
+	const finalUrl = normalizeUrl(url, mode);
+	if (!finalUrl) {
+		return { ok: false, error: "A valid URL is required.", focusId: "url" };
+	}
+	if (requiresSelector(mode) && !cssSelector?.trim()) {
+		return {
+			ok: false,
+			error:
+				mode === "list_items"
+					? "List items mode requires a CSS selector."
+					: "JSON field mode requires a JSON path.",
+			focusId: "listSelector",
+		};
+	}
+	const parsedHeaders =
+		mode === "json_field" && parseHeaders
+			? parseHeadersInput(headersRaw)
+			: { headers: null, error: null };
+	if (parsedHeaders.error) {
+		return { ok: false, error: parsedHeaders.error };
+	}
+	return {
+		ok: true,
+		data: {
+			interval: interval!,
+			timeout,
+			finalUrl,
+			headers: parsedHeaders.headers,
+			ignoreSelectors: parseLinesInput(ignoreSelectorsRaw),
+			ignoreRegexes: parseLinesInput(ignoreRegexesRaw),
+		},
+	};
+}
+

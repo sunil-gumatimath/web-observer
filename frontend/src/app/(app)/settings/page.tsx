@@ -362,6 +362,39 @@ export default function SettingsPage() {
 const EMPTY_PLACEHOLDER =
   "rounded-[8px] border border-dashed border-[var(--hairline-strong)] px-3 py-6 text-center text-xs text-[var(--ink-subtle)]";
 
+function SecretRevealBox({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="space-y-1">
+      <div className="flex items-center justify-between gap-3">
+        <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
+          {label}
+        </p>
+        <CopyButton text={value} />
+      </div>
+      <p className="break-all rounded-lg border border-amber-500/30 bg-amber-500/15 p-3 font-mono text-xs text-amber-700 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-200">
+        {value}
+      </p>
+    </div>
+  );
+}
+
+async function fetchCachedPanelList<T>(
+  key: string,
+  fetcher: () => Promise<T>,
+  force: boolean,
+  setLoading: (loading: boolean) => void,
+  setData: (items: T) => void,
+) {
+  setLoading(true);
+  try {
+    setData(await fetchCached(key, fetcher, { force, maxAgeMs: force ? 0 : 5_000 }));
+  } catch {
+    /* non-fatal */
+  } finally {
+    setLoading(false);
+  }
+}
+
 /** Optional tools for solo use — billing/plan upgrades are skipped. */
 function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
   const toast = useToast();
@@ -389,21 +422,17 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
   const [deliveriesLoading, setDeliveriesLoading] = useState(false);
   const [retryingId, setRetryingId] = useState<string | null>(null);
 
-  const loadApiKeys = useCallback(async (force = false) => {
-    setApiKeysLoading(true);
-    try {
-      const list = await fetchCached(
+  const loadApiKeys = useCallback(
+    (force = false) =>
+      fetchCachedPanelList(
         cacheKeys.apiKeys(workspaceId),
         () => api.listApiKeys(workspaceId),
-        { force, maxAgeMs: force ? 0 : 5_000 },
-      );
-      setApiKeys(list);
-    } catch {
-      /* non-fatal */
-    } finally {
-      setApiKeysLoading(false);
-    }
-  }, [workspaceId]);
+        force,
+        setApiKeysLoading,
+        setApiKeys,
+      ),
+    [workspaceId],
+  );
 
   async function deleteApiKey(keyId: string) {
     setErr(null);
@@ -421,21 +450,17 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
     }
   }
 
-  const loadWebhooks = useCallback(async (force = false) => {
-    setWebhooksLoading(true);
-    try {
-      const list = await fetchCached(
+  const loadWebhooks = useCallback(
+    (force = false) =>
+      fetchCachedPanelList(
         cacheKeys.webhooks(workspaceId),
         () => api.listWebhooks(workspaceId),
-        { force, maxAgeMs: force ? 0 : 5_000 },
-      );
-      setWebhooks(list);
-    } catch {
-      /* non-fatal */
-    } finally {
-      setWebhooksLoading(false);
-    }
-  }, [workspaceId]);
+        force,
+        setWebhooksLoading,
+        setWebhooks,
+      ),
+    [workspaceId],
+  );
 
   async function deleteWebhook(endpointId: string) {
     setErr(null);
@@ -453,21 +478,17 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
     }
   }
 
-  const loadDeliveries = useCallback(async (force = false) => {
-    setDeliveriesLoading(true);
-    try {
-      const list = await fetchCached(
+  const loadDeliveries = useCallback(
+    (force = false) =>
+      fetchCachedPanelList(
         cacheKeys.webhookDeliveries(workspaceId),
         () => api.listWebhookDeliveries(workspaceId, { limit: 50 }),
-        { force, maxAgeMs: force ? 0 : 5_000 },
-      );
-      setDeliveries(list);
-    } catch {
-      /* non-fatal: keep any prior list */
-    } finally {
-      setDeliveriesLoading(false);
-    }
-  }, [workspaceId]);
+        force,
+        setDeliveriesLoading,
+        setDeliveries,
+      ),
+    [workspaceId],
+  );
 
   useEffect(() => {
     if (workspaceId) {
@@ -576,17 +597,10 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
         </div>
 
         {apiKey ? (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                Save your secret key now. It will never be shown again:
-              </p>
-              <CopyButton text={apiKey} />
-            </div>
-            <p className="break-all rounded-lg border border-amber-500/30 bg-amber-500/15 p-3 font-mono text-xs text-amber-700 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-200">
-              {apiKey}
-            </p>
-          </div>
+          <SecretRevealBox
+            label="Save your secret key now. It will never be shown again:"
+            value={apiKey}
+          />
         ) : null}
 
         <div className="space-y-2">
@@ -699,17 +713,10 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
         </div>
 
         {webhookSecret ? (
-          <div className="space-y-1">
-            <div className="flex items-center justify-between gap-3">
-              <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
-                Webhook signing secret (used for X-MTW-Signature HMAC):
-              </p>
-              <CopyButton text={webhookSecret} />
-            </div>
-            <p className="break-all rounded-lg border border-amber-500/30 bg-amber-500/15 p-3 font-mono text-xs text-amber-700 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-200">
-              {webhookSecret}
-            </p>
-          </div>
+          <SecretRevealBox
+            label="Webhook signing secret (used for X-MTW-Signature HMAC):"
+            value={webhookSecret}
+          />
         ) : null}
 
         <div className="space-y-2">

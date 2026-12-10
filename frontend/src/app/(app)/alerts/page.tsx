@@ -19,13 +19,11 @@ import {
 	parseImpact,
 } from "@/components/ui";
 import { BrandLogo } from "@/components/brand-logo";
-import { GithubDiff } from "@/components/github-diff";
-import { VisualDiff } from "@/components/visual-diff";
+import { ChangeDiffViewer } from "@/components/change-diff-viewer";
 import { useToast } from "@/components/toasts";
-import { api, screenshotUrl } from "@/lib/api";
+import { api } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
-import { LIST_DIFF_MODES } from "@/lib/modes";
-import type { AlertInboxItem, AlertsSummary, ChangeEventDetail, Monitor, MonitorMode } from "@/lib/types";
+import type { AlertInboxItem, AlertsSummary, ChangeEventDetail, Monitor } from "@/lib/types";
 import { usePageTitle } from "@/lib/use-page-title";
 import { getClerkUserId } from "@/lib/auth-token";
 import { config } from "@/lib/config";
@@ -834,62 +832,19 @@ export default function AlertsPage() {
 								{/* Inline Diff Accordion View */}
 								{isExpanded && diffDetail ? (
 									<div className="border-t border-[var(--hairline)] bg-[var(--surface-2)] p-4">
-										{diffDetail.mode === "visual" ? (
-											<div className="space-y-3">
-												<VisualDiff
-													before={
-														diffDetail.previous_run_id
-															? screenshotUrl(
-																	`screenshots/${a.monitor_id}/${diffDetail.previous_run_id}.png`,
-																	diffDetail.previous_screenshot_url,
-																)
-															: diffDetail.previous_screenshot_url
-																? screenshotUrl(null, diffDetail.previous_screenshot_url)
-																: null
-													}
-													after={
-														diffDetail.run_id
-															? screenshotUrl(
-																	`screenshots/${a.monitor_id}/${diffDetail.run_id}.png`,
-																	diffDetail.screenshot_url,
-																)
-															: diffDetail.screenshot_url
-																? screenshotUrl(null, diffDetail.screenshot_url)
-																: null
-													}
-													diffOverlay={
-														diffDetail.diff_screenshot_url
-															? diffDetail.run_id
-																? screenshotUrl(
-																		`screenshots/${a.monitor_id}/${diffDetail.run_id}.diff.png`,
-																		diffDetail.diff_screenshot_url,
-																	)
-																: screenshotUrl(null, diffDetail.diff_screenshot_url)
-															: null
-													}
-												/>
-												{diffDetail.diff ? (
-													<details className="rounded-[8px] border border-[var(--hairline)] bg-[var(--surface-1)] p-3 text-xs">
-														<summary className="cursor-pointer font-medium text-[var(--ink-subtle)] hover:text-[var(--fg)]">
-															Perceptual hash details
-														</summary>
-														<pre className="mt-2 font-mono text-[11px] text-[var(--ink)] whitespace-pre-wrap">
-															{diffDetail.diff}
-														</pre>
-													</details>
-												) : null}
-											</div>
-										) : (
-											<GithubDiff
-												before={diffDetail.previous_text}
-												after={diffDetail.new_text}
-												unifiedDiff={diffDetail.diff}
-												baseUrl={a.monitor_url}
-												stripBullets={LIST_DIFF_MODES.includes(
-													diffDetail.mode as MonitorMode,
-												)}
-											/>
-										)}
+										<ChangeDiffViewer
+											mode={diffDetail.mode}
+											monitorId={a.monitor_id}
+											monitorUrl={a.monitor_url}
+											previousText={diffDetail.previous_text}
+											newText={diffDetail.new_text}
+											diff={diffDetail.diff}
+											runId={diffDetail.run_id}
+											previousRunId={diffDetail.previous_run_id}
+											screenshotUrl={diffDetail.screenshot_url}
+											previousScreenshotUrl={diffDetail.previous_screenshot_url}
+											diffScreenshotUrl={diffDetail.diff_screenshot_url}
+										/>
 									</div>
 								) : null}
 							</Card>

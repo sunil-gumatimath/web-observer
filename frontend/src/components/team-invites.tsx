@@ -7,6 +7,7 @@ import { api } from "@/lib/api";
 import { fetchCached, readCache, writeCache } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import type { InviteRow } from "@/lib/types";
+import { copyToClipboard } from "@/lib/use-copy-feedback";
 
 const ROLES = ["member", "admin", "viewer"] as const;
 
@@ -74,9 +75,8 @@ export function TeamInvites({ workspaceId }: { workspaceId: string }) {
 
   function copy() {
     if (!generated) return;
-    navigator.clipboard?.writeText(generated).then(
-      () => setMsg("Copied to clipboard."),
-      () => setMsg(generated),
+    void copyToClipboard(generated).then((ok) =>
+      setMsg(ok ? "Copied to clipboard." : generated),
     );
   }
 

@@ -70,7 +70,7 @@ export default function RunLogDetailPage() {
 			setError(null);
 			try {
 				const ws = await ensureWorkspace();
-				const detail = await api.getRunDetail(ws, params.id);
+				const detail = await api.getRun(ws, params.id);
 				if (cancelled) return;
 				setRun(detail);
 				// Fetch monitor context immediately alongside change details instead of

@@ -216,49 +216,38 @@ export type SeedResponse = {
   email: string;
 };
 
-export type MonitorCreateInput = {
+type MonitorMutableFields = {
+  css_selector?: string | null;
+  wait_selector?: string | null;
+  http_method?: "GET" | "POST";
+  request_headers?: Record<string, string> | null;
+  request_body?: string | null;
+  timezone?: string;
+  js_required?: boolean;
+  watch_note?: string | null;
+  semantic_trigger?: string | null;
+  ignore_selectors?: string[] | null;
+  ignore_regexes?: string[] | null;
+  alert_config?: Record<string, unknown> | null;
+  tags?: string[] | null;
+  screenshots_enabled?: boolean;
+};
+
+export type MonitorCreateInput = MonitorMutableFields & {
   name: string;
   url: string;
   mode: MonitorMode;
-  css_selector?: string | null;
-  wait_selector?: string | null;
-  http_method?: "GET" | "POST";
-  request_headers?: Record<string, string> | null;
-  request_body?: string | null;
   schedule_interval_minutes: number;
-  timezone?: string;
   notification_email?: string;
-  js_required?: boolean;
-  watch_note?: string | null;
-  semantic_trigger?: string | null;
-  ignore_selectors?: string[] | null;
-  ignore_regexes?: string[] | null;
-  alert_config?: Record<string, unknown> | null;
-  tags?: string[] | null;
-  screenshots_enabled?: boolean;
   run_now?: boolean;
 };
-export type MonitorUpdateInput = {
+export type MonitorUpdateInput = MonitorMutableFields & {
   name?: string;
   url?: string;
   mode?: MonitorMode;
-  css_selector?: string | null;
-  wait_selector?: string | null;
-  http_method?: "GET" | "POST";
-  request_headers?: Record<string, string> | null;
-  request_body?: string | null;
   schedule_interval_minutes?: number;
-  timezone?: string;
   timeout_seconds?: number;
   enabled?: boolean;
-  js_required?: boolean;
-  watch_note?: string | null;
-  semantic_trigger?: string | null;
-  ignore_selectors?: string[] | null;
-  ignore_regexes?: string[] | null;
-  alert_config?: Record<string, unknown> | null;
-  tags?: string[] | null;
-  screenshots_enabled?: boolean;
 };
 
 export type NotificationChannel = {
@@ -283,19 +272,12 @@ export type SnapshotAccess = {
 
 export type BulkImportResponse = {
   created: string[];
-  skipped: Array<{ row: string; reason: string; url?: string }>;
+  skipped: Array<{ row: string; reason?: string; url?: string }>;
   errors: Array<{ row: string; error: string }>;
   created_count: number;
 };
 
-export type ApiKeyCreated = {
-  id: string;
-  name: string;
-  key_prefix: string;
-  role: "viewer" | "member" | "admin";
-  created_at: string;
-  last_used_at: string | null;
-  revoked_at: string | null;
+export type ApiKeyCreated = ApiKeyRow & {
   raw_key: string;
 };
 
@@ -324,54 +306,29 @@ export type SitemapDiscovery = {
   count: number;
 };
 
-export type SitemapImportResult = {
-  created: string[];
-  skipped: Array<{ row: string; reason?: string; url?: string }>;
-  errors: Array<{ row: string; error: string }>;
-  created_count: number;
-};
+export type SitemapImportResult = BulkImportResponse;
 
-export type ShareLinkCreated = {
+type ShareLinkFields = {
   id: string;
   monitor_id: string;
-  token: string;
-  url: string;
   enabled: boolean;
   expires_at: string | null;
   created_at: string;
   note?: string | null;
 };
+export type ShareLinkCreated = ShareLinkFields & { token: string; url: string };
+export type ShareLinkRow = ShareLinkFields & { token_prefix: string };
 
-export type ShareLinkRow = {
+type InviteFields = {
   id: string;
-  monitor_id: string;
-  token_prefix: string;
-  enabled: boolean;
-  expires_at: string | null;
-  created_at: string;
-  note?: string | null;
-};
-
-export type InviteCreated = {
-  id: string;
-  token: string;
-  url: string;
   role: string;
   max_uses: number;
   use_count: number;
   expires_at: string | null;
   created_at: string;
 };
-
-export type InviteRow = {
-  id: string;
-  token_prefix: string;
-  role: string;
-  max_uses: number;
-  use_count: number;
-  expires_at: string | null;
-  created_at: string;
-};
+export type InviteCreated = InviteFields & { token: string; url: string };
+export type InviteRow = InviteFields & { token_prefix: string };
 
 export type WorkspaceSettings = {
   workspace_id: string;
