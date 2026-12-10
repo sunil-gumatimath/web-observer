@@ -43,10 +43,7 @@ export const metadata: Metadata = {
     "Web Observer — know the moment pages you care about change. Content, price, and link monitoring with clear diffs and high-signal alerts.",
   applicationName: "Web Observer",
   icons: {
-    icon: [
-      { url: "/icon.svg", type: "image/svg+xml" },
-      { url: "/web-observer-icon.svg", type: "image/svg+xml" },
-    ],
+    icon: [{ url: "/icon.svg", type: "image/svg+xml" }],
     apple: [{ url: "/apple-icon.svg", type: "image/svg+xml" }],
     shortcut: "/icon.svg",
   },

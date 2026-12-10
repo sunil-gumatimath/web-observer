@@ -10,7 +10,7 @@ from uuid import uuid4
 
 from app.models import MonitorRun
 from app.models.entities import RunStatus
-from app.services import browser_fetch, pipeline, run_reaper, usage
+from app.services import pipeline, run_reaper, usage
 from app.services.fetcher import FetchError, FetchResult
 from app.services.pipeline import PipelineResult
 from app.workers import checks, enqueue, run_guard
@@ -483,86 +483,7 @@ def test_fail_run_fence_can_cover_preclaim_queued_status() -> None:
     assert run.error_code == "quota_exceeded"
 
 
-# --- #17: failover header + provider latency ----------------------------
-
-
-class _CFResponse:
-    status_code = 200
-    headers: dict[str, str] = {}
-    text = ""
-
-    def iter_bytes(self):
-        yield b'{"html": "<html>ok</html>"}'
-
-
-def test_cf_failover_omits_empty_token_header(monkeypatch) -> None:
-    from contextlib import contextmanager
-
-    from app.config import Settings
-
-    captured = {}
-
-    @contextmanager
-    def _stream(method, url, **kwargs):
-        captured.update(kwargs)
-        yield _CFResponse()
-
-    monkeypatch.setattr(browser_fetch.httpx, "stream", _stream)
-    monkeypatch.setattr(
-        browser_fetch,
-        "get_settings",
-        lambda: Settings(
-            app_env="test",
-            cloudflare_browser_url="https://worker.example",
-            cloudflare_browser_token="",
-        ),
-    )
-    monkeypatch.setattr(
-        browser_fetch,
-        "validate_url_for_fetch",
-        lambda url, resolve_dns=True: SimpleNamespace(url=url),
-    )
-
-    result = browser_fetch._fetch_url_cf_browser(
-        "https://example.com", timeout_seconds=30, max_response_bytes=1000
-    )
-
-    assert result.status_code == 200
-    assert "X-CF-Failover-Token" not in captured["headers"]
-
-
-def test_cf_failover_sends_non_empty_token_header(monkeypatch) -> None:
-    from contextlib import contextmanager
-
-    from app.config import Settings
-
-    captured = {}
-
-    @contextmanager
-    def _stream(method, url, **kwargs):
-        captured.update(kwargs)
-        yield _CFResponse()
-
-    monkeypatch.setattr(browser_fetch.httpx, "stream", _stream)
-    monkeypatch.setattr(
-        browser_fetch,
-        "get_settings",
-        lambda: Settings(
-            app_env="test",
-            cloudflare_browser_url="https://worker.example",
-            cloudflare_browser_token="tok",
-        ),
-    )
-    monkeypatch.setattr(
-        browser_fetch,
-        "validate_url_for_fetch",
-        lambda url, resolve_dns=True: SimpleNamespace(url=url),
-    )
-
-    browser_fetch._fetch_url_cf_browser(
-        "https://example.com", timeout_seconds=30, max_response_bytes=1000
-    )
-    assert captured["headers"]["X-CF-Failover-Token"] == "tok"
+# --- #17: provider latency ---------------------------------------------
 
 
 def test_provider_fallback_latency_covers_provider_call(monkeypatch) -> None:

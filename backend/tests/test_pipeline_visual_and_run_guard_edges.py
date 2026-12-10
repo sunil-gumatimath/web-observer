@@ -485,40 +485,6 @@ def test_browser_checks_enable_public_assets_for_visual_and_alert_screenshots(
 
 
 # ---------------------------------------------------------------------------
-# 3. Subprocess Playwright + CF failover single-attempt in parent
-# ---------------------------------------------------------------------------
-
-
-def test_cf_failover_skipped_inside_child_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("WEB_OBSERVER_PLAYWRIGHT_CHILD", "1")
-    monkeypatch.setattr(
-        browser_fetch,
-        "get_settings",
-        lambda: SimpleNamespace(
-            cloudflare_browser_url="https://worker.example", cloudflare_browser_token="tok"
-        ),
-    )
-    monkeypatch.setattr(
-        browser_fetch,
-        "_fetch_url_browser_inline",
-        lambda *a, **k: (_ for _ in ()).throw(FetchError("read_timeout", "slow")),
-    )
-    cf_calls: list[str] = []
-    monkeypatch.setattr(
-        browser_fetch,
-        "_fetch_url_cf_browser",
-        lambda *a, **k: cf_calls.append("cf"),
-    )
-
-    with pytest.raises(FetchError) as exc:
-        browser_fetch.fetch_url_browser(
-            "https://example.com", timeout_seconds=30, max_response_bytes=1000
-        )
-    assert exc.value.code == "read_timeout"
-    assert cf_calls == []
-
-
-# ---------------------------------------------------------------------------
 # 4. Pipeline fixes: json_field empty string, base_url fallback, product_price
 # ---------------------------------------------------------------------------
 

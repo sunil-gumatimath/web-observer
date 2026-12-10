@@ -132,7 +132,6 @@ def fetch_selector_preview(url: str, *, js_required: bool = False) -> SelectorPr
                     url,
                     timeout_seconds=PREVIEW_TIMEOUT_SECONDS,
                     max_response_bytes=PREVIEW_MAX_BYTES,
-                    allow_cf_failover=False,
                 )
             finally:
                 _JS_PREVIEW_SEMAPHORE.release()

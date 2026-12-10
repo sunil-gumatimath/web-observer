@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -587,34 +586,6 @@ async def test_stripe_checkout_ignores_non_sub_prefix_subscription_id(monkeypatc
     await enterprise.stripe_webhook(req, _DB(), sig_header)  # type: ignore[arg-type]
     assert called_fetch == []
     assert ws.stripe_subscription_id is None
-
-
-def test_cf_failover_rejects_oversized_stream_before_json_decode(monkeypatch) -> None:
-    monkeypatch.setattr(
-        bf,
-        "get_settings",
-        lambda: Settings(
-            app_env="test",
-            cloudflare_browser_url="https://worker.example",
-            cloudflare_browser_token="tok",
-        ),
-    )
-
-    class _Resp:
-        status_code = 200
-        headers = {"content-length": "999999999"}
-
-        def iter_bytes(self):  # pragma: no cover
-            raise AssertionError("should fail on Content-Length before streaming body")
-
-    @contextmanager
-    def _stream(method, url, **kwargs):
-        yield _Resp()
-
-    monkeypatch.setattr(bf.httpx, "stream", _stream)
-    with pytest.raises(bf.FetchError) as exc:
-        bf._fetch_url_cf_browser("https://example.com", timeout_seconds=30, max_response_bytes=1024)
-    assert exc.value.code == "response_too_large"
 
 
 def test_domain_from_url_returns_unknown_for_schemeless_paths() -> None:

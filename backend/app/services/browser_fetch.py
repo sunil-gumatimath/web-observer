@@ -10,9 +10,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
-
-import httpx
+from typing import Any
 
 from app.config import get_settings
 from app.security.ssrf import (
@@ -23,9 +21,6 @@ from app.security.ssrf import (
     validate_url_for_fetch,
 )
 from app.services.fetcher import FetchError, FetchResult, detect_bot_challenge
-
-if TYPE_CHECKING:
-    pass
 
 logger = logging.getLogger(__name__)
 
@@ -358,129 +353,17 @@ def _fetch_url_browser_subprocess(
         )
 
 
-def _fetch_url_cf_browser(
-    url: str,
-    *,
-    timeout_seconds: int,
-    max_response_bytes: int,
-) -> FetchResult:
-    """Legacy adapter retained for tests; not called while edge failover is disabled.
-
-    Keep the response size and final-URL checks if this integration is restored
-    after its browser network path can enforce DNS address pinning.
-    """
-    settings = get_settings()
-    endpoint = (settings.cloudflare_browser_url or "").strip()
-    token = (settings.cloudflare_browser_token or "").strip()
-    if not endpoint:
-        raise FetchError("internal_error", "Cloudflare browser failover not configured")
-
-    # Same SSRF validation the local path applies: the target must be public.
-    validated = validate_url_for_fetch(url, resolve_dns=True)
-
-    started = time.perf_counter()
-    # Workers free tier browser timeout is 60s; stay below it.
-    cf_timeout_ms = min(timeout_seconds, 55) * 1000
-    # Bound the raw JSON envelope before decoding so an oversized response
-    # cannot blow memory before max_response_bytes is checked.
-    max_json_bytes = max(max_response_bytes * 2 + 16_384, 65_536)
-    raw_chunks = bytearray()
-    try:
-        with httpx.stream(
-            "POST",
-            endpoint.rstrip("/") + "/",
-            json={"url": validated.url, "timeout_ms": cf_timeout_ms},
-            headers={"X-CF-Failover-Token": token} if token else {},
-            timeout=max(30, timeout_seconds + 15),
-        ) as response:
-            if response.status_code != 200:
-                response.read()
-                detail = response.text[:200]
-                raise FetchError(
-                    "internal_error",
-                    f"Cloudflare browser worker returned {response.status_code}: {detail}",
-                )
-            content_len = response.headers.get("content-length")
-            if content_len and content_len.isdigit() and int(content_len) > max_json_bytes:
-                raise FetchError(
-                    "response_too_large",
-                    f"Worker response Content-Length {content_len} exceeds limit {max_json_bytes}",
-                    http_status=response.status_code,
-                )
-            for chunk in response.iter_bytes():
-                raw_chunks.extend(chunk)
-                if len(raw_chunks) > max_json_bytes:
-                    raise FetchError(
-                        "response_too_large",
-                        f"Worker response exceeds limit {max_json_bytes}",
-                        http_status=response.status_code,
-                    )
-    except FetchError:
-        raise
-    except Exception as exc:  # noqa: BLE001 - any transport error = failover unavailable
-        raise FetchError("internal_error", f"Cloudflare browser worker unreachable: {exc}") from exc
-
-    import json
-
-    try:
-        payload = json.loads(bytes(raw_chunks))
-        html = str(payload["html"])
-        status_code = int(payload.get("status_code") or 200)
-        final_url = str(payload.get("final_url") or url)
-    except (KeyError, TypeError, ValueError) as exc:
-        raise FetchError(
-            "internal_error", f"Invalid Cloudflare browser worker payload: {exc}"
-        ) from exc
-
-    try:
-        validate_url_for_fetch(final_url, resolve_dns=True)
-    except SSRFError as exc:
-        raise FetchError(exc.code, f"Final navigation URL blocked: {exc}") from exc
-
-    content = html.encode("utf-8", errors="replace")
-    if len(content) > max_response_bytes:
-        raise FetchError(
-            "response_too_large",
-            f"Rendered content size {len(content)} exceeds limit {max_response_bytes}",
-            http_status=status_code,
-        )
-
-    challenge = detect_bot_challenge(status_code=status_code, headers={}, text=html)
-    if challenge:
-        raise FetchError(
-            "bot_challenge",
-            f"Blocked while fetching {validated.url} via Cloudflare: {challenge}",
-            http_status=status_code,
-        )
-
-    latency_ms = round((time.perf_counter() - started) * 1000)
-    return FetchResult(
-        final_url=final_url,
-        status_code=status_code,
-        content=content,
-        text=html,
-        content_type="text/html; charset=utf-8",
-        latency_ms=latency_ms,
-    )
-
-
 def fetch_url_browser(
     url: str,
     *,
     timeout_seconds: int,
     max_response_bytes: int,
     wait_selector: str | None = None,
-    allow_cf_failover: bool = True,
 ) -> FetchResult:
     """Fetch page with headless Chromium. Applies SSRF checks on the target URL.
 
     Defaults to a subprocess so Dramatiq workers do not share Playwright pipes
     (Windows errno 9). Child process / WEB_OBSERVER_PLAYWRIGHT_INLINE runs inline.
-
-    Cloudflare Browser Rendering failover is disabled: the Worker can validate
-    DNS answers but cannot pin Chromium to those answers, leaving a rebinding
-    window. Local Playwright errors are surfaced until the edge path can enforce
-    address pinning.
     """
     force_inline = os.environ.get("WEB_OBSERVER_PLAYWRIGHT_INLINE", "").strip() in {
         "1",
@@ -492,28 +375,16 @@ def fetch_url_browser(
         "true",
         "yes",
     }
-    cf_configured = bool((get_settings().cloudflare_browser_url or "").strip())
-    try:
-        if force_inline or is_child:
-            return _fetch_url_browser_inline(
-                url,
-                timeout_seconds=timeout_seconds,
-                max_response_bytes=max_response_bytes,
-                wait_selector=wait_selector,
-            )
-        return _fetch_url_browser_subprocess(
+    if force_inline or is_child:
+        return _fetch_url_browser_inline(
             url,
             timeout_seconds=timeout_seconds,
             max_response_bytes=max_response_bytes,
             wait_selector=wait_selector,
         )
-    except FetchError as local_exc:
-        if is_child or local_exc.code == "bot_challenge":
-            raise
-        if allow_cf_failover and not bool((wait_selector or "").strip()) and cf_configured:
-            logger.warning(
-                "cf_browser_failover_disabled reason=dns_not_pinned url=%s local_error=%s",
-                url,
-                local_exc,
-            )
-        raise
+    return _fetch_url_browser_subprocess(
+        url,
+        timeout_seconds=timeout_seconds,
+        max_response_bytes=max_response_bytes,
+        wait_selector=wait_selector,
+    )
