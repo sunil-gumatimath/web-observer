@@ -1,10 +1,11 @@
 "use client";
 
-import dynamic from "next/dynamic";
-import React, { useEffect, useRef, useState } from "react";
+import React, { useState } from "react";
 import type { Components } from "react-markdown";
+import { LazyMarkdown } from "@/components/lazy-markdown";
 import { Button } from "@/components/ui";
 import { api } from "@/lib/api";
+import { useCopyFeedback } from "@/lib/use-copy-feedback";
 
 const AI_MARKDOWN_COMPONENTS: Components = {
   h1: ({ children }) => (
@@ -65,25 +66,7 @@ const AI_MARKDOWN_COMPONENTS: Components = {
   ),
 };
 
-const LazyAiMarkdown = dynamic(
-  async () => {
-    const [{ default: ReactMarkdown }, { default: remarkGfm }] = await Promise.all([
-      import("react-markdown"),
-      import("remark-gfm"),
-    ]);
-    function AiMarkdownRenderer({ children }: { children: string }) {
-      return (
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={AI_MARKDOWN_COMPONENTS}>
-          {children}
-        </ReactMarkdown>
-      );
-    }
-    return AiMarkdownRenderer;
-  },
-  {
-    loading: () => <p className="text-xs text-[var(--muted)]">Rendering analysis…</p>,
-  },
-);
+
 
 interface DiffAiAssistantProps {
   workspaceId: string;
@@ -99,7 +82,7 @@ const QUICK_PROMPTS = [
 
 export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps) {
   const [isOpen, setIsOpen] = useState(true);
-  const [copied, setCopied] = useState<"idle" | "copied" | "error">("idle");
+  const { copy, label: copyLabel } = useCopyFeedback();
   const [activePrompt, setActivePrompt] = useState<string | null>(null);
   const [input, setInput] = useState("");
   const [completion, setCompletion] = useState("");
@@ -137,45 +120,6 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
   const handleFormSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     void askAi(input);
-  };
-
-  const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
-
-  const scheduleIdleCopied = () => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopied("idle");
-      copyTimerRef.current = null;
-    }, 2000);
-  };
-
-  const handleCopy = () => {
-    if (!completion) return;
-    if (!navigator.clipboard?.writeText) {
-      setCopied("error");
-      scheduleIdleCopied();
-      return;
-    }
-    navigator.clipboard
-      .writeText(completion)
-      .then(() => {
-        setCopied("copied");
-        scheduleIdleCopied();
-      })
-      .catch(() => {
-        setCopied("error");
-        scheduleIdleCopied();
-      });
   };
 
   return (
@@ -249,13 +193,13 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
                     {activePrompt ? `Analysis: "${activePrompt}"` : "AI Intelligence Analysis"}
                   </span>
                   <div className="flex items-center gap-2">
-                    <Button size="sm" variant="ghost" onClick={handleCopy} className="text-xs h-6 px-2">
-                      {copied === "copied" ? "✓ Copied" : copied === "error" ? "Copy failed" : "Copy"}
+                    <Button size="sm" variant="ghost" onClick={() => copy(completion)} className="text-xs h-6 px-2">
+                      {copyLabel("default", "Copy")}
                     </Button>
                   </div>
                 </div>
                 <div className="text-sm leading-relaxed text-[var(--fg)]">
-                  <LazyAiMarkdown>{completion}</LazyAiMarkdown>
+                  <LazyMarkdown markdown={completion} components={AI_MARKDOWN_COMPONENTS} />
                 </div>
               </div>
             ) : isLoading ? (

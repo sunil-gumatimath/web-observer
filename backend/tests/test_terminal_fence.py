@@ -17,27 +17,9 @@ from types import SimpleNamespace
 from uuid import uuid4
 
 from app.models.entities import RunStatus
+from app.services import pipeline
 from app.services.pipeline import _commit_terminal_success
-
-
-class _FakeDB:
-    """Session double exposing execute/commit/rollback with a controllable rowcount."""
-
-    def __init__(self, rowcount: int):
-        self.rowcount = rowcount
-        self.executed = []
-        self.commit_count = 0
-        self.rollback_count = 0
-
-    def execute(self, stmt, *_a, **_k):
-        self.executed.append(stmt)
-        return SimpleNamespace(rowcount=self.rowcount)
-
-    def commit(self):
-        self.commit_count += 1
-
-    def rollback(self):
-        self.rollback_count += 1
+from tests.helpers import FakeDB
 
 
 def _running_run() -> SimpleNamespace:
@@ -53,7 +35,7 @@ def _running_run() -> SimpleNamespace:
 
 def test_fence_fires_when_still_running():
     run = _running_run()
-    db = _FakeDB(rowcount=1)
+    db = FakeDB(rowcount=1)
 
     assert _commit_terminal_success(db, run) is True
 
@@ -69,7 +51,7 @@ def test_fence_refuses_when_run_no_longer_running():
     not overwritten: the helper reports False so the caller rolls back and
     returns run_reaped instead of committing results over the reaper."""
     run = _running_run()
-    db = _FakeDB(rowcount=0)
+    db = FakeDB(rowcount=0)
 
     assert _commit_terminal_success(db, run) is False
     # The fence lost: nothing may commit. Staged snapshot/change/outbox writes
@@ -84,7 +66,7 @@ def test_fence_where_clause_targets_running_status():
     from app.models import MonitorRun
 
     run = _running_run()
-    db = _FakeDB(rowcount=1)
+    db = FakeDB(rowcount=1)
     _commit_terminal_success(db, run)
 
     stmt = db.executed[0]
@@ -96,3 +78,27 @@ def test_fence_where_clause_targets_running_status():
     # The fence value is bound as a parameter — verify it, not the placeholder.
     fence_values = {str(k): v for k, v in compiled.params.items()}
     assert "running" in fence_values.values()
+
+
+def test_early_finish_uses_terminal_fence(monkeypatch):
+    calls: list[str] = []
+
+    monkeypatch.setattr(
+        pipeline,
+        "_commit_terminal_success",
+        lambda db, run: calls.append("fence") or True,
+    )
+    monkeypatch.setattr(
+        "app.services.adaptive.note_check_outcome",
+        lambda monitor, **kwargs: calls.append("adaptive"),
+    )
+
+    assert pipeline._finish_early_run(object(), SimpleNamespace(), SimpleNamespace()) is True
+    assert calls == ["adaptive", "fence"]
+
+
+def test_early_finish_reports_lost_fence(monkeypatch):
+    monkeypatch.setattr(pipeline, "_commit_terminal_success", lambda db, run: False)
+    monkeypatch.setattr("app.services.adaptive.note_check_outcome", lambda *a, **k: None)
+
+    assert pipeline._finish_early_run(object(), SimpleNamespace(), SimpleNamespace()) is False

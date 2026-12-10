@@ -29,13 +29,13 @@ export function NavClock({ className }: NavClockProps) {
 	return (
 		<span
 			className={cn(
-				"_navClock _navClock_1rexy_252 inline-flex items-center select-none text-xs text-[var(--muted,#8a8f98)] font-mono sm:font-sans tracking-tight",
+				"inline-flex items-center select-none text-xs text-[var(--muted,#8a8f98)] font-mono sm:font-sans tracking-tight",
 				className,
 			)}
 			aria-hidden="true"
 		>
 			<span
-				className="navClock tabular-nums font-normal"
+				className="tabular-nums font-normal"
 				title="Local time"
 			>
 				{time || <span className="opacity-0">0:00 AM</span>}

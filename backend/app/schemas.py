@@ -505,18 +505,71 @@ class LatestChangeOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
-class MonitorCreate(BaseModel):
-    name: str = Field(min_length=1, max_length=255)
-    url: str = Field(max_length=MAX_URL_LEN)
-    mode: str = "page_content"
-    css_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
-    wait_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
+class _MonitorRuleMixin:
+    """Shared ignore-pattern, selector-list, and mode validators."""
+
+    @field_validator("ignore_regexes")
+    @classmethod
+    def _check_ignore_regexes(cls, v: list[str] | None) -> list[str] | None:
+        return _validate_regex_patterns(v)
+
+    @field_validator("ignore_selectors")
+    @classmethod
+    def _check_ignore_selectors(cls, v: list[str] | None) -> list[str] | None:
+        return _validate_selector_list(v)
+
+    @field_validator("mode")
+    @classmethod
+    def validate_mode(cls, v: str | None) -> str | None:
+        if v is not None and v not in MONITOR_MODES:
+            raise ValueError(f"mode must be one of {', '.join(MONITOR_MODES)}")
+        return v
+
+
+class _MonitorValidationMixin(_MonitorRuleMixin):
+    """Shared field validators and plain-HTTP guards for create/update schemas."""
 
     @field_validator("wait_selector", mode="before")
     @classmethod
     def _clean_wait_selector(cls, v: object) -> str | None:
         return _clean_optional_selector(v)
 
+    @field_validator("request_headers")
+    @classmethod
+    def _check_request_headers(cls, v: object) -> dict[str, str] | None:
+        return sanitize_request_headers(v)
+
+    @field_validator("alert_config")
+    @classmethod
+    def _check_alert_config(cls, v: dict | None) -> dict | None:
+        return _validate_alert_config(v)
+
+    @field_validator("url")
+    @classmethod
+    def validate_url_scheme(cls, v: str | None) -> str | None:
+        return None if v is None else _validate_monitor_url_scheme(v)
+
+    @field_validator("timezone")
+    @classmethod
+    def validate_timezone(cls, v: str | None) -> str | None:
+        return None if v is None else _validate_timezone(v)
+
+    @model_validator(mode="after")
+    def check_plain_http_js(self) -> _MonitorValidationMixin:
+        # site_links / readme / rss_feed / security_scan / html_meta fetch over
+        # plain HTTP; the browser queue would snapshot the wrong content.
+        _reject_js_for_plain_http_modes(
+            getattr(self, "mode", None), getattr(self, "js_required", None)
+        )
+        return self
+
+
+class MonitorCreate(_MonitorValidationMixin, BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    url: str = Field(max_length=MAX_URL_LEN)
+    mode: str = "page_content"
+    css_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
+    wait_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
     schedule_interval_minutes: int | None = Field(default=None, ge=1)
     timezone: str = Field(default="UTC", max_length=64)
     timeout_seconds: int = Field(default=30, ge=5, le=120)
@@ -532,62 +585,20 @@ class MonitorCreate(BaseModel):
     request_headers: dict[str, str] | None = None
     request_body: str | None = Field(default=None, max_length=_MAX_REQUEST_BODY_LEN)
     alert_config: dict | None = None
+    tags: list[str] | None = Field(default=None, max_length=10)
+    # If true, enqueue an initial check in the same request (avoids a second
+    # round-trip from the frontend). The worker still re-validates the URL.
+    run_now: bool = False
 
     @field_validator("http_method", mode="before")
     @classmethod
     def _check_http_method(cls, v: object) -> str:
         return _clean_http_method("GET" if v is None else v)
 
-    @field_validator("request_headers")
-    @classmethod
-    def _check_request_headers(cls, v: object) -> dict[str, str] | None:
-        return sanitize_request_headers(v)
-
-    tags: list[str] | None = Field(default=None, max_length=10)
-    # If true, enqueue an initial check in the same request (avoids a second
-    # round-trip from the frontend). The worker still re-validates the URL.
-    run_now: bool = False
-
-    @field_validator("ignore_regexes")
-    @classmethod
-    def _check_ignore_regexes(cls, v: list[str] | None) -> list[str] | None:
-        return _validate_regex_patterns(v)
-
-    @field_validator("ignore_selectors")
-    @classmethod
-    def _check_ignore_selectors(cls, v: list[str] | None) -> list[str] | None:
-        return _validate_selector_list(v)
-
-    @field_validator("alert_config")
-    @classmethod
-    def _check_alert_config(cls, v: dict | None) -> dict | None:
-        return _validate_alert_config(v)
-
-    @field_validator("mode")
-    @classmethod
-    def validate_mode(cls, v: str) -> str:
-        if v not in MONITOR_MODES:
-            raise ValueError(f"mode must be one of {', '.join(MONITOR_MODES)}")
-        return v
-
-    @field_validator("url")
-    @classmethod
-    def validate_url_scheme(cls, v: str) -> str:
-        return _validate_monitor_url_scheme(v)
-
-    @field_validator("timezone")
-    @classmethod
-    def validate_timezone(cls, v: str) -> str:
-        return _validate_timezone(v)
-
     @model_validator(mode="after")
-    def check_list_items_selector(self) -> MonitorCreate:
+    def check_required_selectors(self) -> MonitorCreate:
         if self.mode == "list_items" and not (self.css_selector or "").strip():
             raise ValueError("css_selector is required for list_items monitors")
-        return self
-
-    @model_validator(mode="after")
-    def check_json_field_path(self) -> MonitorCreate:
         if self.mode == "json_field" and not (self.css_selector or "").strip():
             raise ValueError(
                 "css_selector is required for json_field monitors (a JSON path like $.data.price)"
@@ -602,17 +613,9 @@ class MonitorCreate(BaseModel):
             # guaranteed to fail after burning probes.
             _assert_readme_url(self.url)
         else:
-            # Non-readme modes must be http(s)
             s = self.url.strip()
             if not (s.startswith("http://") or s.startswith("https://")):
                 raise ValueError("url must start with http:// or https://")
-        return self
-
-    @model_validator(mode="after")
-    def check_plain_http_js(self) -> MonitorCreate:
-        # site_links / readme / rss_feed / security_scan / html_meta fetch over
-        # plain HTTP; the browser queue would snapshot the wrong content.
-        _reject_js_for_plain_http_modes(self.mode, self.js_required)
         return self
 
     @model_validator(mode="after")
@@ -635,18 +638,12 @@ class MonitorCreate(BaseModel):
         return self
 
 
-class MonitorUpdate(BaseModel):
+class MonitorUpdate(_MonitorValidationMixin, BaseModel):
     name: str | None = Field(default=None, min_length=1, max_length=255)
     url: str | None = Field(default=None, max_length=MAX_URL_LEN)
     mode: str | None = None
     css_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
     wait_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
-
-    @field_validator("wait_selector", mode="before")
-    @classmethod
-    def _clean_wait_selector(cls, v: object) -> str | None:
-        return _clean_optional_selector(v)
-
     schedule_interval_minutes: int | None = Field(default=None, ge=1)
     timezone: str | None = Field(default=None, max_length=64)
     timeout_seconds: int | None = Field(default=None, ge=5, le=120)
@@ -662,72 +659,23 @@ class MonitorUpdate(BaseModel):
     request_headers: dict[str, str] | None = None
     request_body: str | None = Field(default=None, max_length=_MAX_REQUEST_BODY_LEN)
     alert_config: dict | None = None
+    tags: list[str] | None = Field(default=None, max_length=10)
 
     @field_validator("http_method", mode="before")
     @classmethod
     def _check_update_http_method(cls, v: object) -> str | None:
-        if v is None:
-            return None
-        return _clean_http_method(v)
-
-    @field_validator("request_headers")
-    @classmethod
-    def _check_update_request_headers(cls, v: object) -> dict[str, str] | None:
-        return sanitize_request_headers(v)
-
-    tags: list[str] | None = Field(default=None, max_length=10)
-
-    @field_validator("ignore_regexes")
-    @classmethod
-    def _check_ignore_regexes(cls, v: list[str] | None) -> list[str] | None:
-        return _validate_regex_patterns(v)
-
-    @field_validator("ignore_selectors")
-    @classmethod
-    def _check_ignore_selectors(cls, v: list[str] | None) -> list[str] | None:
-        return _validate_selector_list(v)
-
-    @field_validator("alert_config")
-    @classmethod
-    def _check_alert_config(cls, v: dict | None) -> dict | None:
-        return _validate_alert_config(v)
-
-    @field_validator("mode")
-    @classmethod
-    def validate_mode(cls, v: str | None) -> str | None:
-        if v is not None and v not in MONITOR_MODES:
-            raise ValueError(f"mode must be one of {', '.join(MONITOR_MODES)}")
-        return v
-
-    @field_validator("url")
-    @classmethod
-    def validate_url_scheme(cls, v: str | None) -> str | None:
-        if v is None:
-            return v
-        return _validate_monitor_url_scheme(v)
-
-    @field_validator("timezone")
-    @classmethod
-    def validate_timezone(cls, v: str | None) -> str | None:
-        if v is None:
-            return v
-        return _validate_timezone(v)
+        return None if v is None else _clean_http_method(v)
 
     @model_validator(mode="after")
-    def check_list_items_selector(self) -> MonitorUpdate:
-        # Only reject when this PATCH explicitly blanks the selector. A PATCH
-        # that merely switches mode without resending the selector is legal —
-        # the router validates the *merged* state, which is the only place
-        # that knows the monitor's existing selector.
-        if self.mode == "list_items" and "css_selector" in self.model_fields_set:
-            if self.css_selector is None or not self.css_selector.strip():
+    def check_required_selectors(self) -> MonitorUpdate:
+        # Only reject when this PATCH explicitly blanks the selector; router
+        # validates merged state when switching mode without resending selector.
+        if "css_selector" in self.model_fields_set and (
+            self.css_selector is None or not self.css_selector.strip()
+        ):
+            if self.mode == "list_items":
                 raise ValueError("css_selector is required for list_items monitors")
-        return self
-
-    @model_validator(mode="after")
-    def check_json_field_path(self) -> MonitorUpdate:
-        if self.mode == "json_field" and "css_selector" in self.model_fields_set:
-            if self.css_selector is None or not self.css_selector.strip():
+            if self.mode == "json_field":
                 raise ValueError(
                     "css_selector is required for json_field monitors "
                     "(a JSON path like $.data.price)"
@@ -735,15 +683,7 @@ class MonitorUpdate(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def check_plain_http_js(self) -> MonitorUpdate:
-        _reject_js_for_plain_http_modes(self.mode, self.js_required)
-        return self
-
-    @model_validator(mode="after")
     def apply_visual_defaults(self) -> MonitorUpdate:
-        # Visual monitors always need the browser worker and a screenshot on
-        # alerts — mirroring MonitorCreate. Without this, switching an
-        # existing monitor to visual mode would silently lose the screenshot.
         if self.mode == "visual":
             self.js_required = True
             self.screenshots_enabled = True
@@ -758,7 +698,6 @@ class MonitorUpdate(BaseModel):
 
     @model_validator(mode="after")
     def check_readme_url(self) -> MonitorUpdate:
-        # Only validate when this PATCH touches the URL or the mode.
         if self.url is None:
             return self
         if self.mode == "readme":
@@ -767,12 +706,10 @@ class MonitorUpdate(BaseModel):
         s = self.url.strip()
         if s.startswith("http://") or s.startswith("https://"):
             return self
-        # Explicit non-readme mode rejects readme-only shorthands.
         if self.mode is not None:
             raise ValueError("url must start with http:// or https://")
-        # mode is omitted (None): allow valid GitHub readme shorthand/schemeless
-        # URLs through so PATCH {"url": "owner/repo"} works on existing readme
-        # monitors; routers/monitors.py rejects non-http(s) when effective mode != "readme".
+        # mode is omitted (None): allow GitHub shorthand so PATCH {"url": "owner/repo"}
+        # works on existing readme monitors; router rejects non-http(s) otherwise.
         _assert_readme_url(self.url)
         return self
 
@@ -848,8 +785,7 @@ class MonitorRunLogOut(MonitorRunOut):
     changed: bool = False
 
 
-class MonitorRunDetailOut(MonitorRunLogOut):
-    """Single-run payload for the log drill-down page."""
+MonitorRunDetailOut = MonitorRunLogOut
 
 
 class RunLogPage(BaseModel):
@@ -1067,6 +1003,8 @@ class PublicShareAlertOut(BaseModel):
     new_hash: str
     previous_hash: str | None = None
     created_at: datetime
+
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PublicShareOut(BaseModel):

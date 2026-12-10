@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import enum
+import json
 import uuid
 from datetime import datetime
 from typing import Any
@@ -25,9 +26,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship, validates
 
 from app.db import Base
 
-
-def _uuid() -> uuid.UUID:
-    return uuid.uuid4()
+_uuid = uuid.uuid4
 
 
 class MonitorMode(enum.StrEnum):
@@ -297,8 +296,6 @@ class Monitor(Base):
         if not headers:
             self.request_headers_ciphertext = None
             return
-        import json
-
         from app.services.crypto import encrypt_secret
 
         self.request_headers_ciphertext = encrypt_secret(json.dumps(headers, sort_keys=True))
@@ -308,8 +305,6 @@ class Monitor(Base):
         cipher = getattr(self, "request_headers_ciphertext", None)
         if not cipher:
             return None
-        import json
-
         from app.services.crypto import decrypt_secret
 
         raw = decrypt_secret(cipher)

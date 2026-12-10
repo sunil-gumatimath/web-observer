@@ -10,17 +10,14 @@ from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
-from PIL import Image
 from playwright.sync_api import TimeoutError as PlaywrightTimeout
 from pydantic import ValidationError
-from starlette.requests import Request
 
 from app.models.entities import ChangeEvent, Monitor, MonitorRun, Snapshot
 from app.routers import enterprise
 from app.routers import monitors as monitors_router
 from app.schemas import MonitorCreate, MonitorUpdate
 from app.services import (
-    browser_fetch,
     bulk_import,
     extract,
     fetcher,
@@ -31,19 +28,8 @@ from app.services import (
 )
 from app.services.fetcher import FetchError, FetchResult
 from app.workers import checks
-
-
-def _req() -> Request:
-    return Request({"type": "http", "method": "POST", "path": "/", "headers": []})
-
-
-def _make_png(w: int = 16, h: int = 16, color: tuple[int, int, int] = (200, 200, 200)) -> bytes:
-    import io
-
-    img = Image.new("RGB", (w, h), color)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return buf.getvalue()
+from tests.helpers import make_png as _make_png
+from tests.helpers import make_request as _req
 
 
 def _base_monitor(**kw) -> Monitor:
@@ -693,53 +679,15 @@ def test_visual_wait_selector_timeout_raises_and_skips_provider_fallback(
         visual.capture_with_provider_fallback("https://example.com", wait_selector=".chart")
 
 
-def test_fetch_url_browser_skips_cf_failover_for_wait_selector_or_disallowed(
-    monkeypatch,
-) -> None:
-    monkeypatch.setenv("WEB_OBSERVER_PLAYWRIGHT_INLINE", "1")
-    monkeypatch.setattr(
-        browser_fetch,
-        "get_settings",
-        lambda: SimpleNamespace(cloudflare_browser_url="https://cf.example/browser"),
-    )
-    monkeypatch.setattr(
-        browser_fetch,
-        "_fetch_url_browser_inline",
-        lambda *_a, **_kw: (_ for _ in ()).throw(FetchError("read_timeout", "timed out")),
-    )
-    monkeypatch.setattr(
-        browser_fetch,
-        "_fetch_url_cf_browser",
-        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("CF failover must not run")),
-    )
-    with pytest.raises(FetchError):
-        browser_fetch.fetch_url_browser(
-            "https://example.com",
-            timeout_seconds=10,
-            max_response_bytes=1000,
-            wait_selector=".x",
-        )
-    with pytest.raises(FetchError):
-        browser_fetch.fetch_url_browser(
-            "https://example.com",
-            timeout_seconds=10,
-            max_response_bytes=1000,
-            allow_cf_failover=False,
-        )
-
-
 # ---------------------------------------------------------------------------
-# 12) Selector preview JS concurrency guard (429) & no CF failover
+# 12) Selector preview JS concurrency guard (429)
 # ---------------------------------------------------------------------------
 
 
-def test_selector_preview_js_disables_cf_failover_and_returns_429_when_busy(
+def test_selector_preview_js_returns_429_when_busy(
     monkeypatch,
 ) -> None:
-    seen: dict[str, object] = {}
-
-    def _fake_browser(url: str, **kw):
-        seen.update(kw)
+    def _fake_browser(url: str, **_kw):
         return FetchResult(
             final_url=url,
             status_code=200,
@@ -752,7 +700,6 @@ def test_selector_preview_js_disables_cf_failover_and_returns_429_when_busy(
     monkeypatch.setattr(selector_preview, "fetch_url_browser", _fake_browser)
     out = selector_preview.fetch_selector_preview("https://example.com", js_required=True)
     assert out.html
-    assert seen["allow_cf_failover"] is False
 
     # Simulate saturated semaphore -> PreviewError("preview_busy") -> HTTP 429
     monkeypatch.setattr(

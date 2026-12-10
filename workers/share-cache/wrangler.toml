@@ -2,7 +2,7 @@ name = "share-cache"
 main = "src/index.js"
 compatibility_date = "2026-10-01"
 
-# Deployed to workers.dev for now (https://share-cache.clevertedz.workers.dev).
+# Ships inert for this project: routes below stay commented out and CACHE_HOST is empty (fails closed) until configured for a domain you own.
 # When the project has a public hostname again, uncomment the routes below and
 # set CACHE_HOST (a secret/plain-text binding) to that hostname:
 #   routes = ["app.example.com/share/*", "app.example.com/_next/static/*"]

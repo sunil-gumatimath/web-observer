@@ -115,45 +115,48 @@ def verify_clerk_token(token: str, settings: Settings) -> dict[str, Any]:
         raise HTTPException(status_code=401, detail="Invalid or expired token") from exc
 
 
-def upsert_clerk_user(db: Session, *, clerk_user_id: str, email: str) -> User:
-    user = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
-    if user is None:
-        # Prefer clerk id; if email already exists from seed, attach clerk id —
-        # but never hijack an account that is already linked to a different
-        # Clerk identity (would be a cross-account merge / takeover).
-        by_email = db.scalar(select(User).where(User.email == email))
-        if by_email is not None and by_email.clerk_user_id:
+def _link_email_user(
+    db: Session,
+    email: str,
+    clerk_user_id: str,
+    *,
+    require_unlinked: bool = False,
+) -> User | None:
+    by_email = db.scalar(select(User).where(User.email == email))
+    if by_email is None:
+        return None
+    if by_email.clerk_user_id:
+        if not require_unlinked or by_email.clerk_user_id != clerk_user_id:
             raise HTTPException(
                 status_code=401,
                 detail="This email is already linked to a different account.",
             )
+        return by_email
+    by_email.clerk_user_id = clerk_user_id
+    return by_email
+
+
+def upsert_clerk_user(db: Session, *, clerk_user_id: str, email: str) -> User:
+    user = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
+    if user is None:
+        # Never hijack an email already linked to another Clerk identity.
+        by_email = _link_email_user(db, email, clerk_user_id)
         try:
             with db.begin_nested():
                 if by_email is not None:
-                    by_email.clerk_user_id = clerk_user_id
                     user = by_email
                 else:
                     user = User(clerk_user_id=clerk_user_id, email=email)
                     db.add(user)
                 db.flush()
         except IntegrityError:
-            # Concurrent first-login request (e.g. /me + background sync) won
-            # the insert race; savepoint rollback already reverted/expunged
-            # the staged change so we can safely re-read the winning row.
             existing = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
             if existing is not None:
                 return existing
-            by_email = db.scalar(select(User).where(User.email == email))
-            if by_email is not None:
-                if by_email.clerk_user_id and by_email.clerk_user_id != clerk_user_id:
-                    raise HTTPException(
-                        status_code=401,
-                        detail="This email is already linked to a different account.",
-                    ) from None
-                if not by_email.clerk_user_id:
-                    by_email.clerk_user_id = clerk_user_id
-                    db.flush()
-                return by_email
+            recovered = _link_email_user(db, email, clerk_user_id, require_unlinked=True)
+            if recovered is not None:
+                db.flush()
+                return recovered
             raise
     elif user.email != email and email and not email.endswith("@users.clerk.local"):
         try:
@@ -254,6 +257,51 @@ def _sync_clerk_user_background(clerk_user_id: str, email: str) -> None:
         session.close()
 
 
+def _extract_bearer_token(authorization: str | None) -> tuple[bool, str | None]:
+    if not authorization or not authorization.lower().startswith("bearer "):
+        return False, None
+    return True, authorization.split(" ", 1)[1].strip()
+
+
+def _principal_from_api_key(
+    key: ApiKey,
+    ws: Workspace,
+    user: User | None,
+    *,
+    include_user: bool,
+) -> AuthPrincipal:
+    return AuthPrincipal(
+        user=user if include_user else None,
+        is_internal=False,
+        email=user.email if user else f"apikey@{ws.id}",
+        api_key_workspace_id=ws.id,
+        role_hint=_api_key_role(key),
+        api_key_id=key.id,
+        api_key_user_id=user.id if user else None,
+    )
+
+
+def _clerk_identity_from_token(token: str, settings: Settings) -> tuple[str, str]:
+    payload = verify_clerk_token(token, settings)
+    clerk_user_id = str(payload.get("sub") or "")
+    if not clerk_user_id:
+        raise HTTPException(status_code=401, detail="Token missing subject")
+    email = (
+        payload.get("email") or payload.get("primary_email") or f"{clerk_user_id}@users.clerk.local"
+    )
+    if isinstance(email, list):
+        email = email[0] if email else f"{clerk_user_id}@users.clerk.local"
+    return clerk_user_id, str(email)
+
+
+def is_valid_internal_token(x_internal_token: str | None, settings: Settings) -> bool:
+    """Constant-time check for ``X-Internal-Token``; refuses empty config secrets."""
+    return bool(settings.internal_api_token) and hmac.compare_digest(
+        (x_internal_token or "").encode("utf-8"),
+        settings.internal_api_token.encode("utf-8"),
+    )
+
+
 def get_current_principal(
     request: Request,
     background_tasks: BackgroundTasks,
@@ -273,14 +321,12 @@ def get_current_principal(
     ever trust this value, never a self-parsed JWT claim.
     """
     cached_principal = getattr(request.state, "auth_principal", None)
+    has_bearer, token = _extract_bearer_token(authorization)
 
-    # Prefer Bearer token when present (API key or Clerk JWT)
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization.split(" ", 1)[1].strip()
+    if has_bearer:
         if not token:
             raise HTTPException(status_code=401, detail="Empty bearer token")
 
-        # Workspace API keys: mtw_...
         if token.startswith("mtw_"):
             if (
                 cached_principal is not None
@@ -316,11 +362,8 @@ def get_current_principal(
             found = lookup_api_key(db, token)
             if found is None:
                 raise HTTPException(status_code=401, detail="Invalid API key")
-            _key, ws, user = found
-            # lookup_api_key stages last_used_at on the request session as a
-            # side effect; discard it so this dependency performs no write.
-            # The touch is deferred to a background task with its own session.
-            key_id = _key.id
+            key_row, ws, user = found
+            key_id = key_row.id
             try:
                 db.rollback()
             except Exception:  # noqa: BLE001 - rollback is best-effort cleanup
@@ -330,17 +373,7 @@ def get_current_principal(
             ):
                 background_tasks.add_task(_touch_api_key_last_used, key_id)
                 request.state._api_key_touched = True
-            principal = AuthPrincipal(
-                user=user,
-                is_internal=False,
-                email=user.email if user else f"apikey@{ws.id}",
-                api_key_workspace_id=ws.id,
-                # Honor the key's stored role so keys can be least-privileged.
-                # Fail closed to "viewer" if the role is missing/unrecognized.
-                role_hint=_api_key_role(_key),
-                api_key_id=key_id,
-                api_key_user_id=user.id if user else None,
-            )
+            principal = _principal_from_api_key(key_row, ws, user, include_user=True)
             request.state.auth_principal = principal
             return principal
 
@@ -357,22 +390,8 @@ def get_current_principal(
                     status_code=401,
                     detail="Bearer auth requires Clerk configuration or an mtw_ API key",
                 )
-            payload = verify_clerk_token(token, settings)
-            clerk_user_id = str(payload.get("sub") or "")
-            if not clerk_user_id:
-                raise HTTPException(status_code=401, detail="Token missing subject")
-            email = (
-                payload.get("email")
-                or payload.get("primary_email")
-                or f"{clerk_user_id}@users.clerk.local"
-            )
-            if isinstance(email, list):
-                email = email[0] if email else f"{clerk_user_id}@users.clerk.local"
-            email = str(email)
-        # Read-only: resolve an existing user without writing. First-login
-        # provisioning (upsert + default workspace) is deferred to a
-        # background task with its own session, or to an explicit
-        # sync_clerk_principal() call where the row is needed immediately.
+            clerk_user_id, email = _clerk_identity_from_token(token, settings)
+
         user = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
         if user is None:
             if background_tasks is not None:
@@ -395,13 +414,7 @@ def get_current_principal(
         request.state.auth_principal = principal
         return principal
 
-    # Dev / smoke internal token. The configured token must be non-empty:
-    # comparing an absent header ("") against an empty configured token would
-    # authenticate every unauthenticated request (see get_settings guard).
-    if settings.internal_api_token and hmac.compare_digest(
-        (x_internal_token or "").encode("utf-8"),
-        settings.internal_api_token.encode("utf-8"),
-    ):
+    if is_valid_internal_token(x_internal_token, settings):
         principal = AuthPrincipal(
             user=None, is_internal=True, email="internal@local", role_hint="owner"
         )
@@ -519,9 +532,8 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
     missing/invalid credentials; route dependencies remain authoritative.
     """
     settings = get_settings()
-    authorization = request.headers.get("authorization")
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization.split(" ", 1)[1].strip()
+    has_bearer, token = _extract_bearer_token(request.headers.get("authorization"))
+    if has_bearer:
         if not token:
             return None
         if token.startswith("mtw_"):
@@ -536,16 +548,7 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
                 found = lookup_api_key(session, token)
                 if found is None:
                     return None
-                _key, ws, user = found
-                return AuthPrincipal(
-                    user=None,
-                    is_internal=False,
-                    email=user.email if user else f"apikey@{ws.id}",
-                    api_key_workspace_id=ws.id,
-                    role_hint=_api_key_role(_key),
-                    api_key_id=_key.id,
-                    api_key_user_id=user.id if user else None,
-                )
+                return _principal_from_api_key(*found, include_user=False)
             except Exception:  # noqa: BLE001
                 return None
             finally:
@@ -557,30 +560,11 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
         if not clerk_configured(settings):
             return None
         try:
-            payload = verify_clerk_token(token, settings)
+            clerk_user_id, email = _clerk_identity_from_token(token, settings)
         except HTTPException:
             return None
-        clerk_user_id = str(payload.get("sub") or "")
-        if not clerk_user_id:
-            return None
-        email = (
-            payload.get("email")
-            or payload.get("primary_email")
-            or f"{clerk_user_id}@users.clerk.local"
-        )
-        if isinstance(email, list):
-            email = email[0] if email else f"{clerk_user_id}@users.clerk.local"
-        return AuthPrincipal(
-            user=None,
-            is_internal=False,
-            clerk_user_id=clerk_user_id,
-            email=str(email),
-        )
+        return AuthPrincipal(user=None, is_internal=False, clerk_user_id=clerk_user_id, email=email)
 
-    x_internal_token = request.headers.get("x-internal-token") or ""
-    if settings.internal_api_token and hmac.compare_digest(
-        x_internal_token.encode("utf-8"),
-        settings.internal_api_token.encode("utf-8"),
-    ):
+    if is_valid_internal_token(request.headers.get("x-internal-token"), settings):
         return AuthPrincipal(user=None, is_internal=True, email="internal@local", role_hint="owner")
     return None

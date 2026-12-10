@@ -376,25 +376,7 @@ def main() -> None:
 
     while _running:
         try:
-            release_expired_logic()
-
-            # Recover stuck runs, outbox messages, and webhooks before scheduling new ones
-            with SessionLocal() as db:
-                reaped = reap_stuck_runs(db)
-                if reaped:
-                    logger.warning("reaped_stuck_runs count=%d", reaped)
-                reaped_outbox = reap_stuck_outbox_messages(db)
-                if reaped_outbox:
-                    logger.warning("reaped_stuck_outbox count=%d", reaped_outbox)
-                reaped_webhooks = reap_stuck_webhook_deliveries(db)
-                if reaped_webhooks:
-                    logger.warning("reaped_stuck_webhooks count=%d", reaped_webhooks)
-                recovered_ai = recover_stale_ai_enrichments(db)
-                if recovered_ai:
-                    logger.warning("recovered_stale_ai_enrichments count=%d", recovered_ai)
-
-            jobs = claim_due_monitors(settings.scheduler_batch_size)
-            _enqueue_batch(jobs)
+            run_once()
         except Exception:  # noqa: BLE001
             logger.exception("scheduler_loop_error")
         time.sleep(settings.scheduler_poll_seconds)

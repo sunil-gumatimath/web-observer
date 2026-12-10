@@ -19,19 +19,6 @@ const LINKED_GROUP_SRC = String.raw`\[((?:${IMG_TOKEN_SRC})(?:\s|"[^"]*")?)+\]\(
 const GROUP_Y = new RegExp(LINKED_GROUP_SRC, "y");
 const TOKEN_Y = new RegExp(IMG_TOKEN_SRC, "y");
 
-/** Resolve a (possibly relative) image URL against the monitored page URL. */
-export function resolveImageUrl(src: string, baseUrl?: string): string | null {
-  // Explicit allow-list — never render javascript:/blob:/data:text etc.
-  if (/^data:image\//i.test(src)) return src;
-  try {
-    if (/^https?:\/\//i.test(src)) return src;
-    if (!baseUrl) return null;
-    return new URL(src, baseUrl).toString();
-  } catch {
-    return null;
-  }
-}
-
 /**
  * Base URL used to resolve relative asset paths inside a repo README.
  *

@@ -201,18 +201,24 @@ class Settings(BaseSettings):
     stripe_price_business: str | None = None
     stripe_price_enterprise: str | None = None
 
-    # Deprecated Browser Rendering failover settings. Edge Chromium cannot
-    # currently be pinned to the DNS answers validated by the Worker, so the
-    # backend never uses this optional path even when these values are set.
-    cloudflare_browser_url: str | None = None
-    cloudflare_browser_token: str | None = None
-
     # Cloudflare URL Scanner / Radar (optional, Phase 9 "security_scan" mode).
     # A free API token with URL Scanner permissions
     # (My Profile -> API Tokens) unlocks the mode; empty = mode errors
     # cleanly at check time instead of failing at import.
     cloudflare_account_id: str | None = None
     cloudflare_urlscanner_token: str | None = None
+
+    @property
+    def cors_origin_list(self) -> list[str]:
+        """Explicit allowed origins parsed from ``CORS_ORIGINS`` + ``FRONTEND_URL``."""
+        import re
+
+        raw = (self.cors_origins or "").strip()
+        origins = [o.strip() for o in re.split(r"[,\s]+", raw) if o.strip()] if raw else []
+        frontend = (self.frontend_url or "").strip()
+        if frontend and frontend not in origins:
+            origins.append(frontend)
+        return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]
 
     @property
     def is_development(self) -> bool:

@@ -98,11 +98,19 @@ async function authHeaders(): Promise<Record<string, string>> {
 
 const FETCH_TIMEOUT_MS = 30_000;
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const headers = await authHeaders();
+async function fetchCore<T>(
+  path: string,
+  opts?: {
+    init?: RequestInit;
+    authenticated?: boolean;
+    asBlob?: boolean;
+    preserveRawBody?: boolean;
+  },
+): Promise<T> {
+  const { init, authenticated = true, asBlob = false } = opts ?? {};
+  const headers = authenticated ? await authHeaders() : undefined;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  // Honour caller abort if provided
   const parentSignal = init?.signal;
   let onParentAbort: (() => void) | undefined;
   if (parentSignal) {
@@ -119,14 +127,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     res = await fetch(`${config.apiBaseUrl}${path}`, {
       ...init,
       signal: controller.signal,
-      headers: {
-        ...headers,
-        ...(init?.headers ?? {}),
-      },
+      ...(headers ? { headers: { ...headers, ...(init?.headers ?? {}) } } : {}),
       cache: "no-store",
     });
   } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
+    if (authenticated && err instanceof Error && err.name === "AbortError") {
       if (parentSignal?.aborted) throw err;
       throw new ApiError(0, `Request timed out after ${FETCH_TIMEOUT_MS / 1000}s: ${path}`, {
         detail: "timeout",
@@ -148,8 +153,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     return undefined as T;
   }
 
+  if (res.ok && asBlob) {
+    return (await res.blob()) as T;
+  }
+
   const text = await res.text();
-  let body: unknown = null;
+  let body: unknown = authenticated && !asBlob ? null : text;
   if (text) {
     try {
       body = JSON.parse(text);
@@ -160,7 +169,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
   if (!res.ok) {
     const message =
-      typeof body === "object" && body && "detail" in body
+      authenticated && typeof body === "object" && body && "detail" in body
         ? JSON.stringify((body as { detail: unknown }).detail)
         : res.statusText;
     throw new ApiError(res.status, message, body);
@@ -169,56 +178,15 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body as T;
 }
 
-/**
- * Authenticated binary fetch for exports. Uses the same authHeaders() as every
- * other API call so window.open()-style URLs (which cannot carry the Clerk
- * Bearer token or the dev X-Internal-Token) are never used for protected data.
- */
-async function requestBlob(path: string): Promise<Blob> {
-  const headers = await authHeaders();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  let res: Response;
-  try {
-    res = await fetch(`${config.apiBaseUrl}${path}`, {
-      headers,
-      signal: controller.signal,
-      cache: "no-store",
-    });
-  } catch (err) {
-    if (err instanceof Error && err.name === "AbortError") {
-      throw new ApiError(
-        0,
-        `Request timed out after ${FETCH_TIMEOUT_MS / 1000}s: ${path}`,
-        { detail: "timeout" },
-      );
-    }
-    throw new ApiError(
-      0,
-      err instanceof Error ? err.message : `Network error calling ${path}`,
-      { detail: "network_error" },
-    );
-  } finally {
-    clearTimeout(timer);
-  }
+const request = <T>(path: string, init?: RequestInit): Promise<T> =>
+  fetchCore<T>(path, { init, authenticated: true });
 
-  if (!res.ok) {
-    const text = await res.text();
-    let body: unknown = text;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      /* raw text */
-    }
-    const message =
-      typeof body === "object" && body && "detail" in body
-        ? JSON.stringify((body as { detail: unknown }).detail)
-        : res.statusText;
-    throw new ApiError(res.status, message, body);
-  }
+/** Authenticated binary fetch for exports (passes bearer / internal token). */
+const requestBlob = (path: string): Promise<Blob> =>
+  fetchCore<Blob>(path, { authenticated: true, asBlob: true });
 
-  return res.blob();
-}
+const encodePathSegments = (path: string) =>
+  path.split("/").map((seg) => encodeURIComponent(seg)).join("/");
 
 /**
  * Brand/logo asset URL for re-hosted monitor images (served via the public
@@ -232,23 +200,12 @@ export function brandAssetUrl(path: string | null | undefined): string | null {
   if (path.startsWith("/")) {
     return `${config.apiBaseUrl}${path}`;
   }
-  // The object key is a path with slashes; encoding each segment (not the whole
-  // string) preserves them so the /api/v1/public/assets/{object_key:path} route
-  // resolves correctly.
-  const encoded = path
-    .split("/")
-    .map((seg) => encodeURIComponent(seg))
-    .join("/");
-  return `${config.apiBaseUrl}/api/v1/public/assets/${encoded}`;
+  return `${config.apiBaseUrl}/api/v1/public/assets/${encodePathSegments(path)}`;
 }
 
 /**
- * Screenshot object URL. When NEXT_PUBLIC_SCREENSHOT_CDN_URL is set (the R2
- * custom domain, e.g. https://screenshots.example.com), screenshot blobs load
- * straight from the CDN instead of proxying bytes through the API — the
- * screenshots bucket is public-by-key, not public-by-content. Empty or unset
- * base falls back to the regular public-assets proxy, which works for local
- * storage and when no dedicated bucket exists.
+ * Screenshot object URL. Uses NEXT_PUBLIC_SCREENSHOT_CDN_URL when configured,
+ * otherwise falls back to signedUrl or the regular public-assets proxy.
  */
 export function screenshotUrl(
   path: string | null | undefined,
@@ -258,11 +215,7 @@ export function screenshotUrl(
   if (base && path) {
     if (path.startsWith("http://") || path.startsWith("https://")) return path;
     if (!path.startsWith("/")) {
-      const encoded = path
-        .split("/")
-        .map((seg) => encodeURIComponent(seg))
-        .join("/");
-      return `${base}/${encoded}`;
+      return `${base}/${encodePathSegments(path)}`;
     }
   }
   if (signedUrl) return brandAssetUrl(signedUrl);
@@ -270,37 +223,31 @@ export function screenshotUrl(
 }
 
 /** GET helper for endpoints that must NOT attach API auth (public share/invite). */
-async function publicGet<T>(path: string): Promise<T> {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
-  let res: Response;
-  try {
-    res = await fetch(`${config.apiBaseUrl}${path}`, {
-      signal: controller.signal,
-      cache: "no-store",
-    });
-  } catch (err) {
-    throw new ApiError(
-      0,
-      err instanceof Error ? err.message : `Network error calling ${path}`,
-      { detail: "network_error" },
-    );
-  } finally {
-    clearTimeout(timer);
+const publicGet = <T>(path: string): Promise<T> =>
+  fetchCore<T>(path, { authenticated: false });
+
+type WorkspaceInfo = {
+  id: string;
+  name: string;
+  digest_cadence: string;
+  digest_hour_utc: number;
+  ai_summaries_enabled: boolean;
+  plan?: string;
+  plan_status?: string;
+};
+
+function runLogQuery(opts?: RunLogFilters, format?: ExportFormat): string {
+  const q = new URLSearchParams();
+  if (format) q.set("format", format);
+  if (opts?.monitorId) q.set("monitor_id", opts.monitorId);
+  if (opts?.outcome && opts.outcome !== "all") q.set("outcome", opts.outcome);
+  if (opts?.from) q.set("date_from", opts.from);
+  if (opts?.to) q.set("date_to", opts.to);
+  if (!format) {
+    if (opts?.limit) q.set("limit", String(opts.limit));
+    if (opts?.offset) q.set("offset", String(opts.offset));
   }
-  if (!res.ok) {
-    const text = await res.text();
-    let body: unknown = text;
-    try {
-      body = JSON.parse(text);
-    } catch {
-      /* raw text */
-    }
-    throw new ApiError(res.status, res.statusText, body);
-  }
-  if (res.status === 204) return undefined as T;
-  const body = await res.json();
-  return body as T;
+  return q.toString();
 }
 
 export const api = {
@@ -394,18 +341,8 @@ export const api = {
   getRun: (workspaceId: string, runId: string) =>
     request<MonitorRunLog>(`/api/v1/workspaces/${workspaceId}/runs/${runId}`),
 
-  getRunDetail: (workspaceId: string, runId: string) =>
-    request<MonitorRunLog>(`/api/v1/workspaces/${workspaceId}/runs/${runId}`),
-
   listRunLogs: (workspaceId: string, opts?: RunLogFilters) => {
-    const q = new URLSearchParams();
-    if (opts?.monitorId) q.set("monitor_id", opts.monitorId);
-    if (opts?.outcome && opts.outcome !== "all") q.set("outcome", opts.outcome);
-    if (opts?.from) q.set("date_from", opts.from);
-    if (opts?.to) q.set("date_to", opts.to);
-    if (opts?.limit) q.set("limit", String(opts.limit));
-    if (opts?.offset) q.set("offset", String(opts.offset));
-    const qs = q.toString();
+    const qs = runLogQuery(opts);
     return request<RunLogPage>(
       `/api/v1/workspaces/${workspaceId}/runs${qs ? `?${qs}` : ""}`,
     );
@@ -416,17 +353,10 @@ export const api = {
     workspaceId: string,
     opts?: RunLogFilters,
     format: ExportFormat = "csv",
-  ) => {
-    const q = new URLSearchParams();
-    q.set("format", format);
-    if (opts?.monitorId) q.set("monitor_id", opts.monitorId);
-    if (opts?.outcome && opts.outcome !== "all") q.set("outcome", opts.outcome);
-    if (opts?.from) q.set("date_from", opts.from);
-    if (opts?.to) q.set("date_to", opts.to);
-    return requestBlob(
-      `/api/v1/workspaces/${workspaceId}/export/runs?${q.toString()}`,
-    );
-  },
+  ) =>
+    requestBlob(
+      `/api/v1/workspaces/${workspaceId}/export/runs?${runLogQuery(opts, format)}`,
+    ),
 
   /** Authenticated monitor export blob (CSV or JSON). */
   exportMonitors: (workspaceId: string, format: ExportFormat = "csv") =>
@@ -511,15 +441,7 @@ export const api = {
     ),
 
   getWorkspace: (workspaceId: string) =>
-    request<{
-      id: string;
-      name: string;
-      digest_cadence: string;
-      digest_hour_utc: number;
-      ai_summaries_enabled: boolean;
-      plan?: string;
-      plan_status?: string;
-    }>(`/api/v1/workspaces/${workspaceId}`),
+    request<WorkspaceInfo>(`/api/v1/workspaces/${workspaceId}`),
 
   updateWorkspace: (
     workspaceId: string,
@@ -530,14 +452,7 @@ export const api = {
       ai_summaries_enabled?: boolean;
     },
   ) =>
-    request<{
-      id: string;
-      name: string;
-      digest_cadence: string;
-      digest_hour_utc: number;
-      ai_summaries_enabled: boolean;
-      plan?: string;
-    }>(`/api/v1/workspaces/${workspaceId}`, {
+    request<WorkspaceInfo>(`/api/v1/workspaces/${workspaceId}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),

@@ -1,7 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" fill="none" role="img" aria-label="Web Observer">
-  <title>Web Observer</title>
-  <rect x="2" y="2" width="60" height="60" rx="16" fill="#0f1011" stroke="#23252a" stroke-width="1.5"/>
-  <rect x="2.5" y="2.5" width="59" height="59" rx="15.5" stroke="#ffffff" stroke-opacity="0.08"/>
-  <path d="M19 20 L31 32 L19 44" stroke="#828fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M36 43 H47" stroke="#34d399" stroke-width="5" stroke-linecap="round"/>
-</svg>

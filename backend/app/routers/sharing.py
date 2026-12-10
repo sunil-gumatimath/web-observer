@@ -70,14 +70,6 @@ AdminWs = Annotated[Workspace, Depends(require_role("admin"))]
 router = APIRouter(prefix="/api/v1", tags=["sharing"])
 
 
-def _new_share_url(token: str) -> str:
-    return f"/share/{token}"
-
-
-def _new_invite_url(token: str) -> str:
-    return f"/invite/{token}"
-
-
 # ---------------------------------------------------------------------------
 # Public read-only share links
 # ---------------------------------------------------------------------------
@@ -129,7 +121,7 @@ def create_share_link(
         id=row.id,
         monitor_id=row.monitor_id,
         token=token,
-        url=_new_share_url(token),
+        url=f"/share/{token}",
         enabled=row.enabled,
         expires_at=row.expires_at,
         created_at=row.created_at,
@@ -235,23 +227,7 @@ def get_public_share(request: Request, token: str, db: Db) -> PublicShareOut:
         .limit(50)
     ).all()
 
-    alerts: list[PublicShareAlertOut] = []
-    for ev in events:
-        alerts.append(
-            PublicShareAlertOut(
-                id=ev.id,
-                change_category=ev.change_category,
-                title=ev.title,
-                impact=ev.impact,
-                confidence=ev.confidence,
-                ai_summary=ev.ai_summary,
-                diff_summary=ev.diff_summary,
-                diff=None,
-                new_hash=ev.new_hash,
-                previous_hash=ev.previous_hash,
-                created_at=ev.created_at,
-            )
-        )
+    alerts = [PublicShareAlertOut.model_validate(ev) for ev in events]
 
     return PublicShareOut(
         monitor=PublicShareMonitorOut(
@@ -327,7 +303,7 @@ def create_invite(
     return WorkspaceInviteOut(
         id=row.id,
         token=token,
-        url=_new_invite_url(token),
+        url=f"/invite/{token}",
         role=row.role,
         max_uses=row.max_uses,
         use_count=row.use_count,
@@ -413,6 +389,18 @@ def preview_invite(request: Request, token: str, db: Db) -> dict:
     }
 
 
+def _redeem_result(
+    db: Session, workspace_id: uuid.UUID, role: str, workspace: Workspace | None = None
+) -> WorkspaceInviteRedeemOut:
+    ws = workspace or db.get(Workspace, workspace_id)
+    return WorkspaceInviteRedeemOut(
+        workspace_id=workspace_id,
+        workspace_name=ws.name if ws else "the workspace",
+        role=role,
+        message="You've joined the workspace.",
+    )
+
+
 @router.post("/invites/{token}/redeem", response_model=WorkspaceInviteRedeemOut)
 @limiter.limit("10/minute")
 def redeem_invite(
@@ -451,13 +439,7 @@ def redeem_invite(
         )
     )
     if existing is not None:
-        workspace = db.get(Workspace, row.workspace_id)
-        return WorkspaceInviteRedeemOut(
-            workspace_id=row.workspace_id,
-            workspace_name=workspace.name if workspace else "the workspace",
-            role=row.role,
-            message="You've joined the workspace.",
-        )
+        return _redeem_result(db, row.workspace_id, row.role)
 
     # Claim a use atomically so concurrent redeems cannot overshoot max_uses.
     # The conditional UPDATE re-evaluates `use_count < max_uses` against the
@@ -488,13 +470,7 @@ def redeem_invite(
     )
     if existing is not None:
         db.rollback()
-        workspace = db.get(Workspace, row.workspace_id)
-        return WorkspaceInviteRedeemOut(
-            workspace_id=row.workspace_id,
-            workspace_name=workspace.name if workspace else "the workspace",
-            role=row.role,
-            message="You've joined the workspace.",
-        )
+        return _redeem_result(db, row.workspace_id, row.role)
 
     # Lock the workspace row so concurrent redemptions serialize the seat count.
     workspace = db.scalar(
@@ -518,12 +494,7 @@ def redeem_invite(
         )
     )
     db.commit()
-    return WorkspaceInviteRedeemOut(
-        workspace_id=row.workspace_id,
-        workspace_name=workspace.name if workspace else "the workspace",
-        role=row.role,
-        message="You've joined the workspace.",
-    )
+    return _redeem_result(db, row.workspace_id, row.role, workspace=workspace)
 
 
 # ---------------------------------------------------------------------------
@@ -553,12 +524,8 @@ def _share_token_allows_screenshot(
     )
     if row is None or not getattr(row, "enabled", False):
         return False
-    expires_at = getattr(row, "expires_at", None)
-    if expires_at is not None:
-        if expires_at.tzinfo is None:
-            expires_at = expires_at.replace(tzinfo=UTC)
-        if expires_at < datetime.now(UTC):
-            return False
+    if _is_expired(getattr(row, "expires_at", None), datetime.now(UTC)):
+        return False
     return getattr(row, "monitor_id", None) == monitor_id
 
 

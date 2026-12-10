@@ -8,7 +8,6 @@ import hmac
 import io
 import json
 import logging
-import re
 import time
 import uuid
 from collections import deque
@@ -21,6 +20,7 @@ import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import func, select
+from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
@@ -193,13 +193,11 @@ class PlanCheckoutBody(BaseModel):
 def _allowed_redirect_origins(settings: Any) -> set[str]:
     """Explicit frontend origins allowed for Stripe Checkout redirects."""
     raw = (getattr(settings, "cors_origins", "") or "").strip()
-    origins = [o.strip().rstrip("/").lower() for o in re.split(r"[,\s]+", raw) if o.strip()]
+    origins = [o.strip().rstrip("/").lower() for o in raw.replace(",", " ").split() if o.strip()]
     frontend = (getattr(settings, "frontend_url", None) or "").strip().rstrip("/").lower()
     if frontend and frontend not in origins:
         origins.append(frontend)
-    if not origins:
-        return {"http://localhost:3000", "http://127.0.0.1:3000"}
-    return set(origins)
+    return set(origins) or {"http://localhost:3000", "http://127.0.0.1:3000"}
 
 
 def _validate_checkout_url(url: str, *, field_name: str, allowed_origins: set[str]) -> str:
@@ -632,6 +630,47 @@ def bulk_import_monitors(
     }
 
 
+def _monitor_export_row(m: Monitor, *, for_csv: bool) -> dict[str, Any]:
+    tags_val = getattr(m, "tags", None)
+    ignore_sel_val = getattr(m, "ignore_selectors", None)
+    ignore_rx_val = getattr(m, "ignore_regexes", None)
+    alert_cfg_val = getattr(m, "alert_config", None)
+    req_body = getattr(m, "request_body", None)
+    return {
+        "id": str(m.id),
+        "name": m.name,
+        "url": m.url,
+        "mode": m.mode,
+        "css_selector": (m.css_selector or "") if for_csv else m.css_selector,
+        "wait_selector": (m.wait_selector or "") if for_csv else m.wait_selector,
+        "schedule_interval_minutes": m.schedule_interval_minutes,
+        "timezone": getattr(m, "timezone", None) or "UTC",
+        "enabled": m.enabled,
+        "js_required": m.js_required,
+        "screenshots_enabled": bool(getattr(m, "screenshots_enabled", False)),
+        "http_method": getattr(m, "http_method", None) or "GET",
+        "request_body": (json.dumps(req_body) if req_body is not None else "")
+        if for_csv
+        else req_body,
+        "watch_note": (getattr(m, "watch_note", None) or "")
+        if for_csv
+        else getattr(m, "watch_note", None),
+        "semantic_trigger": (getattr(m, "semantic_trigger", None) or "")
+        if for_csv
+        else getattr(m, "semantic_trigger", None),
+        "tags": (json.dumps(tags_val) if tags_val else "") if for_csv else tags_val,
+        "ignore_selectors": (json.dumps(ignore_sel_val) if ignore_sel_val else "")
+        if for_csv
+        else ignore_sel_val,
+        "ignore_regexes": (json.dumps(ignore_rx_val) if ignore_rx_val else "")
+        if for_csv
+        else ignore_rx_val,
+        "alert_config": (json.dumps(alert_cfg_val) if alert_cfg_val else "")
+        if for_csv
+        else alert_cfg_val,
+    }
+
+
 @router.get("/workspaces/{workspace_id}/export/monitors")
 def export_monitors(
     workspace_id: UUID,
@@ -643,7 +682,6 @@ def export_monitors(
     monitors = db.scalars(
         select(Monitor).where(Monitor.workspace_id == workspace_id).order_by(Monitor.created_at)
     ).all()
-    # Data export is an accountability-relevant read: record who exported.
     write_audit(
         db,
         workspace_id=workspace_id,
@@ -654,92 +692,43 @@ def export_monitors(
         meta={"format": format, "count": len(monitors)},
     )
     db.commit()
-    import json
 
     if format == "csv":
         buf = io.StringIO()
         w = csv.writer(buf)
-        w.writerow(
-            [
-                "id",
-                "name",
-                "url",
-                "mode",
-                "css_selector",
-                "wait_selector",
-                "schedule_interval_minutes",
-                "timezone",
-                "enabled",
-                "js_required",
-                "screenshots_enabled",
-                "http_method",
-                "request_body",
-                "watch_note",
-                "semantic_trigger",
-                "tags",
-                "ignore_selectors",
-                "ignore_regexes",
-                "alert_config",
-            ]
-        )
+        headers: list[str] | None = None
         for m in monitors:
-            tags_val = getattr(m, "tags", None)
-            ignore_sel_val = getattr(m, "ignore_selectors", None)
-            ignore_rx_val = getattr(m, "ignore_regexes", None)
-            alert_cfg_val = getattr(m, "alert_config", None)
+            row = _monitor_export_row(m, for_csv=True)
+            if headers is None:
+                headers = list(row.keys())
+                w.writerow(headers)
+            w.writerow([_csv_cell(row[h]) for h in headers])
+        if headers is None:
             w.writerow(
                 [
-                    _csv_cell(m.id),
-                    _csv_cell(m.name),
-                    _csv_cell(m.url),
-                    _csv_cell(m.mode),
-                    _csv_cell(m.css_selector or ""),
-                    _csv_cell(m.wait_selector or ""),
-                    _csv_cell(m.schedule_interval_minutes),
-                    _csv_cell(getattr(m, "timezone", None) or "UTC"),
-                    _csv_cell(m.enabled),
-                    _csv_cell(m.js_required),
-                    _csv_cell(bool(getattr(m, "screenshots_enabled", False))),
-                    _csv_cell(getattr(m, "http_method", None) or "GET"),
-                    _csv_cell(
-                        json.dumps(m.request_body)
-                        if getattr(m, "request_body", None) is not None
-                        else ""
-                    ),
-                    _csv_cell(getattr(m, "watch_note", None) or ""),
-                    _csv_cell(getattr(m, "semantic_trigger", None) or ""),
-                    _csv_cell(json.dumps(tags_val) if tags_val else ""),
-                    _csv_cell(json.dumps(ignore_sel_val) if ignore_sel_val else ""),
-                    _csv_cell(json.dumps(ignore_rx_val) if ignore_rx_val else ""),
-                    _csv_cell(json.dumps(alert_cfg_val) if alert_cfg_val else ""),
+                    "id",
+                    "name",
+                    "url",
+                    "mode",
+                    "css_selector",
+                    "wait_selector",
+                    "schedule_interval_minutes",
+                    "timezone",
+                    "enabled",
+                    "js_required",
+                    "screenshots_enabled",
+                    "http_method",
+                    "request_body",
+                    "watch_note",
+                    "semantic_trigger",
+                    "tags",
+                    "ignore_selectors",
+                    "ignore_regexes",
+                    "alert_config",
                 ]
             )
         return Response(content=buf.getvalue(), media_type="text/csv")
-    data = [
-        {
-            "id": str(m.id),
-            "name": m.name,
-            "url": m.url,
-            "mode": m.mode,
-            "css_selector": m.css_selector,
-            "wait_selector": m.wait_selector,
-            "schedule_interval_minutes": m.schedule_interval_minutes,
-            "timezone": getattr(m, "timezone", None) or "UTC",
-            "enabled": m.enabled,
-            "js_required": m.js_required,
-            "screenshots_enabled": bool(getattr(m, "screenshots_enabled", False)),
-            "http_method": getattr(m, "http_method", None) or "GET",
-            "request_body": getattr(m, "request_body", None),
-            "watch_note": getattr(m, "watch_note", None),
-            "semantic_trigger": getattr(m, "semantic_trigger", None),
-            "tags": getattr(m, "tags", None),
-            "ignore_selectors": getattr(m, "ignore_selectors", None),
-            "ignore_regexes": getattr(m, "ignore_regexes", None),
-            "alert_config": getattr(m, "alert_config", None),
-        }
-        for m in monitors
-    ]
-
+    data = [_monitor_export_row(m, for_csv=False) for m in monitors]
     return Response(content=json.dumps(data), media_type="application/json")
 
 
@@ -932,16 +921,7 @@ def create_key(
     )
     db.commit()
     db.refresh(row)
-    return ApiKeyCreated(
-        id=row.id,
-        name=row.name,
-        key_prefix=row.key_prefix,
-        role=row.role,
-        created_at=row.created_at,
-        last_used_at=row.last_used_at,
-        revoked_at=row.revoked_at,
-        raw_key=raw,
-    )
+    return ApiKeyCreated(**ApiKeyOut.model_validate(row).model_dump(), raw_key=raw)
 
 
 @router.delete("/workspaces/{workspace_id}/api-keys/{key_id}", status_code=204)
@@ -1113,8 +1093,6 @@ def retry_webhook_delivery(
             "message": f"Delivery is already {delivery.status}",
         }
 
-    from sqlalchemy import update as sa_update
-
     claimed = db.execute(
         sa_update(WebhookDelivery)
         .where(
@@ -1148,9 +1126,7 @@ def retry_webhook_delivery(
     try:
         deliver_webhook_message.send(str(delivery.id))
     except Exception:  # noqa: BLE001 - DB row is already pending; reaper/retry can recover
-        logging.getLogger(__name__).warning(
-            "webhook_retry_enqueue_failed delivery_id=%s", delivery.id, exc_info=True
-        )
+        logger.warning("webhook_retry_enqueue_failed delivery_id=%s", delivery.id, exc_info=True)
     return {
         "id": str(delivery.id),
         "status": "pending",
@@ -1221,6 +1197,18 @@ def _assert_not_last_owner(db: Db, workspace_id: UUID) -> None:
         raise HTTPException(status_code=400, detail="Cannot remove the last owner")
 
 
+def _get_membership(db: Session, workspace_id: UUID, user_id: UUID) -> WorkspaceMember:
+    membership = db.scalar(
+        select(WorkspaceMember).where(
+            WorkspaceMember.workspace_id == workspace_id,
+            WorkspaceMember.user_id == user_id,
+        )
+    )
+    if membership is None:
+        raise HTTPException(status_code=404, detail="Member not found")
+    return membership
+
+
 @router.patch("/workspaces/{workspace_id}/members/{user_id}")
 def update_member_role(
     workspace_id: UUID,
@@ -1232,14 +1220,7 @@ def update_member_role(
 ) -> MemberOut:
     if body.role not in ("owner", "admin", "member", "viewer"):
         raise HTTPException(status_code=400, detail="Invalid role")
-    membership = db.scalar(
-        select(WorkspaceMember).where(
-            WorkspaceMember.workspace_id == workspace_id,
-            WorkspaceMember.user_id == user_id,
-        )
-    )
-    if membership is None:
-        raise HTTPException(status_code=404, detail="Member not found")
+    membership = _get_membership(db, workspace_id, user_id)
     if membership.role == "owner" and body.role != "owner":
         _assert_not_last_owner(db, workspace_id)
     membership.role = body.role
@@ -1265,14 +1246,7 @@ def remove_member(
     principal: Principal,
     workspace: Workspace = Depends(require_role("owner")),
 ) -> None:
-    membership = db.scalar(
-        select(WorkspaceMember).where(
-            WorkspaceMember.workspace_id == workspace_id,
-            WorkspaceMember.user_id == user_id,
-        )
-    )
-    if membership is None:
-        raise HTTPException(status_code=404, detail="Member not found")
+    membership = _get_membership(db, workspace_id, user_id)
     if membership.role == "owner":
         _assert_not_last_owner(db, workspace_id)
     db.delete(membership)

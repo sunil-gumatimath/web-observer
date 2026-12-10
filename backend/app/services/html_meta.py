@@ -82,9 +82,8 @@ def _stable_url(value: str, base_url: str, *, keep_query: bool = False) -> str:
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))[:MAX_VALUE_CHARS]
 
 
-def _jsonld_types(html: str) -> list[str]:
+def _jsonld_types(tree: HTMLParser) -> list[str]:
     """Collect unique schema.org @type values without storing whole JSON-LD blobs."""
-    tree = HTMLParser(html or "")
     found: set[str] = set()
 
     def walk(node: object) -> None:
@@ -218,7 +217,7 @@ def extract_html_meta_items(html: str, final_url: str) -> list[str]:
     head_budget = MAX_TOTAL_ITEMS - len(items) - MAX_JSONLD_TYPES - MAX_SCRIPT_URLS
     items.extend(sorted(set(head_facts))[: max(head_budget, 0)])
 
-    for schema_type in _jsonld_types(html):
+    for schema_type in _jsonld_types(tree):
         items.append(f"jsonld type: {schema_type}")
 
     script_urls: set[str] = set()

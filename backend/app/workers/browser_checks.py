@@ -16,7 +16,7 @@ from app.services.browser_fetch import fetch_url_browser
 from app.services.domain_guard import _redis
 from app.services.fetcher import FetchResult
 from app.workers.broker import redis_broker  # noqa: F401
-from app.workers.run_guard import execute_monitored_run
+from app.workers.run_guard import execute_monitored_run, requeue_misrouted_run
 
 if TYPE_CHECKING:
     from sqlalchemy.orm import Session
@@ -41,14 +41,8 @@ def run_browser_check(run_id: str) -> None:
         if not needs_browser(monitor):
             from app.workers.checks import run_http_check
 
-            run.status = RunStatus.QUEUED.value
-            # Restart the reaper's QUEUED clock: the browser backlog this
-            # message waited in is gone, and the HTTP queue has its own, far
-            # tighter cutoff — the old queued_at would read as a stuck run.
-            run.queued_at = datetime.now(UTC)
             bounced[0] = True
-            db.commit()
-            run_http_check.send(run_id)
+            requeue_misrouted_run(db, run, run_http_check, run_id)
             return True
 
         # Daily browser-check quota per workspace, charged ONCE per run — not
@@ -199,7 +193,6 @@ def run_browser_check(run_id: str) -> None:
                     monitor_mode=monitor.mode,
                     timeout_seconds=max(monitor.timeout_seconds, 45),
                     max_response_bytes=monitor.max_response_bytes,
-                    respect_robots=False,
                     primary=fetch_url_browser,
                     primary_kwargs=primary_kwargs,
                     allow_provider_fallback=not is_scoped_page,
@@ -265,6 +258,62 @@ def _attach_screenshot_to_pending(db, change: ChangeEvent, screenshot_path: str)
     return len(pending)
 
 
+def _capture_and_store_screenshot(
+    monitor: Monitor,
+    *,
+    screenshot_path: str,
+    clip_selector: str | None,
+    max_height_px: int | None,
+    context_label: str,
+    context_id: str,
+    log_prefix: str = "",
+) -> bool:
+    from app.services.storage import put_bytes
+
+    try:
+        from app.services.visual import (
+            MAX_SCREENSHOT_BYTES,
+            capture_screenshot,
+            encode_bounded_screenshot,
+        )
+
+        cap = capture_screenshot(
+            monitor.url,
+            timeout_seconds=30,
+            full_page=True,
+            clip_selector=clip_selector,
+            wait_selector=getattr(monitor, "wait_selector", None),
+            ignore_selectors=getattr(monitor, "ignore_selectors", None),
+            allow_public_assets=True,
+            max_height_px=max_height_px,
+        )
+        encoded = encode_bounded_screenshot(cap.png_bytes)
+        if encoded is None:
+            logger.info(
+                "%sscreenshot_skipped_too_large monitor_id=%s %s=%s raw_bytes=%s limit=%s",
+                log_prefix,
+                monitor.id,
+                context_label,
+                context_id,
+                len(cap.png_bytes),
+                MAX_SCREENSHOT_BYTES,
+            )
+            return False
+        shot_data, shot_content_type = encoded
+        put_bytes(key=screenshot_path, data=shot_data, content_type=shot_content_type)
+        return True
+    except Exception as exc:  # noqa: BLE001 - screenshot is advisory
+        logger.warning(
+            "%sscreenshot_capture_failed monitor_id=%s %s=%s error=%s",
+            log_prefix,
+            monitor.id,
+            context_label,
+            context_id,
+            exc,
+        )
+        return False
+
+
 @dramatiq.actor(queue_name="browser_checks", max_retries=2, time_limit=120_000)
 def capture_alert_screenshot(change_event_id: str) -> None:
     """Capture a change-alert screenshot off the critical check path.
@@ -276,7 +325,7 @@ def capture_alert_screenshot(change_event_id: str) -> None:
     """
     from uuid import UUID
 
-    from app.services.storage import object_exists, put_bytes
+    from app.services.storage import object_exists
 
     try:
         change_uuid = UUID(str(change_event_id))
@@ -297,9 +346,6 @@ def capture_alert_screenshot(change_event_id: str) -> None:
             return
         screenshot_path = f"screenshots/{monitor.id}/{change.run_id}.png"
         if object_exists(screenshot_path):
-            # Reuse an existing capture: for visual mode it is the compared
-            # image; for other modes capture_run_screenshot may have already
-            # stored the screenshot for this run.
             updated = _attach_screenshot_to_pending(db, change, screenshot_path)
             logger.info(
                 "screenshot_reused change_id=%s outbox_updated=%s",
@@ -307,79 +353,33 @@ def capture_alert_screenshot(change_event_id: str) -> None:
                 updated,
             )
             return
-        try:
-            from app.services.visual import (
-                MAX_SCREENSHOT_BYTES,
-                MAX_SCREENSHOT_HEIGHT_PX,
-                capture_screenshot,
-                encode_bounded_screenshot,
-            )
+        from app.services.visual import MAX_SCREENSHOT_HEIGHT_PX
 
-            # For visual monitors css_selector IS the clip region — honour it
-            # so the attached screenshot matches the compared region. For other
-            # modes css_selector means something else (a list selector or a
-            # JSON path), so the full page is captured instead.
-            clip = monitor.css_selector if monitor.mode == "visual" else None
-            cap = capture_screenshot(
-                monitor.url,
-                timeout_seconds=30,
-                full_page=True,
-                clip_selector=clip,
-                wait_selector=getattr(monitor, "wait_selector", None),
-                ignore_selectors=getattr(monitor, "ignore_selectors", None),
-                allow_public_assets=True,
-                max_height_px=MAX_SCREENSHOT_HEIGHT_PX if monitor.mode != "visual" else None,
-            )
-            encoded = encode_bounded_screenshot(cap.png_bytes)
-            if encoded is None:
-                logger.info(
-                    "screenshot_skipped_too_large monitor_id=%s change_id=%s raw_bytes=%s limit=%s",
-                    monitor.id,
-                    change_event_id,
-                    len(cap.png_bytes),
-                    MAX_SCREENSHOT_BYTES,
-                )
-                return
-            shot_data, shot_content_type = encoded
-            put_bytes(
-                key=screenshot_path,
-                data=shot_data,
-                content_type=shot_content_type,
-            )
-        except Exception as exc:  # noqa: BLE001 - screenshot is advisory
-            logger.warning(
-                "screenshot_capture_failed monitor_id=%s change_id=%s error=%s",
-                monitor.id,
+        clip = monitor.css_selector if monitor.mode == "visual" else None
+        max_h = MAX_SCREENSHOT_HEIGHT_PX if monitor.mode != "visual" else None
+        if _capture_and_store_screenshot(
+            monitor,
+            screenshot_path=screenshot_path,
+            clip_selector=clip,
+            max_height_px=max_h,
+            context_label="change_id",
+            context_id=str(change_event_id),
+        ):
+            updated = _attach_screenshot_to_pending(db, change, screenshot_path)
+            logger.info(
+                "screenshot_captured change_id=%s outbox_updated=%s",
                 change_event_id,
-                exc,
+                updated,
             )
-            return
-        # Stitch the attachment into still-pending outbox payloads so the
-        # delivered notification carries the screenshot when it made it in
-        # time; already-sent messages keep their original payload.
-        updated = _attach_screenshot_to_pending(db, change, screenshot_path)
-        logger.info(
-            "screenshot_captured change_id=%s outbox_updated=%s",
-            change_event_id,
-            updated,
-        )
 
 
 @dramatiq.actor(queue_name="browser_checks", max_retries=2, time_limit=120_000)
 def capture_run_screenshot(run_id: str) -> None:
-    """Store a hero-preview screenshot for a finished non-visual browser run.
-
-    The monitor page header shows ``screenshots/{monitor_id}/{run_id}.png``
-    for the latest successful run when no brand hero exists — but nothing
-    stored a run-keyed screenshot for ``page_content`` monitors (only visual
-    runs and change-alert captures did). Enqueued after a browser-fetched run
-    completes; runs off the critical path like :func:`capture_alert_screenshot`
-    and is best-effort: failures are logged, never raised.
-    """
+    """Store a hero-preview screenshot for a finished non-visual browser run."""
     from uuid import UUID
 
     from app.models import MonitorRun
-    from app.services.storage import object_exists, put_bytes
+    from app.services.storage import object_exists
 
     try:
         run_uuid = UUID(str(run_id))
@@ -403,49 +403,15 @@ def capture_run_screenshot(run_id: str) -> None:
         screenshot_path = f"screenshots/{monitor.id}/{run.id}.png"
         if object_exists(screenshot_path):
             return
-        try:
-            from app.services.visual import (
-                MAX_SCREENSHOT_BYTES,
-                MAX_SCREENSHOT_HEIGHT_PX,
-                capture_screenshot,
-                encode_bounded_screenshot,
-            )
+        from app.services.visual import MAX_SCREENSHOT_HEIGHT_PX
 
-            cap = capture_screenshot(
-                monitor.url,
-                timeout_seconds=30,
-                full_page=True,
-                clip_selector=None,
-                wait_selector=getattr(monitor, "wait_selector", None),
-                ignore_selectors=getattr(monitor, "ignore_selectors", None),
-                allow_public_assets=True,
-                max_height_px=MAX_SCREENSHOT_HEIGHT_PX,
-            )
-            encoded = encode_bounded_screenshot(cap.png_bytes)
-            if encoded is None:
-                logger.info(
-                    "run_screenshot_skipped_too_large monitor_id=%s run_id=%s raw_bytes=%s limit=%s",
-                    monitor.id,
-                    run.id,
-                    len(cap.png_bytes),
-                    MAX_SCREENSHOT_BYTES,
-                )
-                return
-            shot_data, shot_content_type = encoded
-            put_bytes(
-                key=screenshot_path,
-                data=shot_data,
-                content_type=shot_content_type,
-            )
-            logger.info(
-                "run_screenshot_captured monitor_id=%s run_id=%s",
-                monitor.id,
-                run.id,
-            )
-        except Exception as exc:  # noqa: BLE001 - screenshot is advisory
-            logger.warning(
-                "run_screenshot_capture_failed monitor_id=%s run_id=%s error=%s",
-                monitor.id,
-                run.id,
-                exc,
-            )
+        if _capture_and_store_screenshot(
+            monitor,
+            screenshot_path=screenshot_path,
+            clip_selector=None,
+            max_height_px=MAX_SCREENSHOT_HEIGHT_PX,
+            context_label="run_id",
+            context_id=str(run.id),
+            log_prefix="run_",
+        ):
+            logger.info("run_screenshot_captured monitor_id=%s run_id=%s", monitor.id, run.id)

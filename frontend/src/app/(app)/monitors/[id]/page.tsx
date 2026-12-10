@@ -32,6 +32,7 @@ import {
 } from "@/lib/brand";
 import { relativeTime } from "@/lib/format";
 import { api, ApiError, screenshotUrl } from "@/lib/api";
+import { copyToClipboard } from "@/lib/use-copy-feedback";
 import { VALUE_HISTORY_MODES } from "@/lib/modes";
 import {
   isActiveRun,
@@ -750,9 +751,8 @@ function MonitorDetailInner() {
 
 	function copyShare() {
 		if (!shareUrl) return;
-		navigator.clipboard?.writeText(shareUrl).then(
-			() => setShareMsg("Copied to clipboard."),
-			() => setShareMsg(shareUrl),
+		void copyToClipboard(shareUrl).then((ok) =>
+			setShareMsg(ok ? "Copied to clipboard." : shareUrl),
 		);
 	}
 

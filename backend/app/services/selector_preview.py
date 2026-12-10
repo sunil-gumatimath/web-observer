@@ -132,7 +132,6 @@ def fetch_selector_preview(url: str, *, js_required: bool = False) -> SelectorPr
                     url,
                     timeout_seconds=PREVIEW_TIMEOUT_SECONDS,
                     max_response_bytes=PREVIEW_MAX_BYTES,
-                    allow_cf_failover=False,
                 )
             finally:
                 _JS_PREVIEW_SEMAPHORE.release()
@@ -141,7 +140,6 @@ def fetch_selector_preview(url: str, *, js_required: bool = False) -> SelectorPr
                 url,
                 timeout_seconds=PREVIEW_TIMEOUT_SECONDS,
                 max_response_bytes=PREVIEW_MAX_BYTES,
-                respect_robots=False,  # explicit user-driven preview, not crawling
             )
     except FetchError as exc:
         raise PreviewError(exc.code, exc.message) from exc

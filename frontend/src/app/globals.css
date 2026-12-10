@@ -542,21 +542,6 @@ pre.diff .del {
   animation: pulse-soft 1.6s ease-in-out infinite;
 }
 
-.hero-grid {
-  background: transparent;
-}
-
-kbd {
-  font-family: var(--font-mono);
-  font-size: var(--text-xs);
-  padding: 2px 5px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--hairline);
-  background: var(--surface-2);
-  color: var(--ink-subtle);
-  letter-spacing: 0.02em;
-}
-
 .monitor-create-page form label {
   color: var(--ink-muted);
   font-size: 0.875rem;

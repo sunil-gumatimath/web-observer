@@ -8,7 +8,7 @@ import pytest
 
 from app.config import Settings
 from app.services import ai_summary, subq
-from app.services.ai_summary import enrich_change, triage_change
+from app.services.ai_summary import enrich_change
 from app.services.subq import (
     SubQDecision,
     build_systemone_payload,
@@ -248,31 +248,3 @@ def test_enrich_change_subq_signal_with_llm_summary(monkeypatch: pytest.MonkeyPa
     assert enrichment.title == "Price increase on Pro tier"
     assert "Pro plan increased from $20 to $29" in enrichment.summary
     assert enrichment.tokens_used == 105  # SubQ (60) + LLM (45)
-
-
-def test_triage_change_with_subq(monkeypatch: pytest.MonkeyPatch) -> None:
-    s = Settings()
-    s.subq_enabled = True
-    s.subq_api_key = "test-subq-key"
-    monkeypatch.setattr(ai_summary, "get_settings", lambda: s)
-
-    fake_subq = SubQDecision(
-        is_noise=True,
-        noise_probability=0.88,
-        noise_reason="SubQ triage: routine noise/boilerplate",
-        category="other",
-        impact="low",
-        confidence=0.88,
-    )
-    monkeypatch.setattr(subq, "evaluate_subq_decision", lambda **_: fake_subq)
-
-    is_noise, reason = triage_change(
-        monitor_name="News",
-        url="https://example.com",
-        mode="page_content",
-        diff_text="+ updated timestamp",
-        watch_note="only product launches",
-        suggested_category="content",
-    )
-    assert is_noise is True
-    assert reason == "SubQ triage: routine noise/boilerplate"

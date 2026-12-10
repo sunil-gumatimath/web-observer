@@ -350,48 +350,44 @@ def has_previous_success(db: Session, monitor: Monitor) -> bool:
     )
 
 
-def _is_price_removal(db: Session, monitor: Monitor, error_code: str) -> bool:
-    """A vanished price counts as a content change once a baseline exists.
-
-    Kept boolean-operator-free so the ``no-boolean-in-except`` lint rule does
-    not fire on callers that use it from inside an ``except`` clause.
-    """
-    if error_code != "price_not_found":
-        return False
-    if monitor.mode != MODE_PRODUCT_PRICE:
-        return False
-    return has_previous_success(db, monitor)
-
-
-# Extraction error codes that mean "the list is empty now", not "the check
-# broke": a list_items selector that matches nothing, or a feed that parses but
-# publishes no entries.
+# Extraction error codes that mean a watched target or list vanished cleanly.
 _LIST_REMOVAL_CODES: frozenset[str] = frozenset({"selector_not_found", "no_items"})
 
 
-def _is_list_removal(db: Session, monitor: Monitor, error_code: str) -> bool:
-    """An emptied list counts as a change once a baseline exists.
+def _is_removal_after_baseline(
+    db: Session,
+    monitor: Monitor,
+    error_code: str,
+    *,
+    expected_code: str | frozenset[str],
+    allowed_modes: str | frozenset[str],
+) -> bool:
+    """Return True when *error_code* reflects an empty/removed item after baseline.
 
-    Covers a ``list_items`` selector that no longer matches
-    (``selector_not_found``) and an RSS/Atom feed that parses but publishes
-    zero entries (``no_items``): both are readable results ("everything was
-    removed"), not broken checks. Kept boolean-operator-free so the
-    ``no-boolean-in-except`` lint rule does not fire on callers that use it
-    from inside an ``except`` clause.
+    Kept boolean-operator-free so ``no-boolean-in-except`` does not fire when
+    called from an ``except ExtractionError`` handler.
     """
-    if error_code not in _LIST_REMOVAL_CODES:
+    if isinstance(expected_code, str):
+        if error_code != expected_code:
+            return False
+    elif error_code not in expected_code:
         return False
-    if monitor.mode not in EMPTY_LIST_IS_CHANGE_MODES:
+    if isinstance(allowed_modes, str):
+        if monitor.mode != allowed_modes:
+            return False
+    elif monitor.mode not in allowed_modes:
         return False
     return has_previous_success(db, monitor)
 
 
-def _is_json_field_removal(db: Session, monitor: Monitor, error_code: str) -> bool:
-    if error_code != "selector_not_found":
-        return False
-    if monitor.mode != MonitorMode.JSON_FIELD.value:
-        return False
-    return has_previous_success(db, monitor)
+def _is_list_removal(db: Session, monitor: Monitor, error_code: str) -> bool:
+    return _is_removal_after_baseline(
+        db,
+        monitor,
+        error_code,
+        expected_code=_LIST_REMOVAL_CODES,
+        allowed_modes=EMPTY_LIST_IS_CHANGE_MODES,
+    )
 
 
 def _mode_summary(mode: str, prev_text: str, new_text: str) -> str:
@@ -416,6 +412,37 @@ def _mode_summary(mode: str, prev_text: str, new_text: str) -> str:
     return short_summary(prev_text, new_text)
 
 
+def _fail_snapshot(
+    db: Session,
+    run: MonitorRun,
+    result: FetchResult,
+    error_code: str,
+    error_message: str,
+) -> tuple[Snapshot | None, str, str, list[str] | None, PipelineResult | None]:
+    # Fenced write: never blind-write FAILED over a run the reaper already claimed.
+    from app.workers.run_guard import fail_run
+
+    fail_run(
+        db,
+        run,
+        error_code,
+        error_message,
+        http_status=result.status_code,
+        latency_ms=result.latency_ms,
+    )
+    return (
+        None,
+        "",
+        "",
+        None,
+        PipelineResult(
+            status=RunStatus.FAILED.value,
+            error_code=error_code,
+            error_message=error_message,
+        ),
+    )
+
+
 def _extract_and_store_snapshot(
     db: Session,
     monitor: Monitor,
@@ -431,71 +458,35 @@ def _extract_and_store_snapshot(
     """
     if result.status_code >= 400:
         error_code = "http_client_error" if result.status_code < 500 else "http_server_error"
-        error_message = f"HTTP {result.status_code}"
-        # Fenced write: never blind-write FAILED over a run the reaper already
-        # claimed while this check was in flight.
-        from app.workers.run_guard import fail_run
-
-        fail_run(
-            db,
-            run,
-            error_code,
-            error_message,
-            http_status=result.status_code,
-            latency_ms=result.latency_ms,
-        )
-        return (
-            None,
-            "",
-            "",
-            None,
-            PipelineResult(
-                status=RunStatus.FAILED.value,
-                error_code=error_code,
-                error_message=error_message,
-            ),
-        )
+        return _fail_snapshot(db, run, result, error_code, f"HTTP {result.status_code}")
 
     try:
         normalized, items = extract_normalized(monitor, result, _include_rss_identity=True)
     except ExtractionError as exc:
-        # A vanished price is a *change* ("price removed"), not a broken check
-        # — but only once a baseline exists to differ from; otherwise there is
-        # nothing established to monitor yet and the run stays failed.
         # NOTE: keep boolean operators out of this handler (no-boolean-in-except).
-        if _is_price_removal(db, monitor, exc.code):
+        if _is_removal_after_baseline(
+            db,
+            monitor,
+            exc.code,
+            expected_code="price_not_found",
+            allowed_modes=MODE_PRODUCT_PRICE,
+        ):
             normalized = PRICE_REMOVED_MARKER
             items = None
         elif _is_list_removal(db, monitor, exc.code):
             normalized = ""
             items = []
-        elif _is_json_field_removal(db, monitor, exc.code):
+        elif _is_removal_after_baseline(
+            db,
+            monitor,
+            exc.code,
+            expected_code="selector_not_found",
+            allowed_modes=MonitorMode.JSON_FIELD.value,
+        ):
             normalized = JSON_FIELD_MISSING_MARKER
             items = None
         else:
-            error_code = exc.code
-            error_message = str(exc)
-            from app.workers.run_guard import fail_run
-
-            fail_run(
-                db,
-                run,
-                error_code,
-                error_message,
-                http_status=result.status_code,
-                latency_ms=result.latency_ms,
-            )
-            return (
-                None,
-                "",
-                "",
-                None,
-                PipelineResult(
-                    status=RunStatus.FAILED.value,
-                    error_code=error_code,
-                    error_message=error_message,
-                ),
-            )
+            return _fail_snapshot(db, run, result, exc.code, str(exc))
 
     empty_list_after_baseline = (
         monitor.mode in EMPTY_LIST_IS_CHANGE_MODES
@@ -522,27 +513,7 @@ def _extract_and_store_snapshot(
         else:
             error_code = "extraction_failed"
             error_message = "Extracted content was empty"
-        from app.workers.run_guard import fail_run
-
-        fail_run(
-            db,
-            run,
-            error_code,
-            error_message,
-            http_status=result.status_code,
-            latency_ms=result.latency_ms,
-        )
-        return (
-            None,
-            "",
-            "",
-            None,
-            PipelineResult(
-                status=RunStatus.FAILED.value,
-                error_code=error_code,
-                error_message=error_message,
-            ),
-        )
+        return _fail_snapshot(db, run, result, error_code, error_message)
 
     # List modes are compared as sets; preserve their display order in the
     # snapshot while making the fast-path hash use the same set semantics.
@@ -685,7 +656,7 @@ def _detect_change(
     # started, followed by the reaper marking it "stuck in running".
     if prev is None or prev.content_hash is None:
         if not _finish_early_run(db, monitor, run):
-            return _reaped_result(run)
+            return _reaped_result()
         return PipelineResult(status=run.status, content_hash=digest, is_baseline=True)
 
     ctx.prev_run = prev
@@ -739,7 +710,7 @@ def _detect_change(
 
     if prev.content_hash == digest or lists_unchanged:
         if not _finish_early_run(db, monitor, run):
-            return _reaped_result(run)
+            return _reaped_result()
         return PipelineResult(status=run.status, content_hash=digest, unchanged=True)
 
     # Detect preview truncation: no text_object_key or storage miss, and DB preview indicates truncation
@@ -765,7 +736,7 @@ def _detect_change(
             )
             if "Visual similar" in v_summary:
                 if not _finish_early_run(db, monitor, run):
-                    return _reaped_result(run)
+                    return _reaped_result()
                 return PipelineResult(status=run.status, content_hash=digest, unchanged=True)
             ctx.summary = v_summary
             ctx.diff_text = v_diff
@@ -937,6 +908,7 @@ def _create_change_event(
         db.flush()
         return change
 
+    suppressed_reason = getattr(ctx, "suppressed_reason", None)
     enrichment = enrich_change(
         workspace_id=monitor.workspace_id,
         monitor_name=monitor.name,
@@ -944,7 +916,7 @@ def _create_change_event(
         mode=monitor.mode,
         deterministic_summary=ctx.summary,
         diff_text=ctx.diff_text,
-        enabled=ai_enabled and provider_config_valid,
+        enabled=ai_enabled and provider_config_valid and not suppressed_reason,
         watch_note=watch_note,
         llm=llm_cfg,
         brand=getattr(monitor, "brand", None),
@@ -960,14 +932,14 @@ def _create_change_event(
     ctx.enrichment = enrichment
 
     # Conditional suppression overrides AI triage — treat as noise with reason
-    if getattr(ctx, "suppressed_reason", None):
+    if suppressed_reason:
         enrichment = AIEnrichment(
-            summary=format_conditional_summary(ctx.suppressed_reason),
+            summary=format_conditional_summary(suppressed_reason),
             category=getattr(enrichment, "category", None) or "other",
             provider=getattr(enrichment, "provider", "heuristic"),
             model=getattr(enrichment, "model", None),
             is_noise=True,
-            noise_reason=ctx.suppressed_reason,
+            noise_reason=suppressed_reason,
             tokens_used=getattr(enrichment, "tokens_used", 0),
             title=getattr(enrichment, "title", None),
             impact=getattr(enrichment, "impact", None),
@@ -981,9 +953,6 @@ def _create_change_event(
         # when a watch_note is present. Avoid a second LLM call.
         is_noise = bool(getattr(enrichment, "is_noise", False))
         triage_reason = getattr(enrichment, "noise_reason", None)
-    # Single-call enrichment (LLM or SubQ) already carries the triage decision.
-    # Do not call triage_change again here: with a SubQ gate that would spend a
-    # second decision call and let it overwrite the first result.
     if is_noise:
         # Preserve category/model but surface triage reason for inbox visibility.
         # If LLM already supplied a noise_reason, show it; otherwise generic.
@@ -1211,36 +1180,15 @@ def _queue_notifications(
 
 
 def _live_run_status(db: Session, run: MonitorRun) -> str | None:
-    """Re-read the run's status straight from the database.
+    """Re-read the run's status straight from the caller's database engine."""
+    from app.workers.run_guard import probe_live_run_state
 
-    The reaper may mark a run FAILED while its worker is still fetching;
-    without this fence the worker would commit SUCCEEDED over it afterwards
-    ("resurrecting" a dead run) and double-count outcomes.
-
-    The read deliberately goes through a *fresh* session: this transaction's
-    own flushed-but-uncommitted writes are invisible to other sessions, and
-    the fence must never treat this run's staged status as external news.
-
-    The probe is bound to the **caller's** engine, not to the global
-    ``app.db.SessionLocal``. ``SessionLocal`` is bound to the configured
-    ``DATABASE_URL``, which is a different database than the one the caller
-    is using whenever the caller runs against a test database - the probe
-    would then query (or fail to connect to) the wrong Postgres entirely.
-    """
-    from sqlalchemy.orm import Session as _Session
-
-    bind = db.get_bind()
-    # A session bound directly to a Connection would reuse this transaction;
-    # go through the Engine so the probe gets its own connection.
-    engine = getattr(bind, "engine", bind)
-
-    with _Session(bind=engine) as probe:
-        return probe.scalar(select(MonitorRun.status).where(MonitorRun.id == run.id))
+    return probe_live_run_state(db, run, strict=True, status_only=True)[0]
 
 
-def _reaped_result(run: MonitorRun) -> PipelineResult:
+def _reaped_result(status: str | None = None) -> PipelineResult:
     return PipelineResult(
-        status=RunStatus.FAILED.value,
+        status=status or RunStatus.FAILED.value,
         error_code="run_reaped",
         error_message="Run was reaped or superseded before results could commit.",
     )
@@ -1451,28 +1399,6 @@ def _store_visual_diff_overlay_by_ids(
         logger.debug("visual_diff_overlay_skipped run_id=%s error=%s", run_id, exc)
 
 
-def _store_visual_diff_overlay(
-    db: Session | None,
-    monitor: Monitor,
-    run: MonitorRun,
-    ctx: _ChangeContext,
-    new_png: bytes,
-    *,
-    prev_raw_key: str | None = None,
-) -> None:
-    if monitor.mode != "visual":
-        return
-    _store_visual_diff_overlay_by_ids(
-        db,
-        monitor_id=monitor.id,
-        run_id=run.id,
-        prev_snapshot_id=ctx.prev_snapshot_id,
-        prev_run_id=getattr(ctx.prev_run, "id", None),
-        new_png=new_png,
-        prev_raw_key=prev_raw_key,
-    )
-
-
 def apply_fetch_result(
     db: Session,
     *,
@@ -1492,11 +1418,7 @@ def apply_fetch_result(
             live_status,
         )
         db.rollback()
-        return PipelineResult(
-            status=live_status or RunStatus.FAILED.value,
-            error_code="run_reaped",
-            error_message="Run was reaped or superseded before results could commit.",
-        )
+        return _reaped_result(live_status)
     # Commit the check attempt independently so an in-pipeline failure
     # (HTTP >= 400, extraction error, empty extraction) whose fail_run() starts
     # with db.rollback() cannot wipe out the daily quota charge.
@@ -1560,19 +1482,11 @@ def apply_fetch_result(
                 live_status,
             )
             db.rollback()
-            return PipelineResult(
-                status=live_status or RunStatus.FAILED.value,
-                error_code="run_reaped",
-                error_message="Run was reaped or superseded before results could commit.",
-            )
+            return _reaped_result(live_status)
 
     if not _commit_terminal_success(db, run):
         db.rollback()
-        return PipelineResult(
-            status=(None if async_enrich else _live_run_status(db, run)) or RunStatus.FAILED.value,
-            error_code="run_reaped",
-            error_message="Run was reaped or superseded before results could commit.",
-        )
+        return _reaped_result(None if async_enrich else _live_run_status(db, run))
 
     if screenshots_enabled:
         _enqueue_alert_screenshot(change_id, monitor_id, monitor_mode)
@@ -1602,13 +1516,10 @@ def apply_fetch_result(
                         "ai_enrich_inline_notification_fallback_failed change_id=%s", change_id
                     )
     elif webhook_ids:
-        try:
-            from app.workers.webhooks import deliver_webhook_message
+        from app.workers.run_guard import dispatch_dramatiq
+        from app.workers.webhooks import deliver_webhook_message
 
-            for wid in webhook_ids:
-                deliver_webhook_message.send(str(wid))
-        except Exception:  # noqa: BLE001
-            logger.exception("webhook_enqueue_failed")
+        dispatch_dramatiq(deliver_webhook_message, webhook_ids, "webhook_enqueue_failed")
 
     if monitor_mode == "visual":
         _store_visual_diff_overlay_by_ids(

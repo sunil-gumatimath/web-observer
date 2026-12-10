@@ -4,14 +4,12 @@ from __future__ import annotations
 
 import json
 import uuid
-from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from fastapi import HTTPException
-from starlette.requests import Request
 
 from app.auth import AuthPrincipal
 from app.config import Settings, get_settings
@@ -28,18 +26,11 @@ from app.security.ssrf import (
 from app.services import browser_fetch as bf
 from app.services.domain_guard import domain_from_url
 from app.services.extract import ExtractionError, apply_ignore_regexes
+from tests.helpers import FakeDB, install_fake_playwright, make_request
 
 
-def _req(method: str = "POST", path: str = "/") -> Request:
-    return Request(
-        {
-            "type": "http",
-            "method": method,
-            "path": path,
-            "headers": [],
-            "client": ("127.0.0.1", 12345),
-        }
-    )
+def _req(method: str = "POST", path: str = "/"):
+    return make_request(method=method, path=path)
 
 
 # ---------------------------------------------------------------------------
@@ -98,13 +89,7 @@ def test_sse_concurrent_stream_cap_returns_429_when_exhausted(monkeypatch) -> No
     monkeypatch.setattr(monitors, "_get_monitor", lambda db, w, m: SimpleNamespace(id=m))
     monkeypatch.setattr(monitors, "_key_func", lambda req: key)
 
-    class _DB:
-        def rollback(self):
-            pass
-
-        def close(self):
-            pass
-
+    db = FakeDB()
     responses = []
     try:
         for _ in range(monitors.SSE_MAX_CONCURRENT_STREAMS):
@@ -112,7 +97,7 @@ def test_sse_concurrent_stream_cap_returns_429_when_exhausted(monkeypatch) -> No
                 _req("GET", "/events"),
                 ws_id,
                 mon_id,
-                _DB(),  # type: ignore[arg-type]
+                db,  # type: ignore[arg-type]
                 SimpleNamespace(id=ws_id),  # type: ignore[arg-type]
             )
             responses.append(resp)
@@ -122,7 +107,7 @@ def test_sse_concurrent_stream_cap_returns_429_when_exhausted(monkeypatch) -> No
                 _req("GET", "/events"),
                 ws_id,
                 mon_id,
-                _DB(),  # type: ignore[arg-type]
+                db,  # type: ignore[arg-type]
                 SimpleNamespace(id=ws_id),  # type: ignore[arg-type]
             )
         assert exc.value.status_code == 429
@@ -140,20 +125,14 @@ async def test_sse_slot_released_if_stream_never_iterated_or_waiter_fails(monkey
     monkeypatch.setattr(monitors, "_get_monitor", lambda db, w, m: SimpleNamespace(id=m))
     monkeypatch.setattr(monitors, "_key_func", lambda req: key)
 
-    class _DB:
-        def rollback(self):
-            pass
-
-        def close(self):
-            pass
-
+    db = FakeDB()
     try:
         # 1) Response returned, BackgroundTask runs without iterating body_iterator.
         resp = monitors.monitor_events(
             _req("GET", "/events"),
             ws_id,
             mon_id,
-            _DB(),  # type: ignore[arg-type]
+            db,  # type: ignore[arg-type]
             SimpleNamespace(id=ws_id),  # type: ignore[arg-type]
         )
         assert monitors._sse_active_streams.get(key) == 1
@@ -172,7 +151,7 @@ async def test_sse_slot_released_if_stream_never_iterated_or_waiter_fails(monkey
             _req("GET", "/events"),
             ws_id,
             mon_id,
-            _DB(),  # type: ignore[arg-type]
+            db,  # type: ignore[arg-type]
             SimpleNamespace(id=ws_id),  # type: ignore[arg-type]
         )
         assert monitors._sse_active_streams.get(key) == 1
@@ -207,9 +186,6 @@ def test_chromium_sandbox_enabled_by_default_and_opt_in_disabled(monkeypatch) ->
 
 
 def test_browser_launch_passes_chromium_sandbox_kwarg(monkeypatch) -> None:
-    import sys
-    from types import ModuleType
-
     captured: list[dict[str, object]] = []
 
     class _Browser:
@@ -219,24 +195,11 @@ def test_browser_launch_passes_chromium_sandbox_kwarg(monkeypatch) -> None:
         def close(self):
             pass
 
-    class _Chromium:
-        def launch(self, **kw):
-            captured.append(kw)
-            return _Browser()
+    def _launch(**kw):
+        captured.append(kw)
+        return _Browser()
 
-    class _PW:
-        chromium = _Chromium()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    fake_sync_api = ModuleType("playwright.sync_api")
-    fake_sync_api.TimeoutError = TimeoutError  # type: ignore[attr-defined]
-    fake_sync_api.sync_playwright = lambda: _PW()  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+    install_fake_playwright(monkeypatch, _launch)
     monkeypatch.setattr(
         bf,
         "validate_url_for_fetch",
@@ -254,32 +217,16 @@ def test_browser_launch_passes_chromium_sandbox_kwarg(monkeypatch) -> None:
 
 
 def test_browser_and_visual_surface_clear_error_when_chromium_sandbox_fails(monkeypatch) -> None:
-    import sys
-    from types import ModuleType
-
     from app.services import visual
 
-    class _Chromium:
-        def launch(self, **kw):
-            raise RuntimeError(
-                "BrowserType.launch: Target page, context or browser has been closed\n"
-                "FATAL:zygote_host_impl_linux.cc(127)] No usable sandbox! "
-                "Update your kernel or see https://chromium.googlesource.com/chromium/src/+/main/docs/linux/suid_sandbox_development.md"
-            )
+    def _launch(**kw):
+        raise RuntimeError(
+            "BrowserType.launch: Target page, context or browser has been closed\n"
+            "FATAL:zygote_host_impl_linux.cc(127)] No usable sandbox! "
+            "Update your kernel or see https://chromium.googlesource.com/chromium/src/+/main/docs/linux/suid_sandbox_development.md"
+        )
 
-    class _PW:
-        chromium = _Chromium()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    fake_sync_api = ModuleType("playwright.sync_api")
-    fake_sync_api.TimeoutError = TimeoutError  # type: ignore[attr-defined]
-    fake_sync_api.sync_playwright = lambda: _PW()  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+    install_fake_playwright(monkeypatch, _launch)
     monkeypatch.setattr(
         bf,
         "validate_url_for_fetch",
@@ -312,30 +259,14 @@ def test_browser_and_visual_surface_clear_error_when_chromium_sandbox_fails(monk
 def test_browser_launch_does_not_misclassify_no_sandbox_flag_when_sandbox_disabled(
     monkeypatch,
 ) -> None:
-    import sys
-    from types import ModuleType
+    def _launch(**kw):
+        raise RuntimeError(
+            "BrowserType.launch: Target page, context or browser has been closed\n"
+            "args: [--no-sandbox, --headless]\n"
+            "error while loading shared libraries: libnss3.so: cannot open shared object file"
+        )
 
-    class _Chromium:
-        def launch(self, **kw):
-            raise RuntimeError(
-                "BrowserType.launch: Target page, context or browser has been closed\n"
-                "args: [--no-sandbox, --headless]\n"
-                "error while loading shared libraries: libnss3.so: cannot open shared object file"
-            )
-
-    class _PW:
-        chromium = _Chromium()
-
-        def __enter__(self):
-            return self
-
-        def __exit__(self, *a):
-            pass
-
-    fake_sync_api = ModuleType("playwright.sync_api")
-    fake_sync_api.TimeoutError = TimeoutError  # type: ignore[attr-defined]
-    fake_sync_api.sync_playwright = lambda: _PW()  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync_api)
+    install_fake_playwright(monkeypatch, _launch)
     monkeypatch.setattr(
         bf,
         "validate_url_for_fetch",
@@ -417,17 +348,19 @@ def test_notification_test_sanitizes_internal_errors(monkeypatch) -> None:
         id=ch_id, workspace_id=ws_id, type="slack", address="https://hooks.slack.com/x"
     )
 
-    class _DB:
-        def scalar(self, stmt):
-            return channel
-
     monkeypatch.setattr(usage, "assert_can_use_notifications", lambda db, w: None)
 
     def _boom(*args, **kwargs):
         raise RuntimeError("secret-internal-host.corp:8443 connection refused")
 
     monkeypatch.setattr(notif_worker, "_send_slack", _boom)
-    res = notifications.test_notification_channel(_req(), ws_id, ch_id, _DB(), ws)  # type: ignore[arg-type]
+    res = notifications.test_notification_channel(
+        _req(),
+        ws_id,
+        ch_id,
+        FakeDB(scalar_value=channel),
+        ws,  # type: ignore[arg-type]
+    )
     assert res["ok"] is False
     assert "secret-internal-host" not in res["detail"]
 
@@ -440,16 +373,6 @@ def test_idempotent_notification_channel_create_writes_audit(monkeypatch) -> Non
     )
     audits: list[str] = []
 
-    class _DB:
-        def scalar(self, stmt):
-            return existing
-
-        def commit(self):
-            pass
-
-        def refresh(self, obj):
-            pass
-
     monkeypatch.setattr(
         notifications,
         "write_audit",
@@ -461,7 +384,7 @@ def test_idempotent_notification_channel_create_writes_audit(monkeypatch) -> Non
         _req(),
         ws_id,
         body,
-        _DB(),  # type: ignore[arg-type]
+        FakeDB(scalar_value=existing),  # type: ignore[arg-type]
         principal,
         SimpleNamespace(id=ws_id),  # type: ignore[arg-type]
     )
@@ -535,16 +458,6 @@ async def test_stripe_checkout_ignores_non_sub_prefix_subscription_id(monkeypatc
         stripe_subscription_id=None,
     )
 
-    class _DB:
-        def get(self, model, pk):
-            return ws
-
-        def scalar(self, stmt):
-            return ws
-
-        def commit(self):
-            pass
-
     called_fetch = []
     monkeypatch.setattr(
         enterprise,
@@ -580,41 +493,15 @@ async def test_stripe_checkout_ignores_non_sub_prefix_subscription_id(monkeypatc
         hashlib.sha256,
     ).hexdigest()
     sig_header = f"t={ts},v1={sig}"
-    req = Request(
-        {"type": "http", "method": "POST", "path": "/api/v1/billing/webhook", "headers": []},
-    )
+    req = make_request("POST", "/api/v1/billing/webhook")
     req._body = payload  # type: ignore[attr-defined]
-    await enterprise.stripe_webhook(req, _DB(), sig_header)  # type: ignore[arg-type]
+    await enterprise.stripe_webhook(
+        req,
+        FakeDB(get_default=ws, scalar_value=ws),
+        sig_header,  # type: ignore[arg-type]
+    )
     assert called_fetch == []
     assert ws.stripe_subscription_id is None
-
-
-def test_cf_failover_rejects_oversized_stream_before_json_decode(monkeypatch) -> None:
-    monkeypatch.setattr(
-        bf,
-        "get_settings",
-        lambda: Settings(
-            app_env="test",
-            cloudflare_browser_url="https://worker.example",
-            cloudflare_browser_token="tok",
-        ),
-    )
-
-    class _Resp:
-        status_code = 200
-        headers = {"content-length": "999999999"}
-
-        def iter_bytes(self):  # pragma: no cover
-            raise AssertionError("should fail on Content-Length before streaming body")
-
-    @contextmanager
-    def _stream(method, url, **kwargs):
-        yield _Resp()
-
-    monkeypatch.setattr(bf.httpx, "stream", _stream)
-    with pytest.raises(bf.FetchError) as exc:
-        bf._fetch_url_cf_browser("https://example.com", timeout_seconds=30, max_response_bytes=1024)
-    assert exc.value.code == "response_too_large"
 
 
 def test_domain_from_url_returns_unknown_for_schemeless_paths() -> None:

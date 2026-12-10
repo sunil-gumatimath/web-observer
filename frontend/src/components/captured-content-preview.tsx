@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, useMemo, useState } from "react";
 import Link from "next/link";
 import { Badge, Button, Card, ModeBadge, SegmentedControl } from "@/components/ui";
 import { ReadableContent } from "@/components/readable-content";
 import { MarkdownContent } from "@/components/markdown-content";
 import { brandAssetUrl, screenshotUrl } from "@/lib/api";
 import type { Monitor, MonitorRun, SnapshotAccess } from "@/lib/types";
+import { useCopyFeedback } from "@/lib/use-copy-feedback";
 
 interface CapturedContentPreviewProps {
   monitor: Monitor;
@@ -14,6 +15,61 @@ interface CapturedContentPreviewProps {
   run?: MonitorRun | null;
   loading?: boolean;
   onEnableJs?: () => void;
+}
+
+function extractFactValues(items: string[], prefix: string): string[] {
+  return items
+    .filter((l) => l.startsWith(prefix))
+    .map((l) => l.slice(prefix.length).trim())
+    .filter(Boolean);
+}
+
+function PreviewPanel({
+  title,
+  actions,
+  children,
+}: {
+  title: ReactNode;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
+  return (
+    <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
+      <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
+        <div className="flex flex-wrap items-center gap-2">{title}</div>
+        {actions ? <div className="flex flex-wrap items-center gap-2">{actions}</div> : null}
+      </div>
+      {children}
+    </div>
+  );
+}
+
+function EnableJsButton({
+  monitorId,
+  onEnableJs,
+}: {
+  monitorId: string;
+  onEnableJs?: () => void;
+}) {
+  if (onEnableJs) {
+    return (
+      <Button
+        size="sm"
+        variant="secondary"
+        onClick={onEnableJs}
+        className="shrink-0 text-xs"
+      >
+        Enable JS rendering
+      </Button>
+    );
+  }
+  return (
+    <Link href={`/monitors/${monitorId}/edit`}>
+      <Button size="sm" variant="secondary" className="shrink-0 text-xs">
+        Enable JS rendering
+      </Button>
+    </Link>
+  );
 }
 
 function ScreenshotViewportImage({
@@ -59,18 +115,9 @@ export function CapturedContentPreview({
   loading,
   onEnableJs,
 }: CapturedContentPreviewProps) {
-  const [copied, setCopied] = useState<string | null>(null);
+  const { copied, copy: copyToClipboard, label: copyLabel } = useCopyFeedback();
   const [filterQuery, setFilterQuery] = useState("");
   const [readmeView, setReadmeView] = useState<"rendered" | "raw">("rendered");
-  const copyTimerRef = useRef<number | null>(null);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
 
   const mode = monitor.mode;
   const rawText = useMemo(() => {
@@ -100,41 +147,6 @@ export function CapturedContentPreview({
     const q = filterQuery.toLowerCase();
     return urls.filter((u) => u.toLowerCase().includes(q));
   }, [urls, filterQuery]);
-
-  function copyLabel(label: string, idleText: string, copiedText: string = "✓ Copied") {
-    if (copied === label) return copiedText;
-    if (copied === `error:${label}`) return "Copy failed";
-    return idleText;
-  }
-
-  function scheduleClearCopied() {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-    }
-    copyTimerRef.current = window.setTimeout(() => {
-      setCopied(null);
-      copyTimerRef.current = null;
-    }, 2000);
-  }
-
-  function copyToClipboard(text: string, label: string = "default") {
-    if (!text) return;
-    if (!navigator.clipboard?.writeText) {
-      setCopied(`error:${label}`);
-      scheduleClearCopied();
-      return;
-    }
-    navigator.clipboard
-      .writeText(text)
-      .then(() => {
-        setCopied(label);
-        scheduleClearCopied();
-      })
-      .catch(() => {
-        setCopied(`error:${label}`);
-        scheduleClearCopied();
-      });
-  }
 
   if (loading && !snapshot) {
     return (
@@ -178,10 +190,9 @@ export function CapturedContentPreview({
       : fallbackAsset;
 
     return (
-      <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
+      <PreviewPanel
+        title={
+          <>
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
               <svg
                 className="size-4 text-[var(--primary)]"
@@ -206,9 +217,10 @@ export function CapturedContentPreview({
                 clip: {monitor.css_selector}
               </span>
             ) : null}
-          </div>
-
-          <div className="flex items-center gap-2">
+          </>
+        }
+        actions={
+          <>
             {resolvedUrl ? (
               <a
                 href={resolvedUrl}
@@ -238,8 +250,9 @@ export function CapturedContentPreview({
                 {copyLabel("ahash", "Copy aHash", "✓ Copied aHash")}
               </Button>
             ) : null}
-          </div>
-        </div>
+          </>
+        }
+      >
 
         {/* Screenshot Viewport */}
         <div className="bg-[var(--surface-2)] p-4 sm:p-6 flex flex-col items-center justify-center min-h-[280px]">
@@ -282,7 +295,7 @@ export function CapturedContentPreview({
             </span>
           ) : null}
         </div>
-      </div>
+      </PreviewPanel>
     );
   }
 
@@ -296,10 +309,9 @@ export function CapturedContentPreview({
       rawText.includes("price_removed");
 
     return (
-      <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
+      <PreviewPanel
+        title={
+          <>
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
               <svg
                 className="size-4 text-[var(--semantic-success)]"
@@ -321,9 +333,10 @@ export function CapturedContentPreview({
                 selector: {monitor.css_selector}
               </span>
             ) : null}
-          </div>
-
-          {!isRemoved && rawText ? (
+          </>
+        }
+        actions={
+          !isRemoved && rawText ? (
             <Button
               size="sm"
               variant="ghost"
@@ -332,8 +345,9 @@ export function CapturedContentPreview({
             >
               {copyLabel("price", "Copy price")}
             </Button>
-          ) : null}
-        </div>
+          ) : null
+        }
+      >
 
         {/* Content Body */}
         <div className="p-6">
@@ -391,7 +405,7 @@ export function CapturedContentPreview({
             <p className="text-sm text-[var(--ink-subtle)]">No price value detected in snapshot.</p>
           )}
         </div>
-      </div>
+      </PreviewPanel>
     );
   }
 
@@ -414,10 +428,9 @@ export function CapturedContentPreview({
     }
 
     return (
-      <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
+      <PreviewPanel
+        title={
+          <>
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
               <svg
                 className="size-4 text-[var(--primary)]"
@@ -439,8 +452,9 @@ export function CapturedContentPreview({
                 query: {monitor.css_selector}
               </span>
             ) : null}
-          </div>
-
+          </>
+        }
+        actions={
           <Button
             size="sm"
             variant="ghost"
@@ -449,7 +463,8 @@ export function CapturedContentPreview({
           >
             {copyLabel("json", "Copy value")}
           </Button>
-        </div>
+        }
+      >
 
         {/* Content Body */}
         <div className="p-5">
@@ -478,7 +493,7 @@ export function CapturedContentPreview({
             <p className="text-sm text-[var(--ink-subtle)]">Empty JSON field value.</p>
           )}
         </div>
-      </div>
+      </PreviewPanel>
     );
   }
 
@@ -487,10 +502,9 @@ export function CapturedContentPreview({
   // ---------------------------------------------------------------------------
   if (mode === "site_links") {
     return (
-      <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
+      <PreviewPanel
+        title={
+          <>
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
               <svg
                 className="size-4 text-[var(--primary)]"
@@ -507,19 +521,19 @@ export function CapturedContentPreview({
               Sitemap Inventory
             </span>
             <Badge tone="neutral">{urls.length.toLocaleString()} URLs</Badge>
-          </div>
-
-          <div className="flex items-center gap-2">
-            <Button
-              size="sm"
-              variant="ghost"
-              onClick={() => copyToClipboard(urls.join("\n"), "all_urls")}
-              className="text-xs"
-            >
-              {copyLabel("all_urls", `Copy all (${urls.length})`, "✓ Copied all")}
-            </Button>
-          </div>
-        </div>
+          </>
+        }
+        actions={
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => copyToClipboard(urls.join("\n"), "all_urls")}
+            className="text-xs"
+          >
+            {copyLabel("all_urls", `Copy all (${urls.length})`, "✓ Copied all")}
+          </Button>
+        }
+      >
 
         {/* Filter Input */}
         {urls.length > 5 ? (
@@ -588,7 +602,7 @@ export function CapturedContentPreview({
             </div>
           )}
         </div>
-      </div>
+      </PreviewPanel>
     );
   }
 
@@ -599,10 +613,9 @@ export function CapturedContentPreview({
     const rawItems = lineItems;
 
     return (
-      <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
+      <PreviewPanel
+        title={
+          <>
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
               <svg
                 className="size-4 text-[var(--primary)]"
@@ -628,8 +641,9 @@ export function CapturedContentPreview({
                 selector: {monitor.css_selector}
               </span>
             ) : null}
-          </div>
-
+          </>
+        }
+        actions={
           <Button
             size="sm"
             variant="ghost"
@@ -638,7 +652,8 @@ export function CapturedContentPreview({
           >
             {copyLabel("list", "Copy items")}
           </Button>
-        </div>
+        }
+      >
 
         {/* Items List */}
         <div className="p-4">
@@ -654,7 +669,7 @@ export function CapturedContentPreview({
             </div>
           )}
         </div>
-      </div>
+      </PreviewPanel>
     );
   }
 
@@ -665,10 +680,9 @@ export function CapturedContentPreview({
     const feedItems = lineItems;
 
     return (
-      <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
+      <PreviewPanel
+        title={
+          <>
             <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
               <svg
                 className="size-4 text-[var(--warning)]"
@@ -686,17 +700,19 @@ export function CapturedContentPreview({
               Feed Entries
             </span>
             <Badge tone="neutral">{feedItems.length} entries</Badge>
-          </div>
-
+          </>
+        }
+        actions={
           <Button
             size="sm"
             variant="ghost"
-            onClick={() => copyToClipboard(rawItemsToString(feedItems), "rss")}
+            onClick={() => copyToClipboard(feedItems.join("\n"), "rss")}
             className="text-xs"
           >
             {copyLabel("rss", "Copy feed")}
           </Button>
-        </div>
+        }
+      >
 
         <div className="p-4">
           <ReadableContent
@@ -705,7 +721,7 @@ export function CapturedContentPreview({
             baseUrl={monitor.url}
           />
         </div>
-      </div>
+      </PreviewPanel>
     );
   }
 
@@ -714,25 +730,25 @@ export function CapturedContentPreview({
   // ---------------------------------------------------------------------------
   if (mode === "readme") {
     return (
-      <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
-          <div className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
-              <svg
-                className="size-4 text-[var(--ink)]"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                aria-hidden="true"
-                focusable="false"
-              >
-                <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22" />
-              </svg>
-              GitHub README.md
-            </span>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
+      <PreviewPanel
+        title={
+          <span className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--ink)]">
+            <svg
+              className="size-4 text-[var(--ink)]"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+              focusable="false"
+            >
+              <path d="M9 19c-5 1.5-5-2.5-7-3m14 6v-3.87a3.37 3.37 0 0 0-.94-2.61c3.14-.35 6.44-1.54 6.44-7A5.44 5.44 0 0 0 20 4.77 5.07 5.07 0 0 0 19.91 1S18.73.65 16 2.48a13.38 13.38 0 0 0-7 0C6.27.65 5.09 1 5.09 1A5.07 5.07 0 0 0 5 4.77a5.44 5.44 0 0 0-1.5 3.78c0 5.42 3.3 6.61 6.44 7A3.37 3.37 0 0 0 9 18.13V22" />
+            </svg>
+            GitHub README.md
+          </span>
+        }
+        actions={
+          <>
             <SegmentedControl<"rendered" | "raw">
               ariaLabel="README view mode"
               value={readmeView}
@@ -750,8 +766,9 @@ export function CapturedContentPreview({
             >
               {copyLabel("readme", "Copy markdown")}
             </Button>
-          </div>
-        </div>
+          </>
+        }
+      >
 
         <div className="max-h-[min(75vh,42rem)] overflow-y-auto px-6 py-5">
           {readmeView === "raw" ? (
@@ -762,7 +779,7 @@ export function CapturedContentPreview({
             <MarkdownContent text={rawText} baseUrl={monitor.url} />
           )}
         </div>
-      </div>
+      </PreviewPanel>
     );
   }
 
@@ -773,18 +790,9 @@ export function CapturedContentPreview({
     const isMalicious = lineItems.some(
       (l) => l.toLowerCase() === "malicious=true" || l.toLowerCase() === "malicious: true",
     );
-    const techStack = lineItems
-      .filter((l) => l.startsWith("tech="))
-      .map((l) => l.slice(5).trim())
-      .filter(Boolean);
-    const certs = lineItems
-      .filter((l) => l.startsWith("certificate="))
-      .map((l) => l.slice(12).trim())
-      .filter(Boolean);
-    const asns = lineItems
-      .filter((l) => l.startsWith("asn="))
-      .map((l) => l.slice(4).trim())
-      .filter(Boolean);
+    const techStack = extractFactValues(lineItems, "tech=");
+    const certs = extractFactValues(lineItems, "certificate=");
+    const asns = extractFactValues(lineItems, "asn=");
     const categories = lineItems
       .find((l) => l.startsWith("categories="))
       ?.slice(11)
@@ -793,10 +801,9 @@ export function CapturedContentPreview({
       .filter(Boolean);
 
     return (
-      <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
-        {/* Header */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
+      <PreviewPanel
+        title={
+          <>
             <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--ink)]">
               <svg
                 className="size-4 text-[var(--primary)]"
@@ -815,8 +822,9 @@ export function CapturedContentPreview({
             <Badge tone={isMalicious ? "danger" : "success"}>
               {isMalicious ? "Malicious Detected" : "Clean Verdict"}
             </Badge>
-          </div>
-
+          </>
+        }
+        actions={
           <Button
             size="sm"
             variant="ghost"
@@ -825,7 +833,8 @@ export function CapturedContentPreview({
           >
             {copyLabel("security_scan", "Copy scan facts")}
           </Button>
-        </div>
+        }
+      >
 
         {/* Content Body */}
         <div className="p-5 space-y-4">
@@ -889,7 +898,7 @@ export function CapturedContentPreview({
             </details>
           </div>
         </div>
-      </div>
+      </PreviewPanel>
     );
   }
 
@@ -898,12 +907,14 @@ export function CapturedContentPreview({
   // ---------------------------------------------------------------------------
   if (mode === "html_meta") {
     return (
-      <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)]">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--hairline)] bg-[var(--surface-1)] px-4 py-3">
-          <div className="flex flex-wrap items-center gap-2">
+      <PreviewPanel
+        title={
+          <>
             <ModeBadge mode="html_meta" />
             <Badge tone="neutral">{lineItems.length} facts</Badge>
-          </div>
+          </>
+        }
+        actions={
           <Button
             size="sm"
             variant="ghost"
@@ -912,7 +923,8 @@ export function CapturedContentPreview({
           >
             {copyLabel("html-meta", "Copy facts")}
           </Button>
-        </div>
+        }
+      >
         <div className="p-4">
           {lineItems.length > 0 ? (
             <ReadableContent
@@ -926,12 +938,9 @@ export function CapturedContentPreview({
             </div>
           )}
         </div>
-      </div>
+      </PreviewPanel>
     );
   }
-
-  // ---------------------------------------------------------------------------
-  // 9) PAGE CONTENT (DEFAULT)
   // ---------------------------------------------------------------------------
   const showJsWarning =
     mode === "page_content" &&
@@ -946,22 +955,7 @@ export function CapturedContentPreview({
           <p className="leading-relaxed">
             <strong>Note:</strong> This website may require client-side JavaScript to render its full content. If text looks incomplete, enable <em>JavaScript rendering (Playwright)</em>.
           </p>
-          {onEnableJs ? (
-            <Button
-              size="sm"
-              variant="secondary"
-              onClick={onEnableJs}
-              className="shrink-0 text-xs"
-            >
-              Enable JS rendering
-            </Button>
-          ) : (
-            <Link href={`/monitors/${monitor.id}/edit`}>
-              <Button size="sm" variant="secondary" className="shrink-0 text-xs">
-                Enable JS rendering
-              </Button>
-            </Link>
-          )}
+          <EnableJsButton monitorId={monitor.id} onEnableJs={onEnableJs} />
         </div>
       ) : null}
 
@@ -978,30 +972,11 @@ export function CapturedContentPreview({
               Captured snapshot is empty — page had no extractable text. If this is a Single-Page App (SPA) or client-rendered site, enable JavaScript rendering.
             </p>
             {!monitor.js_required ? (
-              onEnableJs ? (
-                <Button
-                  size="sm"
-                  variant="secondary"
-                  onClick={onEnableJs}
-                  className="shrink-0 text-xs"
-                >
-                  Enable JS rendering
-                </Button>
-              ) : (
-                <Link href={`/monitors/${monitor.id}/edit`}>
-                  <Button size="sm" variant="secondary" className="shrink-0 text-xs">
-                    Enable JS rendering
-                  </Button>
-                </Link>
-              )
+              <EnableJsButton monitorId={monitor.id} onEnableJs={onEnableJs} />
             ) : null}
           </div>
         </Card>
       )}
     </div>
   );
-}
-
-function rawItemsToString(items: string[]): string {
-  return items.join("\n");
 }

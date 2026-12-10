@@ -36,7 +36,7 @@ sitemap, a feed, a README file, or an edge-rendered scan.
 
 ### Thresholds available to every mode
 
-These six keys are accepted on any monitor, on top of the per-mode keys above
+These keys are accepted on any monitor, on top of the per-mode keys above
 (`backend/app/services/conditional.py`, `frontend/src/lib/thresholds.ts`):
 
 | Key | Effect |
@@ -51,8 +51,7 @@ These six keys are accepted on any monitor, on top of the per-mode keys above
 
 One caveat:
 
-- The regex filters are **not offered for `visual` mode** in the UI, a
-  screenshot's content is a hash, so a content regex can never match it.
+- The regex **and keyword** filters are **not offered for `visual` mode** in the UI and are skipped at runtime (the `mode != "visual"` gate in `should_alert`); a screenshot's content is a hash, so a content regex/keyword can never match it.
 - For `visual`, `min_diff_chars` is a *perceptual distance* threshold, not a
   minimum edit size, so it runs in the opposite direction: a **larger** value
   tolerates more visual drift before alerting (fewer alerts), while a smaller

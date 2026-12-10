@@ -268,14 +268,6 @@ def _changed_char_count(before: str, after: str) -> int:
     return _tokenized_diff_count(a_mid, b_mid)
 
 
-def _visual_hash(text: str, key: str) -> str | None:
-    """Extract a hash line (``phash:`` / ``ahash:``) from a visual snapshot."""
-    for line in (text or "").splitlines():
-        if line.startswith(f"{key}:"):
-            return line.split(":", 1)[1].strip()
-    return None
-
-
 def _visual_distance(before: str, after: str) -> int | None:
     """Perceptual (hamming) distance between two visual captures.
 
@@ -288,11 +280,11 @@ def _visual_distance(before: str, after: str) -> int | None:
     Returns *None* when neither digest is readable, so the caller can fall back
     to a generic size measure.
     """
-    from app.services.visual import hamming_distance_hex
+    from app.services.visual import hamming_distance_hex, parse_visual_hash
 
     for key in ("phash", "ahash"):
-        pa = _visual_hash(before, key)
-        na = _visual_hash(after, key)
+        pa = parse_visual_hash(before, key)
+        na = parse_visual_hash(after, key)
         if not pa or not na:
             continue
         try:
@@ -303,14 +295,52 @@ def _visual_distance(before: str, after: str) -> int | None:
     return None
 
 
-def _parse_price_value(text: str) -> float | None:
-    """Extract numeric value from normalized price like 'USD 19.99'."""
-    return parse_monitor_value(text, "product_price")
+def _check_numeric_thresholds(
+    monitor: Any,
+    cfg: dict[str, Any],
+    *,
+    mode: str,
+    prev_text: str,
+    new_text: str,
+    below_key: str,
+    above_key: str,
+    label: str,
+    stock_check: bool = False,
+) -> tuple[bool, str | None] | None:
+    new_val = parse_monitor_value(new_text, mode)
+    if new_val is not None:
+        if below_key in cfg:
+            try:
+                thresh = float(cfg[below_key])
+                if new_val >= thresh:
+                    return False, f"{label} {new_val} not below {thresh}"
+            except (ValueError, TypeError) as exc:
+                _warn_invalid_threshold(monitor, below_key, cfg, exc)
+        if above_key in cfg:
+            try:
+                thresh = float(cfg[above_key])
+                if new_val <= thresh:
+                    return False, f"{label} {new_val} not above {thresh}"
+            except (ValueError, TypeError) as exc:
+                _warn_invalid_threshold(monitor, above_key, cfg, exc)
 
-
-def _parse_json_number(text: str) -> float | None:
-    """Numeric value of a json_field snapshot's normalized text."""
-    return parse_monitor_value(text, "json_field")
+    if "percent_change" in cfg and (not stock_check or prev_text):
+        stock_flipped = False
+        if stock_check and cfg.get("track_stock"):
+            prev_stock = prev_text.split(" · ", 1)[1].strip() if " · " in prev_text else ""
+            new_stock = new_text.split(" · ", 1)[1].strip() if " · " in new_text else ""
+            stock_flipped = prev_stock != new_stock
+        if not stock_flipped:
+            try:
+                pct = float(cfg["percent_change"])
+                old_val = parse_monitor_value(prev_text, mode)
+                if new_val is not None and old_val is not None and old_val != 0:
+                    change_pct = abs(new_val - old_val) / abs(old_val) * 100
+                    if change_pct < pct:
+                        return False, f"{label} change {change_pct:.1f}% < {pct}%"
+            except (ValueError, TypeError, ZeroDivisionError) as exc:
+                _warn_invalid_threshold(monitor, "percent_change", cfg, exc)
+    return None
 
 
 def parse_monitor_value(text: str, mode: str) -> float | None:
@@ -379,70 +409,35 @@ def should_alert(
 
     mode = getattr(monitor, "mode", "page_content")
 
-    # Price thresholds
+    # Price thresholds & JSON field numeric thresholds
     if mode == "product_price":
-        new_price = _parse_price_value(new_text)
-        if new_price is not None:
-            if "price_below" in cfg:
-                try:
-                    thresh = float(cfg["price_below"])
-                    if new_price >= thresh:
-                        return False, f"price {new_price} not below {thresh}"
-                except (ValueError, TypeError) as exc:
-                    _warn_invalid_threshold(monitor, "price_below", cfg, exc)
-            if "price_above" in cfg:
-                try:
-                    thresh = float(cfg["price_above"])
-                    if new_price <= thresh:
-                        return False, f"price {new_price} not above {thresh}"
-                except (ValueError, TypeError) as exc:
-                    _warn_invalid_threshold(monitor, "price_above", cfg, exc)
-            if "percent_change" in cfg and prev_text:
-                stock_flipped = False
-                if cfg.get("track_stock"):
-                    prev_stock = prev_text.split(" · ", 1)[1].strip() if " · " in prev_text else ""
-                    new_stock = new_text.split(" · ", 1)[1].strip() if " · " in new_text else ""
-                    stock_flipped = prev_stock != new_stock
-                if not stock_flipped:
-                    try:
-                        pct = float(cfg["percent_change"])
-                        old_price = _parse_price_value(prev_text)
-                        if old_price and old_price != 0:
-                            change_pct = abs(new_price - old_price) / abs(old_price) * 100
-                            if change_pct < pct:
-                                return False, f"price change {change_pct:.1f}% < {pct}%"
-                    except (ValueError, TypeError, ZeroDivisionError) as exc:
-                        _warn_invalid_threshold(monitor, "percent_change", cfg, exc)
+        res = _check_numeric_thresholds(
+            monitor,
+            cfg,
+            mode="product_price",
+            prev_text=prev_text,
+            new_text=new_text,
+            below_key="price_below",
+            above_key="price_above",
+            label="price",
+            stock_check=True,
+        )
+        if res is not None:
+            return res
 
-    # JSON field numeric thresholds (reusing price logic)
     if mode == "json_field":
-        new_val = _parse_json_number(new_text)
-        if new_val is not None:
-            if "value_below" in cfg:
-                try:
-                    thresh = float(cfg["value_below"])
-                    if new_val >= thresh:
-                        return False, f"value {new_val} not below {thresh}"
-                except (ValueError, TypeError) as exc:
-                    _warn_invalid_threshold(monitor, "value_below", cfg, exc)
-            if "value_above" in cfg:
-                try:
-                    thresh = float(cfg["value_above"])
-                    if new_val <= thresh:
-                        return False, f"value {new_val} not above {thresh}"
-                except (ValueError, TypeError) as exc:
-                    _warn_invalid_threshold(monitor, "value_above", cfg, exc)
-        if "percent_change" in cfg:
-            try:
-                pct = float(cfg["percent_change"])
-                old_v = _parse_json_number(prev_text)
-                new_v = _parse_json_number(new_text)
-                if old_v is not None and new_v is not None and old_v != 0:
-                    change_pct = abs(new_v - old_v) / abs(old_v) * 100
-                    if change_pct < pct:
-                        return False, f"value change {change_pct:.1f}% < {pct}%"
-            except (ValueError, TypeError, ZeroDivisionError) as exc:
-                _warn_invalid_threshold(monitor, "percent_change", cfg, exc)
+        res = _check_numeric_thresholds(
+            monitor,
+            cfg,
+            mode="json_field",
+            prev_text=prev_text,
+            new_text=new_text,
+            below_key="value_below",
+            above_key="value_above",
+            label="value",
+        )
+        if res is not None:
+            return res
 
     # List thresholds
     if mode in LIST_DIFF_MODES:

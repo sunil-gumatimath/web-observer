@@ -86,16 +86,7 @@ def _cors_origins() -> list[str]:
     subdomain. Vercel preview deployments must be listed explicitly via
     CORS_ORIGINS / FRONTEND_URL.
     """
-    import re
-
-    raw = (getattr(settings, "cors_origins", "") or "").strip()
-    origins = [o.strip() for o in re.split(r"[,\s]+", raw) if o.strip()] if raw else []
-    frontend = (getattr(settings, "frontend_url", None) or "").strip()
-    if frontend and frontend not in origins:
-        origins.append(frontend)
-    if not origins:
-        return ["http://localhost:3000", "http://127.0.0.1:3000"]
-    return origins
+    return settings.cors_origin_list
 
 
 # Enumerated instead of "*": the wildcard is broader than the API needs, and it

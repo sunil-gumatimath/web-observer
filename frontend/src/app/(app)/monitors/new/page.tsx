@@ -2,7 +2,7 @@
 
 import dynamic from "next/dynamic";
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import {
 	Button,
 	Card,
@@ -11,22 +11,26 @@ import {
 	Label,
 	PageHeader,
 	SegmentedControl,
-	Select,
 } from "@/components/ui";
 import { ThresholdEditor } from "@/components/threshold-editor";
 import {
 	HttpRequestFields,
 	IgnoreRulesFields,
+	MonitorBrandPreview,
+	MonitorIntentFields,
+	MonitorIntervalField,
+	MonitorJsOrNoticeField,
+	MonitorModeField,
+	MonitorNameField,
+	MonitorSelectorField,
+	MonitorUrlField,
 	ScreenshotsToggleField,
 	TagsField,
 	TimeoutSecondsField,
 	WaitSelectorField,
 } from "@/components/monitor-form-fields";
-import { BrandLogo } from "@/components/brand-logo";
 import { api } from "@/lib/api";
-import { normalizeBrandLookupUrl } from "@/lib/brand";
 import type {
-	BrandInfo,
 	MonitorCreateInput,
 	MonitorMode,
 	SitemapDiscovery as SitemapDiscoveryResult,
@@ -34,32 +38,23 @@ import type {
 	Usage,
 } from "@/lib/types";
 import {
-	isReadmeMode,
-	MONITOR_MODE_OPTIONS,
 	needsJs,
-	requiresSelector,
 	SITEMAP_IMPORT_MODES,
-	selectorHelp,
 	selectorLabel,
-	selectorPlaceholder,
 	showsIgnore,
 	showsIgnoreRegexes,
-	showsSelector,
-	supportsElementPicker,
 } from "@/lib/modes";
 import {
 	DEFAULT_MIN_INTERVAL_MIN,
 	DEFAULT_TIMEOUT_SEC,
-	intervalError,
-	MAX_INTERVAL_MIN,
 	normalizeUrl,
-	parseHeadersInput,
-	parseInterval,
-	parseLinesInput,
 	parseTagsInput,
-	parseTimeout,
-	timeoutError,
+	validateMonitorSubmission,
 } from "@/lib/monitor-form";
+import {
+	useMonitorBrandLookup,
+	useUnsavedChangesWarning,
+} from "@/lib/use-monitor-brand-lookup";
 import { ensureWorkspace } from "@/lib/workspace";
 import { fetchCached, invalidateCachePrefix } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
@@ -115,18 +110,21 @@ export default function NewMonitorPage() {
 	const [pickerOpen, setPickerOpen] = useState(false);
 	const [alertConfig, setAlertConfig] = useState<Record<string, unknown> | null>(null);
 	const [runNow, setRunNow] = useState(true);
-	const [brand, setBrand] = useState<BrandInfo | null>(null);
-	const [brandLoading, setBrandLoading] = useState(false);
-	const [brandHeroIdx, setBrandHeroIdx] = useState(0);
 	const [error, setError] = useState<string | null>(null);
 	const [saving, setSaving] = useState(false);
 	const minInterval = usage?.min_check_interval_minutes ?? DEFAULT_MIN_INTERVAL_MIN;
-	const nameRef = useRef(name);
-	useEffect(() => {
-		nameRef.current = name;
-	}, [name]);
-	const lookupSeqRef = useRef(0);
-	const lookupAbortRef = useRef<AbortController | null>(null);
+	const {
+		brand,
+		brandHeroIdx,
+		setBrandHeroIdx,
+		brandLoading,
+		lookupBrand,
+	} = useMonitorBrandLookup({
+		url,
+		mode,
+		name,
+		onSuggestTitle: setName,
+	});
 
 	useEffect(() => {
 		let cancelled = false;
@@ -144,61 +142,9 @@ export default function NewMonitorPage() {
 		};
 	}, []);
 
-	const lookupBrand = useCallback(async (rawUrl?: string) => {
-		const candidate = normalizeBrandLookupUrl(rawUrl ?? url, mode);
-		if (!candidate) return;
-		const seq = ++lookupSeqRef.current;
-		lookupAbortRef.current?.abort();
-		const ac = new AbortController();
-		lookupAbortRef.current = ac;
-		setBrandLoading(true);
-		try {
-			const ws = await ensureWorkspace();
-			const info = await api.brandInfo(ws, candidate, { signal: ac.signal });
-			if (lookupSeqRef.current !== seq) return;
-			setBrandHeroIdx(0);
-			setBrand(info);
-			if (info.title && !nameRef.current.trim()) setName(info.title);
-		} catch (err) {
-			if (ac.signal.aborted || lookupSeqRef.current !== seq) return;
-			void err;
-			setBrand(null);
-		} finally {
-			if (lookupSeqRef.current === seq) setBrandLoading(false);
-		}
-	}, [url, mode]);
-
-	// Auto-lookup brand on typing with debounce (supports GitHub shorthands in readme mode)
-	useEffect(() => {
-		const candidate = normalizeBrandLookupUrl(url, mode);
-		if (!candidate) {
-			lookupSeqRef.current += 1;
-			lookupAbortRef.current?.abort();
-			const timer = setTimeout(() => {
-				setBrand(null);
-				setBrandLoading(false);
-			}, 0);
-			return () => clearTimeout(timer);
-		}
-		const timer = setTimeout(() => {
-			void lookupBrand(candidate);
-		}, 600);
-		return () => {
-			clearTimeout(timer);
-			lookupAbortRef.current?.abort();
-		};
-	}, [url, lookupBrand, mode]);
-
-	useEffect(() => {
-		const isDirty = Boolean(name.trim() || url.trim() || cssSelector?.trim());
-		if (!isDirty || saving) return;
-		const onBeforeUnload = (e: BeforeUnloadEvent) => {
-			e.preventDefault();
-			e.returnValue = "";
-		};
-		window.addEventListener("beforeunload", onBeforeUnload);
-		return () => window.removeEventListener("beforeunload", onBeforeUnload);
-	}, [name, url, cssSelector, saving]);
+	useUnsavedChangesWarning(
+		Boolean(name.trim() || url.trim() || cssSelector?.trim()) && !saving,
+	);
 
 	function applyModeSelection(nextMode: MonitorMode, intervalOverride?: number) {
 		if (selectorLabel(nextMode) !== selectorLabel(mode)) {
@@ -223,55 +169,33 @@ export default function NewMonitorPage() {
 
 	async function onSubmit(e: FormEvent) {
 		e.preventDefault();
-		const interval = parseInterval(intervalRaw);
-		const intervalProblem = intervalError(interval, minInterval);
-		if (intervalProblem) {
-			setError(intervalProblem);
-			document.getElementById("interval")?.focus();
+		const check = validateMonitorSubmission({
+			url,
+			mode,
+			cssSelector,
+			intervalRaw,
+			minInterval,
+			timeoutRaw,
+			headersRaw,
+			ignoreSelectorsRaw: ignoreSelectors,
+			ignoreRegexesRaw: ignoreRegexes,
+		});
+		if (!check.ok) {
+			setError(check.error);
+			if (check.focusId) document.getElementById(check.focusId)?.focus();
 			return;
 		}
-		const timeoutProblem = timeoutError(timeoutRaw);
-		if (timeoutProblem) {
-			setError(timeoutProblem);
-			document.getElementById("timeoutSeconds")?.focus();
-			return;
-		}
-		const timeout = parseTimeout(timeoutRaw);
-		const finalUrl = normalizeUrl(url, mode);
-		if (!finalUrl) {
-			setError("A valid URL is required.");
-			document.getElementById("url")?.focus();
-			return;
-		}
-		const needsPath = requiresSelector(mode);
-		if (needsPath && !cssSelector?.trim()) {
-			setError(
-				mode === "list_items"
-					? "List items mode requires a CSS selector."
-					: "JSON field mode requires a JSON path.",
-			);
-			document.getElementById("listSelector")?.focus();
-			return;
-		}
+		const { interval, timeout, finalUrl, headers, ignoreSelectors: ignore, ignoreRegexes: ignoreRegex } = check.data;
 		setSaving(true);
 		setError(null);
 		try {
-			const parsedHeaders =
-				mode === "json_field" ? parseHeadersInput(headersRaw) : { headers: null, error: null };
-			if (parsedHeaders.error) {
-				setError(parsedHeaders.error);
-				setSaving(false);
-				return;
-			}
 			const ws = await ensureWorkspace();
-			const ignore = parseLinesInput(ignoreSelectors);
-			const ignoreRegex = parseLinesInput(ignoreRegexes);
 			const payload: MonitorCreateInput & { timeout_seconds?: number } = {
 				name: name.trim() || brand?.title || finalUrl.replace(/^https?:\/\//, ""),
 				url: finalUrl,
 				mode,
 				css_selector: cssSelector || null,
-				schedule_interval_minutes: interval!,
+				schedule_interval_minutes: interval,
 				timeout_seconds: timeout!,
 				notification_email: email || undefined,
 				js_required: mode === "visual" ? true : needsJs(mode) ? jsRequired : false,
@@ -292,9 +216,7 @@ export default function NewMonitorPage() {
 				...(mode === "json_field" && httpMethod === "POST" && requestBody.trim()
 					? { request_body: requestBody }
 					: {}),
-				...(mode === "json_field" && parsedHeaders.headers
-					? { request_headers: parsedHeaders.headers }
-					: {}),
+				...(mode === "json_field" && headers ? { request_headers: headers } : {}),
 				run_now: runNow,
 			};
 			const monitor = await api.createMonitor(ws, payload);
@@ -338,135 +260,29 @@ export default function NewMonitorPage() {
 			) : (
 				<Card className="mx-auto w-full max-w-3xl">
 					<form onSubmit={onSubmit} className="space-y-5">
-						<div>
-							<Label htmlFor="name">Name</Label>
-							<Input
-								id="name"
-								name="name"
-								autoComplete="off"
-								required
-								value={name}
-								onChange={(e) => setName(e.target.value)}
-								placeholder="e.g. My monitor name"
-							/>
-						</div>
-						<div>
-							<div className="flex items-center justify-between">
-								<Label htmlFor="url">URL</Label>
-								{brandLoading ? (
-									<span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--primary)]">
-										<svg className="size-3 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-											<circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-											<path d="M12 2a10 10 0 0 1 10 10" />
-										</svg>
-										Discovering brand…
-									</span>
-								) : null}
-							</div>
-							<Input
-								id="url"
-								name="url"
-								autoComplete="off"
-								spellCheck={false}
-								required
-								value={url}
-								onBlur={() => lookupBrand()}
-								onChange={(e) => setUrl(e.target.value)}
-								placeholder={isReadmeMode(mode) ? "owner/repo or https://github.com/owner/repo" : "https://example.com/pricing or example.com"}
-							/>
-							{isReadmeMode(mode) ? (
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-									Tracks the repository&apos;s <code>README.md</code> — any doc change on the default branch triggers a diff &amp; alert.
-								</p>
-							) : null}
-						</div>
-
-						{brandLoading ? (
-							<div className="flex items-center gap-2.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-3.5 py-2.5 text-xs text-[var(--ink-subtle)]">
-								<svg className="size-3.5 animate-spin motion-reduce:animate-none" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-									<circle cx="12" cy="12" r="10" strokeOpacity="0.25" />
-									<path d="M12 2a10 10 0 0 1 10 10" />
-								</svg>
-								<span>Detecting website title, logo, and metadata…</span>
-							</div>
-						) : brand ? (() => {
-							const lookupTarget = normalizeBrandLookupUrl(url, mode) || url;
-							const heroCandidates = brand.hero_candidates?.length
-								? brand.hero_candidates
-								: brand.hero_url
-									? [brand.hero_url]
-									: [];
-							const heroSrc = brandHeroIdx < heroCandidates.length ? heroCandidates[brandHeroIdx]! : null;
-							const previewHost = (() => {
-								try {
-									return new URL(lookupTarget).hostname.replace(/^www\./, "");
-								} catch {
-									return "";
-								}
-							})();
-							return (
-								<div className="overflow-hidden rounded-[12px] border border-[var(--hairline)] bg-[var(--surface-1)]">
-									{heroSrc ? (
-										<div className="relative h-24 w-full overflow-hidden bg-[var(--surface-2)]">
-											<img
-												src={heroSrc}
-												alt=""
-												width={800}
-												height={240}
-												referrerPolicy="no-referrer"
-												className="size-full object-cover object-top"
-												onError={() => setBrandHeroIdx((i) => i + 1)}
-											/>
-											<div className="absolute inset-0 bg-[#010102]/20" />
-										</div>
-									) : (
-										<div className="relative flex h-16 w-full items-center justify-between bg-[linear-gradient(135deg,#0f172a,#1d4ed8)] px-4 text-white">
-											<div className="min-w-0">
-												<p className="truncate text-sm font-semibold">
-													{brand.title || previewHost || "Website"}
-												</p>
-												{previewHost ? (
-													<p className="truncate font-mono text-[11px] text-white/70">{previewHost}</p>
-												) : null}
-											</div>
-											{mode !== "json_field" ? (
-												<span className="shrink-0 rounded-full border border-white/20 bg-black/30 px-2 py-0.5 text-[10px] text-white/85">
-													Web preview on create
-												</span>
-											) : null}
-										</div>
-									)}
-									<div className="flex items-start gap-3 p-3.5">
-										<BrandLogo
-											brand={{ logo_url: brand.logo_url }}
-											extraFallbacks={brand.logo_candidates}
-											name={brand.title || name || previewHost || "Site"}
-											domain={lookupTarget}
-											size={40}
-										/>
-										<div className="min-w-0 flex-1">
-											<div className="flex items-center gap-2">
-												<p className="truncate text-sm font-semibold text-[var(--fg)]">
-													{brand.title || previewHost || "Discovered Brand"}
-												</p>
-												<span className="rounded-full bg-[var(--semantic-success)]/10 px-2 py-0.5 text-[10px] font-semibold text-[var(--semantic-success)]">
-													Brand Preview
-												</span>
-											</div>
-											{brand.description ? (
-												<p className="mt-0.5 line-clamp-2 text-xs text-[var(--ink-muted)] leading-relaxed">
-													{brand.description}
-												</p>
-											) : brand.title ? (
-												<p className="mt-0.5 text-xs text-[var(--ink-subtle)]">Title and site icon detected.</p>
-											) : (
-												<p className="mt-0.5 text-xs text-[var(--ink-subtle)]">Site icon preview (full preview captured on create).</p>
-											)}
-										</div>
-									</div>
-								</div>
-							);
-						})() : null}
+						<MonitorNameField
+							value={name}
+							onChange={setName}
+							placeholder="e.g. My monitor name"
+						/>
+						<MonitorUrlField
+							url={url}
+							onChange={setUrl}
+							onBlur={() => lookupBrand()}
+							mode={mode}
+							brandLoading={brandLoading}
+							placeholder="https://example.com/pricing or example.com"
+						/>
+						<MonitorBrandPreview
+							brand={brand}
+							brandHeroIdx={brandHeroIdx}
+							onHeroError={() => setBrandHeroIdx((i) => i + 1)}
+							url={url}
+							mode={mode}
+							fallbackName={name}
+							brandLoading={brandLoading}
+							variant="create"
+						/>
 						<details className="rounded-lg border border-[var(--hairline)] px-3">
 							<summary className="cursor-pointer py-2 text-sm font-medium text-[var(--ink)] marker:text-[var(--ink-muted)]">
 								Use a starter template
@@ -492,45 +308,12 @@ export default function NewMonitorPage() {
 							</div>
 							</div>
 						</details>
-						<div>
-							<Label htmlFor="mode">Mode</Label>
-							<Select
-								id="mode"
-								value={mode}
-								onChange={(e) => {
-									applyModeSelection(e.target.value as MonitorMode);
-								}}
-							>
-								{MONITOR_MODE_OPTIONS.map((o) => (
-									<option key={o.value} value={o.value}>
-										{o.optionLabel}
-									</option>
-								))}
-							</Select>
-							<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-								{MONITOR_MODE_OPTIONS.find((o) => o.value === mode)?.hint}
-							</p>
-						</div>
-						<div>
-							<Label htmlFor="interval">
-								Check interval (minutes, {minInterval}–{MAX_INTERVAL_MIN})
-							</Label>
-							<Input
-								id="interval"
-								type="number"
-								min={minInterval}
-								max={MAX_INTERVAL_MIN}
-								required
-								value={intervalRaw}
-								onChange={(e) => setIntervalRaw(e.target.value)}
-							/>
-							{intervalError(parseInterval(intervalRaw), minInterval) &&
-							intervalRaw.trim() !== "" ? (
-								<p className="mt-1 text-xs text-[var(--warning)]">
-									{intervalError(parseInterval(intervalRaw), minInterval)}
-								</p>
-							) : null}
-						</div>
+						<MonitorModeField value={mode} onChange={(m) => applyModeSelection(m)} />
+						<MonitorIntervalField
+							value={intervalRaw}
+							onChange={setIntervalRaw}
+							minInterval={minInterval}
+						/>
 						<div>
 							<Label htmlFor="email">Alert email (optional)</Label>
 							<Input
@@ -543,79 +326,26 @@ export default function NewMonitorPage() {
 								placeholder="you@company.com"
 							/>
 						</div>
-						{needsJs(mode) ? (
-							<label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5 text-sm text-[var(--ink)] transition hover:border-[var(--hairline-strong)]">
-								<input
-									type="checkbox"
-									checked={mode === "visual" ? true : jsRequired}
-									disabled={mode === "visual"}
-									onChange={(e) => setJsRequired(e.target.checked)}
-									className="h-4 w-4 rounded-[4px] border-[var(--hairline-strong)] bg-[var(--surface-1)] text-[var(--primary)] focus:ring-[var(--primary-focus)]"
-								/>
-								<span>
-									<span>Load page with JavaScript</span>
-									<span className="block text-xs text-[var(--ink-subtle)]">
-										Use for sites that need JavaScript to show their content.
-									</span>
-								</span>
-								{mode === "visual" ? (
-									<span className="text-xs text-[var(--ink-subtle)]">
-										— always on for visual diff
-									</span>
-								) : null}
-							</label>
-						) : mode === "readme" ? (
-							<p className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--ink-subtle)]">
-								README mode fetches <code>README.md</code> from the repo&apos;s default branch over HTTP.
-							</p>
-						) : mode === "site_links" ? (
-							<p className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--ink-subtle)]">
-								Site links mode reads the sitemap over HTTP and watches for
-								added or removed URLs.
-							</p>
-						) : mode === "security_scan" ? null : mode === "html_meta" ? (
-						<p className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--ink-subtle)]">
-							HTML / meta mode reads the raw HTML over HTTP and watches
-							code-level facts. JavaScript is not needed.
-						</p>
-						) : (
-						<p className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-2)] px-3 py-2 text-xs text-[var(--ink-subtle)]">
-							RSS mode reads the feed over HTTP and watches for added or removed entries.
-						</p>
-						)}
+						<MonitorJsOrNoticeField
+							mode={mode}
+							jsRequired={jsRequired}
+							onJsRequiredChange={setJsRequired}
+							title="Load page with JavaScript"
+							description="Use for sites that need JavaScript to show their content."
+							omitSecurityScanNotice
+						/>
 						<ScreenshotsToggleField
 							mode={mode}
 							checked={screenshotsEnabled}
 							onChange={setScreenshotsEnabled}
 						/>
 						<TagsField value={tagsRaw} onChange={setTagsRaw} />
-						{showsSelector(mode) ? (
-							<div>
-								<Label htmlFor="listSelector">{selectorLabel(mode)}</Label>
-								<Input
-									id="listSelector"
-									name="css_selector"
-									autoComplete="off"
-									spellCheck={false}
-									required={requiresSelector(mode)}
-									value={cssSelector ?? ""}
-									onChange={(e) => setCssSelector(e.target.value || null)}
-									placeholder={selectorPlaceholder(mode)}
-								/>
-								{supportsElementPicker(mode) ? (
-									<button
-										type="button"
-										onClick={() => setPickerOpen(true)}
-										className="mt-1.5 text-xs font-medium text-[var(--primary)] underline-offset-2 hover:underline"
-									>
-										Pick element visually instead
-									</button>
-								) : null}
-								<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-									{selectorHelp(mode)}
-								</p>
-							</div>
-						) : null}
+						<MonitorSelectorField
+							mode={mode}
+							value={cssSelector}
+							onChange={setCssSelector}
+							onOpenPicker={() => setPickerOpen(true)}
+						/>
 						<details className="rounded-lg border border-[var(--hairline)] px-3.5">
 							<summary className="cursor-pointer py-3 text-sm font-medium text-[var(--ink)] marker:text-[var(--ink-muted)]">
 								Advanced options
@@ -624,34 +354,12 @@ export default function NewMonitorPage() {
 								</span>
 							</summary>
 							<div className="space-y-5 pb-4">
-								<div>
-									<Label htmlFor="watch">Watch note (optional)</Label>
-									<Input
-										id="watch"
-										name="watch_note"
-										autoComplete="off"
-										value={watchNote}
-										onChange={(e) => setWatchNote(e.target.value)}
-										placeholder="e.g. Only care about pricing plan changes"
-									/>
-									<p className="mt-1 text-xs text-[var(--ink-subtle)]">
-										Focuses AI summaries and helps you remember intent.
-									</p>
-								</div>
-								<div>
-									<Label htmlFor="semanticTrigger">Semantic alert condition (optional)</Label>
-									<Input
-										id="semanticTrigger"
-										name="semantic_trigger"
-										autoComplete="off"
-										value={semanticTrigger}
-										onChange={(e) => setSemanticTrigger(e.target.value)}
-										placeholder="e.g. Alert only if pricing increases or a new tier is added"
-									/>
-									<p className="mt-1 text-xs text-[var(--ink-subtle)]">
-										Requires a configured LLM. Non-matching changes are filtered out; if AI evaluation is unavailable or fails, the change is allowed through (fail-open).
-									</p>
-								</div>
+								<MonitorIntentFields
+									watchNote={watchNote}
+									onWatchNoteChange={setWatchNote}
+									semanticTrigger={semanticTrigger}
+									onSemanticTriggerChange={setSemanticTrigger}
+								/>
 								<TimeoutSecondsField value={timeoutRaw} onChange={setTimeoutRaw} />
 								{mode === "visual" || (needsJs(mode) && jsRequired) ? (
 									<WaitSelectorField value={waitSelector} onChange={setWaitSelector} />
@@ -785,21 +493,24 @@ function SitemapDiscovery({
 
 	async function onCreate() {
 		if (!discovery || selected.size === 0) return;
-		const interval = parseInterval(intervalRaw);
-		const intervalProblem = intervalError(interval, minInterval);
-		if (intervalProblem) {
-			setError(intervalProblem);
+		const check = validateMonitorSubmission({
+			url: discovery.url,
+			mode,
+			cssSelector,
+			intervalRaw,
+			minInterval,
+			timeoutRaw: "",
+			allowEmptyTimeout: true,
+			headersRaw: "",
+			parseHeaders: false,
+			ignoreSelectorsRaw: ignoreSelectors,
+			ignoreRegexesRaw: ignoreRegexes,
+		});
+		if (!check.ok) {
+			setError(check.error);
 			return;
 		}
-		const needsPath = requiresSelector(mode);
-		if (needsPath && !cssSelector?.trim()) {
-			setError(
-				mode === "list_items"
-					? "List items mode requires a CSS selector."
-					: "JSON field mode requires a JSON path.",
-			);
-			return;
-		}
+		const { interval, ignoreSelectors: ignore, ignoreRegexes: ignoreRegex } = check.data;
 		setCreating(true);
 		setError(null);
 		setResult(null);
@@ -807,14 +518,12 @@ function SitemapDiscovery({
 			const ws = await ensureWorkspace();
 			const urls = [...selected];
 			setSubmittedUrls(urls);
-			const ignore = parseLinesInput(ignoreSelectors);
-			const ignoreRegex = parseLinesInput(ignoreRegexes);
 			const res = await api.createMonitorsFromSitemap(ws, {
 				url: discovery.url,
 				urls,
 				mode,
 				css_selector: cssSelector || null,
-				schedule_interval_minutes: interval!,
+				schedule_interval_minutes: interval,
 				js_required: mode === "visual" ? true : needsJs(mode) ? jsRequired : false,
 				ignore_selectors: showsIgnore(mode) && ignore.length ? ignore : null,
 				ignore_regexes: showsIgnoreRegexes(mode) && ignoreRegex.length ? ignoreRegex : null,
@@ -950,65 +659,31 @@ function SitemapDiscovery({
 							</div>
 
 							<div className="grid gap-4 sm:grid-cols-2">
-								<div>
-									<Label htmlFor="sm-mode">Mode</Label>
-									<Select
-										id="sm-mode"
-										value={mode}
-										onChange={(e) => {
-											const nextMode = e.target.value as MonitorMode;
-											if (selectorLabel(nextMode) !== selectorLabel(mode)) setCssSelector(null);
-											setMode(nextMode);
-											if (nextMode === "visual") setJsRequired(true);
-											if (!needsJs(nextMode)) setJsRequired(false);
-										}}
-									>
-										{MONITOR_MODE_OPTIONS.filter((o) =>
-											SITEMAP_IMPORT_MODES.includes(o.value),
-										).map((o) => (
-											<option key={o.value} value={o.value}>
-												{o.optionLabel}
-											</option>
-										))}
-									</Select>
-								</div>
-								<div>
-									<Label htmlFor="sm-interval">
-										Check interval (minutes, {minInterval}–
-										{MAX_INTERVAL_MIN})
-									</Label>
-									<Input
-										id="sm-interval"
-										type="number"
-										min={minInterval}
-										max={MAX_INTERVAL_MIN}
-										required
-										value={intervalRaw}
-										onChange={(e) => setIntervalRaw(e.target.value)}
-									/>
-									{intervalError(parseInterval(intervalRaw), minInterval) &&
-									intervalRaw.trim() !== "" ? (
-										<p className="mt-1 text-xs text-[var(--warning)]">
-											{intervalError(parseInterval(intervalRaw), minInterval)}
-										</p>
-									) : null}
-								</div>
+								<MonitorModeField
+									id="sm-mode"
+									value={mode}
+									allowedModes={SITEMAP_IMPORT_MODES}
+									showHint={false}
+									onChange={(nextMode) => {
+										if (selectorLabel(nextMode) !== selectorLabel(mode)) setCssSelector(null);
+										setMode(nextMode);
+										if (nextMode === "visual") setJsRequired(true);
+										if (!needsJs(nextMode)) setJsRequired(false);
+									}}
+								/>
+								<MonitorIntervalField
+									id="sm-interval"
+									value={intervalRaw}
+									onChange={setIntervalRaw}
+									minInterval={minInterval}
+								/>
 							</div>
-							{showsSelector(mode) ? (
-								<div>
-									<Label htmlFor="sm-listSelector">{selectorLabel(mode)}</Label>
-									<Input
-										id="sm-listSelector"
-										required={requiresSelector(mode)}
-										value={cssSelector ?? ""}
-										onChange={(e) => setCssSelector(e.target.value || null)}
-										placeholder={selectorPlaceholder(mode)}
-									/>
-									<p className="mt-1.5 text-xs text-[var(--ink-subtle)]">
-										{selectorHelp(mode)}
-									</p>
-								</div>
-							) : null}
+							<MonitorSelectorField
+								id="sm-listSelector"
+								mode={mode}
+								value={cssSelector}
+								onChange={setCssSelector}
+							/>
 							{needsJs(mode) ? (
 								<label className="flex cursor-pointer items-center gap-2.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface-1)] px-3 py-2.5 text-sm text-[var(--ink)] transition hover:border-[var(--hairline-strong)]">
 									<input

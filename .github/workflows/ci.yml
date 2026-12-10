@@ -205,23 +205,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
-          cache: npm
-          cache-dependency-path: workers/browser-failover/package-lock.json
-      - name: Install browser worker dependencies
-        working-directory: workers/browser-failover
-        run: npm ci
-      - name: Test browser failover worker
-        working-directory: workers/browser-failover
-        run: npm test
       - name: Test share cache worker
         working-directory: workers/share-cache
         run: npm test
-      - name: Validate browser worker config
-        working-directory: workers/browser-failover
-        run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/browser-failover"
       - name: Validate share cache worker config
         working-directory: workers/share-cache
-        run: ../browser-failover/node_modules/.bin/wrangler deploy --dry-run --config wrangler.toml --outdir "$RUNNER_TEMP/share-cache"
+        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.toml --outdir "$RUNNER_TEMP/share-cache"
 
   container:
     name: Docker image and Compose validation
