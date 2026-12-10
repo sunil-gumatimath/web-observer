@@ -598,28 +598,33 @@ _MIN_HERO_WIDTH = 300
 _MIN_HERO_HEIGHT = 150
 
 
-def _looks_like_image(data: bytes) -> bool:
-    """True when ``data`` matches a supported raster image or SVG header."""
+def _detect_image_format(data: bytes) -> tuple[str, str] | None:
+    """Sniff supported image magic bytes; return ``(ext, mime)`` or *None*."""
     if not data:
-        return False
+        return None
     head = data[:512].lstrip().lower()
     if head.startswith(b"\x89png\r\n\x1a\n"):
-        return True
+        return "png", "image/png"
     if head.startswith(b"\xff\xd8\xff"):
-        return True
+        return "jpg", "image/jpeg"
     if head.startswith(b"gif8"):
-        return True
+        return "gif", "image/gif"
     if head.startswith(b"riff") and b"webp" in head[:16]:
-        return True
+        return "webp", "image/webp"
     if b"ftypavif" in head[:32] or b"ftypavis" in head[:32]:
-        return True
+        return "avif", "image/avif"
     if len(data) > 4 and data[:4] == b"\x00\x00\x01\x00":
-        return True
+        return "ico", "image/x-icon"
     if b"<svg" in data[:4096].lower() and not (
         head.startswith(b"<!doctype html") or head.startswith(b"<html")
     ):
-        return True
-    return False
+        return "svg", "image/svg+xml"
+    return None
+
+
+def _looks_like_image(data: bytes) -> bool:
+    """True when ``data`` matches a supported raster image or SVG header."""
+    return _detect_image_format(data) is not None
 
 
 def _is_unavatar_placeholder(data: bytes) -> bool:
@@ -688,34 +693,12 @@ def _download_image(url: str, *, max_bytes: int = MAX_IMAGE_BYTES) -> bytes | No
 
 
 def sniff_image_type(data: bytes) -> tuple[str, str]:
-    """Return ``(extension, content_type)`` describing the *actual* bytes.
-
-    Brand assets are fetched from arbitrary third-party pages and are very often
-    SVG or ICO even though the candidate URL looks like a generic icon. Saving
-    those bytes as ``.png`` and serving them with ``Content-Type: image/png``
-    makes browsers refuse to render the image (the logo silently appears broken
-    while the request still returns 200), so the real type has to be detected
-    rather than assumed.
-    """
-    head = data[:512].lstrip().lower()
-    if head.startswith(b"\x89png\r\n\x1a\n"):
-        return "png", "image/png"
-    if head.startswith(b"\xff\xd8\xff"):
-        return "jpg", "image/jpeg"
-    if head.startswith(b"gif8"):
-        return "gif", "image/gif"
-    if head.startswith(b"riff") and b"webp" in head[:16]:
-        return "webp", "image/webp"
-    # AVIF: ftypavif / ftypavis
-    if b"ftypavif" in head[:32] or b"ftypavis" in head[:32]:
-        return "avif", "image/avif"
-    # SVGs often have leading XML comments/license headers > 512 bytes.
+    """Return ``(extension, content_type)`` describing the *actual* bytes."""
+    detected = _detect_image_format(data)
+    if detected is not None:
+        return detected
     if b"<svg" in data[:4096].lower():
         return "svg", "image/svg+xml"
-    if len(data) > 4 and data[:4] == b"\x00\x00\x01\x00":
-        return "ico", "image/x-icon"
-    # Unknown/mislabelled: fall back to PNG so behavior is unchanged for the
-    # common case rather than storing something we cannot serve correctly.
     return "png", "image/png"
 
 
@@ -818,7 +801,6 @@ def _probe_html_preview_candidate(candidate_url: str, *, timeout_seconds: int) -
             candidate_url,
             timeout_seconds=timeout_seconds,
             max_response_bytes=512_000,
-            respect_robots=False,
         )
     except FetchError as exc:
         # Bot-walled HTML sites still work via headless browser / provider fallback.
@@ -857,7 +839,6 @@ def resolve_brand_preview_target(
             url,
             timeout_seconds=timeout_seconds,
             max_response_bytes=512_000,
-            respect_robots=False,
         )
     except FetchError as exc:
         if is_non_html_mode:
@@ -927,24 +908,6 @@ def store_live_preview_with_meta(
         except Exception:  # noqa: BLE001
             rendered_meta = None
     return key, rendered_meta
-
-
-def store_live_preview(
-    monitor_id: uuid.UUID,
-    url: str,
-    *,
-    mode: str | None = None,
-) -> str | None:
-    """Render ``url`` (or its site homepage for feeds/APIs) and store the screenshot.
-
-    Works for any HTML site (no reliance on og:image / favicon). Only the
-    visible viewport is captured so the image matches the dashboard banner.
-    Returns ``None`` when the monitor targets a non-HTML endpoint with no HTML
-    homepage. Raises ``FetchError`` (SSRF-blocked, bot challenge, timeout, ...)
-    — callers decide how to degrade; the UI keeps showing the hero/logo.
-    """
-    key, _meta = store_live_preview_with_meta(monitor_id, url, mode=mode)
-    return key
 
 
 def brand_asset_keys(brand: dict | None) -> list[str]:

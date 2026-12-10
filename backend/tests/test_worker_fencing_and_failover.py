@@ -526,7 +526,6 @@ def test_provider_fallback_does_not_pass_mode_to_browser_primary() -> None:
         monitor_mode="page_content",
         timeout_seconds=5,
         max_response_bytes=1000,
-        respect_robots=False,
         primary=browser_primary,
     )
     assert result.status_code == 200

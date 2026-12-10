@@ -92,19 +92,12 @@ def _read_sitemap_document(
         logger.debug("%s_failed loc=%s error=%s", log_tag, url, exc.code)
         return None
     try:
-        locs = parse_sitemap_xml(text)
+        return _parse_sitemap_xml_with_root(text)
     except SitemapError:
         return None
-    return _root_tag(text), locs
 
 
-def parse_sitemap_xml(text: str) -> list[str]:
-    """Parse sitemap XML text into a list of ``<loc>`` URLs.
-
-    Handles both a flat ``<urlset>`` and a ``<sitemapindex>`` (returning the
-    child sitemap URLs — recursion happens in :func:`discover_sitemap_urls`).
-    Namespace-agnostic. Returns ``[]`` for empty or non-sitemap XML.
-    """
+def _parse_sitemap_xml_with_root(text: str) -> tuple[str | None, list[str]]:
     try:
         root = ET.fromstring(text)
     except ET.ParseError as exc:
@@ -128,12 +121,21 @@ def parse_sitemap_xml(text: str) -> list[str]:
         for child in parent:
             if _strip_ns(child.tag) == "loc" and child.text:
                 urls.append(child.text.strip())
-    # Basic sanity: a sitemap must contain at least one <loc>.
     if not urls:
-        return []
+        return local, []
     if local not in ("urlset", "sitemapindex"):
-        # Tolerate feeds that omit the namespace but still carry <loc> entries.
         logger.debug("sitemap_root_unexpected tag=%s", local)
+    return local, urls
+
+
+def parse_sitemap_xml(text: str) -> list[str]:
+    """Parse sitemap XML text into a list of ``<loc>`` URLs.
+
+    Handles both a flat ``<urlset>`` and a ``<sitemapindex>`` (returning the
+    child sitemap URLs — recursion happens in :func:`discover_sitemap_urls`).
+    Namespace-agnostic. Returns ``[]`` for empty or non-sitemap XML.
+    """
+    _local, urls = _parse_sitemap_xml_with_root(text)
     return urls
 
 
@@ -143,7 +145,6 @@ def _fetch_text(url: str, *, timeout_seconds: int, max_bytes: int) -> str:
             url,
             timeout_seconds=timeout_seconds,
             max_response_bytes=max_bytes,
-            respect_robots=True,
         )
     except FetchError as exc:
         raise SitemapError("fetch_failed", f"Failed to fetch {url}: {exc.message}") from exc
@@ -392,15 +393,6 @@ def discover_sitemap_urls(
             f"No sitemap found for this site (tried {tried}, and robots.txt).",
         )
     return parsed
-
-
-def _root_tag(text: str) -> str | None:
-    """Return the local tag name of the XML root, or None if unparsable."""
-    try:
-        root = ET.fromstring(text)
-    except ET.ParseError:
-        return None
-    return _strip_ns(root.tag)
 
 
 def sitemap_monitor_urls(

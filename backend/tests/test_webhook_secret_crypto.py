@@ -11,7 +11,6 @@ from app.services.tokens import (
     hash_token,
     legacy_hash_token,
     new_token,
-    verify_token,
 )
 
 
@@ -34,7 +33,6 @@ def test_token_new_scheme_verify() -> None:
     assert token_hash.startswith("v2$")
     assert hash_token(token) == token_hash
     assert token_hash in candidate_hashes(token)
-    assert verify_token(token, token_hash)
 
 
 def test_token_legacy_v1_hmac_scheme_still_verifies() -> None:
@@ -54,7 +52,6 @@ def test_token_legacy_v1_hmac_scheme_still_verifies() -> None:
         ).hexdigest()
     )
     assert legacy in candidate_hashes(token)
-    assert verify_token(token, legacy)
 
 
 def test_token_old_scheme_still_verifies() -> None:
@@ -62,14 +59,13 @@ def test_token_old_scheme_still_verifies() -> None:
     legacy = legacy_hash_token(token)
     assert not legacy.startswith(("v1$", "v2$"))
     assert legacy in candidate_hashes(token)
-    assert verify_token(token, legacy)
 
 
 def test_tampered_token_rejected() -> None:
     token, token_hash, _prefix = new_token()
-    assert not verify_token(token + "tampered", token_hash)
-    assert not verify_token(token + "tampered", legacy_hash_token(token))
-    assert not verify_token("wrong-token", token_hash)
+    assert token_hash not in candidate_hashes(token + "tampered")
+    assert legacy_hash_token(token) not in candidate_hashes(token + "tampered")
+    assert token_hash not in candidate_hashes("wrong-token")
 
 
 def test_encrypt_raises_when_crypto_backend_missing(monkeypatch: pytest.MonkeyPatch) -> None:

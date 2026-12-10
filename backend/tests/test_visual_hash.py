@@ -1,9 +1,9 @@
 import io
 
 from app.services.visual import (
+    _capture_from_png,
     average_hash,
     hamming_distance_hex,
-    perceptual_hash,
     visual_diff_summary,
 )
 
@@ -61,7 +61,7 @@ def test_different_patterns_distant() -> None:
 
 def test_phash_stable_for_identical_image() -> None:
     png = _news_page_png()
-    assert perceptual_hash(png) == perceptual_hash(png)
+    assert _capture_from_png(png).phash == _capture_from_png(png).phash
 
 
 def test_phash_reacts_to_a_single_added_headline() -> None:
@@ -76,7 +76,7 @@ def test_phash_reacts_to_a_single_added_headline() -> None:
     changed = _news_page_png(extra_headline=True)
 
     assert hamming_distance_hex(average_hash(base), average_hash(changed)) <= 5
-    assert hamming_distance_hex(perceptual_hash(base), perceptual_hash(changed)) > 8
+    assert hamming_distance_hex(_capture_from_png(base).phash, _capture_from_png(changed).phash) > 8
 
 
 def test_visual_diff_summary_prefers_phash() -> None:

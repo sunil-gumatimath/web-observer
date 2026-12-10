@@ -209,43 +209,45 @@ def bot_challenge_message(url: str, challenge: str, mode: str | None = None) -> 
     return f"Blocked while fetching {url}: {challenge}. {advice}"
 
 
-def fetch_binary(
-    url: str,
+def _origin(url: str) -> tuple[str, str]:
+    parsed = urlparse(url)
+    scheme = parsed.scheme.lower()
+    host = (parsed.hostname or "").lower()
+    port = parsed.port or (443 if scheme == "https" else 80)
+    return (scheme, f"{host}:{port}")
+
+
+def _stream_pinned_with_redirects(
+    current: str,
     *,
-    timeout_seconds: int,
+    timeout: httpx.Timeout,
+    headers: dict[str, str],
     max_response_bytes: int,
-    extra_headers: dict[str, str] | None = None,
-) -> FetchResult:
-    """Fetch arbitrary bytes (images etc.) with the same SSRF protection as ``fetch_url``.
-
-    Unlike ``fetch_url`` this does not reject binary content types (brand
-    assets are images) and skips robots.txt.  Every redirect hop is re-validated
-    against private/internal IPs and each hop's IP is pinned into the transport,
-    so a first-hop redirect to ``169.254.169.254`` / ``127.0.0.1`` is blocked.
-    """
-    # Initial validation must go through the same SSRFError -> FetchError
-    # conversion as every other hop: callers (branding) only catch FetchError,
-    # and a raw SSRFError (e.g. first hop DNS failure) used to escape as a 500.
-    try:
-        current = validate_url_for_fetch(url, resolve_dns=True).url
-    except SSRFError as exc:
-        raise FetchError(exc.code, str(exc)) from exc
-    timeout = httpx.Timeout(timeout_seconds, connect=min(10.0, timeout_seconds))
-    headers = {"User-Agent": get_settings().http_user_agent}
-    if extra_headers:
-        headers.update(extra_headers)
-
-    started = time.perf_counter()
-    deadline = started + timeout_seconds
+    started: float,
+    deadline: float,
+    active_method: str = "GET",
+    active_body: str | None = None,
+    custom_keys: set[str] | None = None,
+    auto_content_type: bool = False,
+    reject_binary_content_type: bool = False,
+) -> tuple[str, int, dict[str, str], str, str | None, bytes, int]:
+    """Stream *current* through ``_pinned_stream`` with SSRF-validated redirects."""
     redirects = 0
-
     while True:
         _check_total_deadline(deadline)
-        # Resolve + validate + pin every hop (defeats DNS-rebinding / TOCTOU).
-        # _pinned_stream tries each validated IP in turn, so one dead CDN PoP
-        # cannot fail the whole fetch, and streams chunks before buffering.
         try:
-            with _pinned_stream(current, timeout=timeout, headers=headers) as response:
+            stream_ctx = (
+                _pinned_stream(current, timeout=timeout, headers=headers)
+                if active_method == "GET" and active_body is None
+                else _pinned_stream(
+                    current,
+                    timeout=timeout,
+                    headers=headers,
+                    method=active_method,
+                    content=active_body,
+                )
+            )
+            with stream_ctx as response:
                 _check_total_deadline(deadline)
                 if response.is_redirect:
                     redirects += 1
@@ -254,12 +256,46 @@ def fetch_binary(
                     location = response.headers.get("location")
                     if not location:
                         raise FetchError("invalid_url", "Redirect without Location header")
+                    prev_origin = _origin(current)
                     next_url = urljoin(current, location)
                     try:
                         current = validate_url_for_fetch(next_url, resolve_dns=True).url
                     except SSRFError as exc:
                         raise FetchError(exc.code, str(exc)) from exc
+                    if response.status_code in (301, 302, 303) and active_method == "POST":
+                        active_method = "GET"
+                        active_body = None
+                        if auto_content_type:
+                            headers.pop("Content-Type", None)
+                    if custom_keys is not None and _origin(current) != prev_origin:
+                        if active_method == "POST":
+                            raise FetchError(
+                                "redirect_blocked",
+                                "Refusing cross-origin redirect that would forward a POST body",
+                                http_status=response.status_code,
+                            )
+                        for ck in list(custom_keys):
+                            headers.pop(ck, None)
+                        custom_keys.clear()
                     continue
+
+                content_type = response.headers.get("content-type", "")
+                if (
+                    reject_binary_content_type
+                    and content_type
+                    and not any(
+                        t in content_type.lower()
+                        for t in ("text/", "html", "xml", "json", "javascript", "application/xhtml")
+                    )
+                ):
+                    if any(
+                        t in content_type.lower() for t in ("image/", "video/", "audio/", "pdf")
+                    ):
+                        raise FetchError(
+                            "unsupported_content_type",
+                            f"Unsupported content type: {content_type}",
+                            http_status=response.status_code,
+                        )
 
                 chunks: list[bytes] = []
                 total = 0
@@ -280,24 +316,55 @@ def fetch_binary(
                 except httpx.RequestError as exc:
                     raise FetchError("internal_error", str(exc)) from exc
 
-                return FetchResult(
-                    final_url=current,
-                    status_code=response.status_code,
-                    content=b"".join(chunks),
-                    text="",
-                    content_type=response.headers.get("content-type", ""),
-                    latency_ms=round((time.perf_counter() - started) * 1000),
+                latency_ms = round((time.perf_counter() - started) * 1000)
+                return (
+                    current,
+                    response.status_code,
+                    dict(response.headers),
+                    content_type,
+                    response.encoding,
+                    b"".join(chunks),
+                    latency_ms,
                 )
         except SSRFError as exc:
             raise FetchError(exc.code, str(exc)) from exc
 
 
-def _origin(url: str) -> tuple[str, str]:
-    parsed = urlparse(url)
-    scheme = parsed.scheme.lower()
-    host = (parsed.hostname or "").lower()
-    port = parsed.port or (443 if scheme == "https" else 80)
-    return (scheme, f"{host}:{port}")
+def fetch_binary(
+    url: str,
+    *,
+    timeout_seconds: int,
+    max_response_bytes: int,
+    extra_headers: dict[str, str] | None = None,
+) -> FetchResult:
+    """Fetch arbitrary bytes (images etc.) with the same SSRF protection as ``fetch_url``."""
+    try:
+        current = validate_url_for_fetch(url, resolve_dns=True).url
+    except SSRFError as exc:
+        raise FetchError(exc.code, str(exc)) from exc
+    timeout = httpx.Timeout(timeout_seconds, connect=min(10.0, timeout_seconds))
+    headers = {"User-Agent": get_settings().http_user_agent}
+    if extra_headers:
+        headers.update(extra_headers)
+    started = time.perf_counter()
+    final_url, resp_status, _hdrs, content_type, _enc, content, latency_ms = (
+        _stream_pinned_with_redirects(
+            current,
+            timeout=timeout,
+            headers=headers,
+            max_response_bytes=max_response_bytes,
+            started=started,
+            deadline=started + timeout_seconds,
+        )
+    )
+    return FetchResult(
+        final_url=final_url,
+        status_code=resp_status,
+        content=content,
+        text="",
+        content_type=content_type,
+        latency_ms=latency_ms,
+    )
 
 
 def fetch_url(
@@ -305,16 +372,12 @@ def fetch_url(
     *,
     timeout_seconds: int,
     max_response_bytes: int,
-    respect_robots: bool = True,
     mode: str | None = None,
     http_method: str = "GET",
     request_headers: dict[str, str] | None = None,
     request_body: str | None = None,
 ) -> FetchResult:
     settings = get_settings()
-    user_agent = settings.http_user_agent
-    # Same SSRFError -> FetchError conversion as fetch_binary: the initial hop
-    # below is caller-facing and every caller catches FetchError, not SSRFError.
     try:
         current = validate_url_for_fetch(url, resolve_dns=True).url
     except SSRFError as exc:
@@ -326,7 +389,7 @@ def fetch_url(
     active_body: str | None = request_body if active_method == "POST" else None
 
     timeout = httpx.Timeout(timeout_seconds, connect=min(10.0, timeout_seconds))
-    headers = {"User-Agent": user_agent}
+    headers = {"User-Agent": settings.http_user_agent}
     accept_header = _MODE_ACCEPT_HEADERS.get(mode or "")
     if accept_header:
         headers["Accept"] = accept_header
@@ -352,119 +415,34 @@ def fetch_url(
         if not any(k.lower() == "content-type" for k in headers):
             headers["Content-Type"] = "application/json"
             auto_content_type = True
-    # respect_robots is kept in the signature for compatibility; previously it
-    # performed a soft-skip GET /robots.txt on every check without blocking.
-    _ = respect_robots
 
     started = time.perf_counter()
-    deadline = started + timeout_seconds
-    redirects = 0
+    final_url, resp_status, resp_headers, content_type, enc, content, latency_ms = (
+        _stream_pinned_with_redirects(
+            current,
+            timeout=timeout,
+            headers=headers,
+            max_response_bytes=max_response_bytes,
+            started=started,
+            deadline=started + timeout_seconds,
+            active_method=active_method,
+            active_body=active_body,
+            custom_keys=custom_keys,
+            auto_content_type=auto_content_type,
+            reject_binary_content_type=True,
+        )
+    )
+    encoding = enc or "utf-8"
+    try:
+        text = content.decode(encoding, errors="replace")
+    except (LookupError, TypeError):
+        text = content.decode("utf-8", errors="replace")
 
-    while True:
-        _check_total_deadline(deadline)
-        # Resolve + validate + pin every hop (defeats DNS-rebinding / TOCTOU).
-        # _pinned_stream tries each validated IP in turn and enforces
-        # max_response_bytes while streaming before buffering the body.
-        try:
-            stream_ctx = (
-                _pinned_stream(current, timeout=timeout, headers=headers)
-                if active_method == "GET" and active_body is None
-                else _pinned_stream(
-                    current,
-                    timeout=timeout,
-                    headers=headers,
-                    method=active_method,
-                    content=active_body,
-                )
-            )
-            with stream_ctx as response:
-                _check_total_deadline(deadline)
-                if response.is_redirect:
-                    redirects += 1
-                    if redirects > MAX_REDIRECTS:
-                        raise FetchError("redirect_limit", f"Exceeded {MAX_REDIRECTS} redirects")
-                    location = response.headers.get("location")
-                    if not location:
-                        raise FetchError("invalid_url", "Redirect without Location header")
-                    prev_origin = _origin(current)
-                    next_url = urljoin(current, location)
-                    # Re-validate every hop (SSRF + DNS); pin happens next iteration.
-                    try:
-                        current = validate_url_for_fetch(next_url, resolve_dns=True).url
-                    except SSRFError as exc:
-                        raise FetchError(exc.code, str(exc)) from exc
-                    if response.status_code in (301, 302, 303) and active_method == "POST":
-                        active_method = "GET"
-                        active_body = None
-                        if auto_content_type:
-                            headers.pop("Content-Type", None)
-                    if _origin(current) != prev_origin:
-                        if active_method == "POST":
-                            raise FetchError(
-                                "redirect_blocked",
-                                "Refusing cross-origin redirect that would forward a POST body",
-                                http_status=response.status_code,
-                            )
-                        for ck in list(custom_keys):
-                            headers.pop(ck, None)
-                        custom_keys.clear()
-                    continue
-
-                content_type = response.headers.get("content-type", "")
-                # Allow common text/html and text/* for MVP
-                if content_type and not any(
-                    t in content_type.lower()
-                    for t in ("text/", "html", "xml", "json", "javascript", "application/xhtml")
-                ):
-                    # Soft allow empty content-type and application/octet-stream (may be mislabelled HTML);
-                    # sniff HTML after buffering content. Hard block obvious binary types only.
-                    if any(
-                        t in content_type.lower() for t in ("image/", "video/", "audio/", "pdf")
-                    ):
-                        raise FetchError(
-                            "unsupported_content_type",
-                            f"Unsupported content type: {content_type}",
-                            http_status=response.status_code,
-                        )
-
-                # Stream the body, enforcing the size limit BEFORE buffering it all.
-                chunks: list[bytes] = []
-                total = 0
-                try:
-                    for chunk in response.iter_bytes():
-                        _check_total_deadline(deadline)
-                        total += len(chunk)
-                        if total > max_response_bytes:
-                            raise FetchError(
-                                "response_too_large",
-                                f"Response size exceeds limit {max_response_bytes}",
-                                http_status=response.status_code,
-                            )
-                        chunks.append(chunk)
-                    _check_total_deadline(deadline)
-                except httpx.TimeoutException as exc:
-                    raise FetchError("read_timeout", str(exc)) from exc
-                except httpx.RequestError as exc:
-                    raise FetchError("internal_error", str(exc)) from exc
-
-                content = b"".join(chunks)
-                encoding = response.encoding or "utf-8"
-                try:
-                    text = content.decode(encoding, errors="replace")
-                except (LookupError, TypeError):
-                    text = content.decode("utf-8", errors="replace")
-
-                latency_ms = round((time.perf_counter() - started) * 1000)
-                resp_status = response.status_code
-                challenge = detect_bot_challenge(
-                    status_code=resp_status,
-                    headers=dict(response.headers),
-                    text=text,
-                )
-                break
-        except SSRFError as exc:
-            raise FetchError(exc.code, str(exc)) from exc
-
+    challenge = detect_bot_challenge(
+        status_code=resp_status,
+        headers=resp_headers,
+        text=text,
+    )
     if challenge:
         raise FetchError(
             "bot_challenge",
@@ -472,7 +450,7 @@ def fetch_url(
             http_status=resp_status,
         )
     return FetchResult(
-        final_url=current,
+        final_url=final_url,
         status_code=resp_status,
         content=content,
         text=text,

@@ -120,22 +120,20 @@ def _recover_pending_enrichment(
 def _dispatch_recovery_notifications(
     outbox_ids: list[uuid.UUID], webhook_ids: list[uuid.UUID]
 ) -> None:
+    from app.workers.run_guard import dispatch_dramatiq
+
     if webhook_ids:
         from app.workers.webhooks import deliver_webhook_message
 
-        for webhook_id in webhook_ids:
-            try:
-                deliver_webhook_message.send(str(webhook_id))
-            except Exception:  # noqa: BLE001
-                logger.exception("webhook_enqueue_failed async_fallback id=%s", webhook_id)
+        dispatch_dramatiq(
+            deliver_webhook_message, webhook_ids, "webhook_enqueue_failed async_fallback"
+        )
     if outbox_ids:
         from app.workers.notifications import deliver_outbox_message
 
-        for outbox_id in outbox_ids:
-            try:
-                deliver_outbox_message.send(str(outbox_id))
-            except Exception:  # noqa: BLE001
-                logger.exception("notification_enqueue_failed async_fallback id=%s", outbox_id)
+        dispatch_dramatiq(
+            deliver_outbox_message, outbox_ids, "notification_enqueue_failed async_fallback"
+        )
 
 
 def recover_stale_ai_enrichments(db, now: datetime | None = None) -> int:
@@ -431,19 +429,5 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
             enrichment.is_noise,
             enrichment.tokens_used,
         )
-        if webhook_ids:
-            try:
-                from app.workers.webhooks import deliver_webhook_message
-
-                for wid in webhook_ids:
-                    deliver_webhook_message.send(str(wid))
-            except Exception:  # noqa: BLE001
-                logger.exception("webhook_enqueue_failed async")
-        # Trigger notification delivery via dramatiq
-        try:
-            from app.workers.notifications import deliver_outbox_message
-
-            for oid in outbox_ids:
-                deliver_outbox_message.send(str(oid))
-        except Exception:  # noqa: BLE001
-            logger.exception("notification_enqueue_failed async")
+        if webhook_ids or outbox_ids:
+            _dispatch_recovery_notifications(outbox_ids, webhook_ids)

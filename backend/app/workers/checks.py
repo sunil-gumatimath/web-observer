@@ -4,18 +4,17 @@ from __future__ import annotations
 
 import logging
 import time
-from datetime import UTC, datetime
 
 import dramatiq
 
 from app.config import get_settings
 from app.models import Monitor
-from app.models.entities import RunStatus, needs_browser
+from app.models.entities import needs_browser
 from app.services import context_dev
 from app.services.fetcher import FetchError, FetchResult, fetch_url
 from app.services.sitemap import SitemapError, sitemap_monitor_text
 from app.workers.broker import redis_broker  # noqa: F401
-from app.workers.run_guard import execute_monitored_run
+from app.workers.run_guard import execute_monitored_run, requeue_misrouted_run
 
 logger = logging.getLogger(__name__)
 settings = get_settings()
@@ -64,7 +63,6 @@ def fetch_page_with_provider_fallback(
     monitor_mode: str,
     timeout_seconds: int,
     max_response_bytes: int,
-    respect_robots: bool = True,
     primary=None,
     primary_kwargs: dict | None = None,
     allow_provider_fallback: bool = True,
@@ -79,8 +77,6 @@ def fetch_page_with_provider_fallback(
     # browser fetcher) have their own signature and must not receive it.
     if primary is None:
         kwargs["mode"] = monitor_mode
-    if respect_robots:
-        kwargs["respect_robots"] = True
     if primary_kwargs:
         kwargs.update(primary_kwargs)
     pk = primary_kwargs or {}
@@ -165,19 +161,11 @@ def run_http_check(run_id: str) -> None:
     """Execute a single HTTP monitor run end-to-end."""
 
     def _pre_run_hook(monitor, run, db):
-        # Misrouted browser job. The queue is derived from the mode (see
-        # needs_browser), so this fires only for a monitor that genuinely needs
-        # Playwright: site_links/rss_feed/readme/security_scan/html_meta stay
-        # on THIS worker even when a stale js_required says otherwise.
+        # Misrouted browser job: bounce back to browser queue.
         if needs_browser(monitor):
             from app.workers.browser_checks import run_browser_check
 
-            run.status = RunStatus.QUEUED.value
-            # Restart the reaper's QUEUED clock so HTTP queue backlog does not
-            # eat into the browser queue's grace window.
-            run.queued_at = datetime.now(UTC)
-            db.commit()
-            run_browser_check.send(run_id)
+            requeue_misrouted_run(db, run, run_browser_check, run_id)
             return True
         return False
 
@@ -293,7 +281,6 @@ def run_http_check(run_id: str) -> None:
                     monitor.url,
                     timeout_seconds=monitor.timeout_seconds,
                     max_response_bytes=monitor.max_response_bytes,
-                    respect_robots=True,
                     mode=monitor.mode,
                     **req_kwargs,  # type: ignore[arg-type]
                 ),
@@ -302,7 +289,6 @@ def run_http_check(run_id: str) -> None:
             monitor.url,
             timeout_seconds=monitor.timeout_seconds,
             max_response_bytes=monitor.max_response_bytes,
-            respect_robots=True,
             mode=monitor.mode,
             **req_kwargs,  # type: ignore[arg-type]
         )

@@ -207,7 +207,6 @@ def _fetch_github_api_readme(
         api_url,
         timeout_seconds=timeout_seconds,
         max_response_bytes=max_response_bytes,
-        respect_robots=False,
     )
     if result.status_code == 404:
         return None
@@ -304,7 +303,6 @@ def fetch_readme_text(
                 raw_url,
                 timeout_seconds=probe_timeout,
                 max_response_bytes=max_response_bytes,
-                respect_robots=False,
             )
             if result.status_code == 404:
                 continue
@@ -324,10 +322,6 @@ def fetch_readme_text(
         except FetchError as exc:
             if exc.code == "response_too_large":
                 raise
-            # 404 is expected for wrong branch/filename — try next
-            if "404" in str(exc) or getattr(exc, "code", None) in ("http_client_error",):
-                last_exc = exc
-                continue
             last_exc = exc
             continue
         except Exception as exc:  # noqa: BLE001

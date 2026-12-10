@@ -69,17 +69,3 @@ def legacy_hash_token(token: str) -> str:
 def candidate_hashes(token: str) -> list[str]:
     """All stored-hash forms a presented token may match (new + legacy)."""
     return [hash_token(token), legacy_hmac_hash_token(token), legacy_hash_token(token)]
-
-
-def verify_token(token: str, stored_hash: str) -> bool:
-    """Dual-verify a presented token against a stored hash.
-
-    ``v2$``-prefixed rows verify with the HKDF purpose key; ``v1$`` rows with
-    the legacy SECRET_KEY HMAC; anything else is a legacy unsalted digest.
-    Comparison is constant-time either way.
-    """
-    if stored_hash.startswith(SCHEME_PREFIX):
-        return hmac.compare_digest(hash_token(token), stored_hash)
-    if stored_hash.startswith(_LEGACY_SCHEME_PREFIX):
-        return hmac.compare_digest(legacy_hmac_hash_token(token), stored_hash)
-    return hmac.compare_digest(legacy_hash_token(token), stored_hash)

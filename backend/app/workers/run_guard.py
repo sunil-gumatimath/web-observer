@@ -111,22 +111,30 @@ def fail_run(
     run.finished_at = now
 
 
-def enqueue_outbox(outbox_ids) -> None:
-    """Best-effort dramatiq enqueue for outbox rows.
-
-    A Redis outage during enqueue must not re-raise out of the worker
-    (that would trigger dramatiq retries whose claim fails rowcount-0 and
-    ends in pointless retry cycles). Re-enqueued rows sit PENDING until the
-    periodic outbox reaper re-dispatches them.
-    """
-    for oid in outbox_ids:
+def dispatch_dramatiq(actor: object, item_ids: object, log_event: str) -> None:
+    """Best-effort per-item Dramatiq enqueue; broker failures stay logged."""
+    for item_id in item_ids:  # type: ignore[attr-defined]
         try:
-            deliver_outbox_message.send(str(oid))
-        except Exception:  # noqa: BLE001 - delivery reaper recovers later
-            logger.warning(
-                "outbox_enqueue_failed outbox_id=%s (row stays pending; reaper will retry)",
-                oid,
-            )
+            actor.send(str(item_id))  # type: ignore[attr-defined]
+        except Exception:  # noqa: BLE001 - DB state commits independently; reaper recovers
+            logger.warning("%s item_id=%s", log_event, item_id, exc_info=True)
+
+
+def enqueue_outbox(outbox_ids) -> None:
+    """Best-effort dramatiq enqueue for outbox rows."""
+    dispatch_dramatiq(
+        deliver_outbox_message,
+        outbox_ids,
+        "outbox_enqueue_failed (row stays pending; reaper will retry)",
+    )
+
+
+def requeue_misrouted_run(db: Session, run: MonitorRun, target_actor: object, run_id: str) -> None:
+    """Reset QUEUED timestamp and forward a misrouted run to the right queue."""
+    run.status = RunStatus.QUEUED.value
+    run.queued_at = datetime.now(UTC)
+    db.commit()
+    target_actor.send(run_id)  # type: ignore[attr-defined]
 
 
 def _charge_failed_check(db: Session, monitor: Monitor) -> None:
@@ -174,7 +182,9 @@ def _safe_run_id(run: MonitorRun):
     return getattr(run, "id", None)
 
 
-def _probe_run_state(db: Session, run: MonitorRun) -> tuple[str | None, str | None]:
+def probe_live_run_state(
+    db: Session, run: MonitorRun, *, strict: bool = False, status_only: bool = False
+) -> tuple[str | None, str | None]:
     """Fresh-read (status, error_code) for *run* outside the caller's transaction."""
     get_bind = getattr(db, "get_bind", None)
     if get_bind is None:
@@ -186,15 +196,23 @@ def _probe_run_state(db: Session, run: MonitorRun) -> tuple[str | None, str | No
         bind = get_bind()
         engine = getattr(bind, "engine", bind)
         with _Session(bind=engine) as probe:
+            if status_only:
+                return probe.scalar(select(MonitorRun.status).where(MonitorRun.id == run_pk)), None
             row = probe.execute(
                 select(MonitorRun.status, MonitorRun.error_code).where(MonitorRun.id == run_pk)
             ).one_or_none()
     except Exception as exc:  # noqa: BLE001 - probe failure must not suppress accounting
+        if strict:
+            raise
         logger.warning("reaper_claim_probe_failed run_id=%s error=%s", run_pk, exc)
         return _safe_in_memory_run_state(run)
     if row is None:
         return None, None
     return row[0], row[1]
+
+
+def _probe_run_state(db: Session, run: MonitorRun) -> tuple[str | None, str | None]:
+    return probe_live_run_state(db, run)
 
 
 def _reaper_claimed(db: Session, run: MonitorRun) -> bool:
@@ -256,6 +274,31 @@ def _record_failure_outcome(
     )
     db.commit()
     return list(outbox_ids or [])
+
+
+def _handle_run_exception(
+    db: Session,
+    monitor: Monitor,
+    run: MonitorRun,
+    *,
+    pipeline_entered: bool,
+    code: str,
+    message: str,
+    http_status: int | None = None,
+    domain: str | None = None,
+    record_failure: bool = False,
+    check_succeeded_first: bool = False,
+) -> None:
+    if record_failure and domain and not check_succeeded_first:
+        record_domain_failure(domain)
+    fail_run(db, run, code, message, http_status=http_status)
+    if record_failure and domain and check_succeeded_first:
+        if not _run_already_succeeded(db, run):
+            record_domain_failure(domain)
+    if not pipeline_entered:
+        _charge_failed_check(db, monitor)
+    outbox_extra = _record_failure_outcome(db, monitor, run, code=code, message=message)
+    enqueue_outbox(outbox_extra)
 
 
 def execute_monitored_run(
@@ -377,46 +420,51 @@ def execute_monitored_run(
                 logger.info("change_detected monitor_id=%s run_id=%s", monitor.id, run.id)
 
         except DomainBlocked as exc:
-            fail_run(db, run, "blocked_address", str(exc))
-            if not pipeline_entered:
-                _charge_failed_check(db, monitor)
-            outbox_extra = _record_failure_outcome(
-                db, monitor, run, code="blocked_address", message=str(exc)
+            _handle_run_exception(
+                db,
+                monitor,
+                run,
+                pipeline_entered=pipeline_entered,
+                code="blocked_address",
+                message=str(exc),
             )
-            enqueue_outbox(outbox_extra)
         except SSRFError as exc:
-            fail_run(db, run, exc.code, str(exc))
-            if not pipeline_entered:
-                _charge_failed_check(db, monitor)
-            outbox_extra = _record_failure_outcome(
-                db, monitor, run, code=exc.code, message=str(exc)
+            _handle_run_exception(
+                db,
+                monitor,
+                run,
+                pipeline_entered=pipeline_entered,
+                code=exc.code,
+                message=str(exc),
             )
-            enqueue_outbox(outbox_extra)
         except FetchError as exc:
-            if domain:
-                record_domain_failure(domain)
-            fail_run(db, run, exc.code, str(exc), http_status=exc.http_status)
-            if not pipeline_entered:
-                _charge_failed_check(db, monitor)
-            outbox_extra = _record_failure_outcome(
-                db, monitor, run, code=exc.code, message=str(exc)
+            _handle_run_exception(
+                db,
+                monitor,
+                run,
+                pipeline_entered=pipeline_entered,
+                code=exc.code,
+                message=str(exc),
+                http_status=exc.http_status,
+                domain=domain,
+                record_failure=True,
             )
-            enqueue_outbox(outbox_extra)
         except Exception as exc:  # noqa: BLE001
             logger.exception("%s_failed run_id=%s", worker_label, run_id)
             # Roll back first via fenced fail_run before probing run state or
             # recording domain failure: if apply_fetch_result failed on flush,
             # `db` is in PendingRollbackError state and `run` may be expired.
-            fail_run(db, run, "internal_error", str(exc)[:2000])
-            if domain:
-                if not _run_already_succeeded(db, run):
-                    record_domain_failure(domain)
-            if not pipeline_entered:
-                _charge_failed_check(db, monitor)
-            outbox_extra = _record_failure_outcome(
-                db, monitor, run, code="internal_error", message=str(exc)[:2000]
+            _handle_run_exception(
+                db,
+                monitor,
+                run,
+                pipeline_entered=pipeline_entered,
+                code="internal_error",
+                message=str(exc)[:2000],
+                domain=domain,
+                record_failure=True,
+                check_succeeded_first=True,
             )
-            enqueue_outbox(outbox_extra)
         finally:
             # Only release a slot we actually acquired.  If assert_domain_allowed
             # or acquire_domain_slot raised (e.g. DomainBlocked), slot_acquired

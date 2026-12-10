@@ -66,9 +66,6 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
                 return True
         except TypeError:
             continue
-    # Cloud metadata IPv4
-    if str(ip) == "169.254.169.254":
-        return True
     return False
 
 

@@ -7,7 +7,6 @@ import io
 import logging
 import math
 import operator
-import os
 import subprocess
 import tempfile
 from dataclasses import dataclass
@@ -18,7 +17,14 @@ from app.security.ssrf import (
     is_same_browser_host,
     validate_url_for_fetch,
 )
-from app.services.browser_fetch import launch_pinned_chromium, run_playwright_job
+from app.services.browser_fetch import (
+    _DEFAULT_BROWSER_UA,
+    close_browser_quietly,
+    launch_pinned_chromium,
+    open_stealth_browser_page,
+    playwright_exec_mode,
+    run_playwright_job,
+)
 from app.services.fetcher import FetchError, FetchResult, detect_bot_challenge
 
 logger = logging.getLogger(__name__)
@@ -126,24 +132,6 @@ def _perceptual_hash_from_gray(
     return f"{value:0{width}x}"
 
 
-def perceptual_hash(
-    image_bytes: bytes,
-    *,
-    input_size: int = _PHASH_INPUT_SIZE,
-    low_freq: int = _PHASH_LOW_FREQ,
-) -> str:
-    """Compute a DCT perceptual hash (pHash) hex string using Pillow."""
-    try:
-        from PIL import Image
-    except ImportError as exc:
-        raise FetchError("internal_error", "Pillow is required for visual monitoring") from exc
-
-    with Image.open(io.BytesIO(image_bytes)) as opened:
-        return _perceptual_hash_from_gray(
-            opened.convert("L"), input_size=input_size, low_freq=low_freq
-        )
-
-
 @dataclass
 class VisualCapture:
     png_bytes: bytes
@@ -212,12 +200,6 @@ def encode_bounded_screenshot(
 # baseline exists, not a broken check — repeating the same marker keeps later
 # runs "unchanged" instead of alerting forever.
 REGION_MISSING_MARKER = "(watched region missing)"
-
-
-_DEFAULT_BROWSER_UA = (
-    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-)
 
 _LAUNCH_ARGS = [
     "--disable-blink-features=AutomationControlled",
@@ -349,16 +331,11 @@ def _capture_screenshot_inline(
             browser = _launch_chromium(p, validated)
             context = None
             try:
-                context = browser.new_context(
+                context, page = open_stealth_browser_page(
+                    browser,
                     user_agent=_DEFAULT_BROWSER_UA,
                     viewport={"width": 1280, "height": 720},
-                    ignore_https_errors=False,
                 )
-                page = context.new_page()
-                page.add_init_script("""
-                    Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-                    window.navigator.chrome = { runtime: {} };
-                """)
                 asset_cache: dict[str, tuple[int, bytes, str]] = {}
                 asset_count = [0]
 
@@ -501,15 +478,7 @@ def _capture_screenshot_inline(
                         )
                         png = page.screenshot(type="png", full_page=False)
             finally:
-                if context is not None:
-                    try:
-                        context.close()
-                    except Exception as close_exc:  # noqa: BLE001
-                        logger.debug("context_close_failed error=%s", close_exc)
-                try:
-                    browser.close()
-                except Exception as close_exc:  # noqa: BLE001
-                    logger.debug("browser_close_failed error=%s", close_exc)
+                close_browser_quietly(context, browser)
     # pi-lens-ignore: unreachable-except - sibling exceptions
     except PlaywrightTimeout as exc:
         raise FetchError("read_timeout", f"Visual capture timeout: {exc}") from exc
@@ -632,16 +601,7 @@ def capture_screenshot(
     Set ``WEB_OBSERVER_PLAYWRIGHT_CHILD=1`` (or call from playwright_job) to run
     inline. Set ``WEB_OBSERVER_PLAYWRIGHT_INLINE=1`` to force inline always.
     """
-    force_inline = os.environ.get("WEB_OBSERVER_PLAYWRIGHT_INLINE", "").strip() in {
-        "1",
-        "true",
-        "yes",
-    }
-    is_child = os.environ.get("WEB_OBSERVER_PLAYWRIGHT_CHILD", "").strip() in {
-        "1",
-        "true",
-        "yes",
-    }
+    force_inline, is_child = playwright_exec_mode()
     if force_inline or is_child:
         return _capture_screenshot_inline(
             url,
@@ -771,7 +731,7 @@ def visual_to_fetch_result(capture: VisualCapture, *, url: str) -> FetchResult:
     )
 
 
-def _parse_hash(text: str, key: str) -> str:
+def parse_visual_hash(text: str, key: str) -> str:
     """Extract a hash value from a normalized visual snapshot blob."""
     for line in (text or "").splitlines():
         if line.startswith(f"{key}:"):
@@ -795,10 +755,10 @@ def visual_diff_summary(
     """
 
     def _parse_ahash(t: str) -> str:
-        return _parse_hash(t, "ahash") or (t or "").strip()
+        return parse_visual_hash(t, "ahash") or (t or "").strip()
 
     pa, na = _parse_ahash(prev_text), _parse_ahash(new_text)
-    pp, np_ = _parse_hash(prev_text, "phash"), _parse_hash(new_text, "phash")
+    pp, np_ = parse_visual_hash(prev_text, "phash"), parse_visual_hash(new_text, "phash")
 
     used = "ahash"
     if pp and np_:

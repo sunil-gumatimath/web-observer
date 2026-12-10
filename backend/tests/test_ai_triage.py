@@ -7,103 +7,134 @@ import pytest
 from app.config import Settings
 from app.models import ChangeEvent
 from app.services import ai_summary
-from app.services.ai_summary import triage_change
+from app.services.ai_summary import TRIAGE_MARKER, apply_triage_reason, enrich_change
 from app.services.pipeline import _queue_notifications
 
 
 def _settings_with_key() -> Settings:
     s = Settings()
+    s.ai_summaries_enabled = True
     s.llm_api_key = "test-key"
     s.ai_max_diff_chars = 6000
     return s
 
 
-def test_triage_no_watch_note_is_passthrough() -> None:
-    """Monitors without a watch note are never triaged — behavior unchanged."""
-    out = triage_change(
+def test_triage_no_watch_note_is_passthrough(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Monitors without a watch note are never marked as noise."""
+    monkeypatch.setattr(ai_summary, "get_settings", _settings_with_key)
+    monkeypatch.setattr(
+        ai_summary,
+        "_call_llm_combined",
+        lambda **_k: ("Summary", "content", False, None, 10, "Title", "low", 0.8, "m"),
+    )
+    out = enrich_change(
+        workspace_id="w1",
         monitor_name="Docs",
         url="https://example.com",
         mode="page_content",
+        deterministic_summary="Changed",
         diff_text="+ changed something",
         watch_note=None,
-        suggested_category="content",
     )
-    assert out == (False, None)
+    assert out.is_noise is False
+    assert out.noise_reason is None
 
 
 def test_triage_no_llm_key_fails_open(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without an LLM key we must never suppress a real change."""
     s = Settings()
+    s.ai_summaries_enabled = True
     s.llm_api_key = ""
     monkeypatch.setattr(ai_summary, "get_settings", lambda: s)
-    out = triage_change(
+    out = enrich_change(
+        workspace_id="w1",
         monitor_name="Docs",
         url="https://example.com",
         mode="page_content",
+        deterministic_summary="Changed",
         diff_text="+ changed something",
         watch_note="only pricing changes",
-        suggested_category="content",
     )
-    assert out == (False, None)
+    assert out.is_noise is False
+    assert out.noise_reason is None
 
 
 def test_triage_noise_yes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ai_summary, "get_settings", _settings_with_key)
+    monkeypatch.setattr(ai_summary, "_dedup_get", lambda _: None)
+    monkeypatch.setattr(
+        ai_summary,
+        "_call_llm_combined",
+        lambda **_k: (
+            "Timestamp updated",
+            "other",
+            True,
+            "Routine timestamp update irrelevant to pricing",
+            12,
+            None,
+            None,
+            None,
+            "m",
+        ),
+    )
 
-    def fake_triage(**_: object) -> tuple[bool, str | None]:
-        return True, "Routine timestamp update irrelevant to pricing"
-
-    monkeypatch.setattr(ai_summary, "_call_llm_triage", fake_triage)
-
-    is_noise, reason = triage_change(
+    out = enrich_change(
+        workspace_id="w1",
         monitor_name="Docs",
         url="https://example.com",
         mode="page_content",
+        deterministic_summary="Changed",
         diff_text="+ 2024-01-01T00:00:00Z",
         watch_note="only pricing changes",
-        suggested_category="content",
     )
-    assert is_noise is True
-    assert reason == "Routine timestamp update irrelevant to pricing"
+    assert out.is_noise is True
+    assert out.noise_reason == "Routine timestamp update irrelevant to pricing"
+    surfaced = apply_triage_reason(out, out.noise_reason or "", watch_note="only pricing changes")
+    assert TRIAGE_MARKER in surfaced.summary
 
 
 def test_triage_noise_no(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ai_summary, "get_settings", _settings_with_key)
+    monkeypatch.setattr(ai_summary, "_dedup_get", lambda _: None)
+    monkeypatch.setattr(
+        ai_summary,
+        "_call_llm_combined",
+        lambda **_k: ("Price changed", "pricing", False, None, 12, None, None, None, "m"),
+    )
 
-    def fake_triage(**_: object) -> tuple[bool, str | None]:
-        return False, None
-
-    monkeypatch.setattr(ai_summary, "_call_llm_triage", fake_triage)
-
-    is_noise, reason = triage_change(
+    out = enrich_change(
+        workspace_id="w1",
         monitor_name="Docs",
         url="https://example.com",
         mode="page_content",
+        deterministic_summary="Changed",
         diff_text="+ price changed to $19",
         watch_note="only pricing changes",
-        suggested_category="pricing",
     )
-    assert is_noise is False
-    assert reason is None
+    assert out.is_noise is False
+    assert out.noise_reason is None
 
 
 def test_triage_llm_error_fails_open(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ai_summary, "get_settings", _settings_with_key)
+    monkeypatch.setattr(ai_summary, "_dedup_get", lambda _: None)
 
-    def fake_triage(**_: object) -> tuple[bool, str | None]:
+    def boom(**_: object):
         raise RuntimeError("llm down")
 
-    monkeypatch.setattr(ai_summary, "_call_llm_triage", fake_triage)
+    monkeypatch.setattr(ai_summary, "_call_llm_combined", boom)
 
-    out = triage_change(
+    out = enrich_change(
+        workspace_id="w1",
         monitor_name="Docs",
         url="https://example.com",
         mode="page_content",
+        deterministic_summary="Changed",
         diff_text="+ price changed to $19",
         watch_note="only pricing changes",
-        suggested_category="pricing",
     )
-    assert out == (False, None)
+    assert out.is_noise is False
+    assert out.noise_reason is None
 
 
 class _Ctx:

@@ -204,7 +204,7 @@ def test_store_live_preview_stores_viewport_screenshot(monkeypatch):
     monkeypatch.setattr(branding, "put_bytes", fake_put)
     monitor_id = uuid4()
 
-    key = branding.store_live_preview(monitor_id, "https://blog.cloudflare.com")
+    key = branding.store_live_preview_with_meta(monitor_id, "https://blog.cloudflare.com")[0]
 
     assert key == f"brand-assets/{monitor_id}/preview.png"
     assert calls["capture"][0] == "https://blog.cloudflare.com"
@@ -217,9 +217,9 @@ def test_store_live_preview_skips_non_html_without_homepage(monkeypatch):
 
     monkeypatch.setattr(branding, "resolve_brand_preview_target", lambda *_a, **_k: None)
     assert (
-        branding.store_live_preview(
+        branding.store_live_preview_with_meta(
             uuid4(), "https://api.github.com/repos/python/cpython", mode="json_field"
-        )
+        )[0]
         is None
     )
 

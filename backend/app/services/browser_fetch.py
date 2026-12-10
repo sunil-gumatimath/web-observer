@@ -39,6 +39,48 @@ _LAUNCH_ARGS = [
 ]
 
 
+def playwright_exec_mode() -> tuple[bool, bool]:
+    """Return ``(force_inline, is_child)`` flags controlling Playwright execution."""
+    truthy = {"1", "true", "yes"}
+    force_inline = os.environ.get("WEB_OBSERVER_PLAYWRIGHT_INLINE", "").strip() in truthy
+    is_child = os.environ.get("WEB_OBSERVER_PLAYWRIGHT_CHILD", "").strip() in truthy
+    return force_inline, is_child
+
+
+def browser_user_agent(settings: Any) -> str:
+    ua = settings.http_user_agent
+    return ua if "bot" not in ua.lower() else _DEFAULT_BROWSER_UA
+
+
+def open_stealth_browser_page(
+    browser: Any, *, user_agent: str, viewport: dict[str, int]
+) -> tuple[Any, Any]:
+    context = browser.new_context(
+        user_agent=user_agent,
+        java_script_enabled=True,
+        ignore_https_errors=False,
+        viewport=viewport,
+    )
+    page = context.new_page()
+    page.add_init_script("""
+        Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
+        window.navigator.chrome = { runtime: {} };
+    """)
+    return context, page
+
+
+def close_browser_quietly(context: Any, browser: Any) -> None:
+    if context is not None:
+        try:
+            context.close()
+        except Exception as close_exc:  # noqa: BLE001
+            logger.debug("context_close_failed error=%s", close_exc)
+    try:
+        browser.close()
+    except Exception as close_exc:  # noqa: BLE001
+        logger.debug("browser_close_failed error=%s", close_exc)
+
+
 def launch_pinned_chromium(p, validated, *, args: list[str]):  # type: ignore[no-untyped-def]
     """Launch Chromium pinned to validated DNS answers with clear error mapping."""
     try:
@@ -109,22 +151,11 @@ def _fetch_url_browser_inline(
             browser = launch_pinned_chromium(p, validated, args=_LAUNCH_ARGS)
             context = None
             try:
-                ua = (
-                    settings.http_user_agent
-                    if "bot" not in settings.http_user_agent.lower()
-                    else _DEFAULT_BROWSER_UA
-                )
-                context = browser.new_context(
-                    user_agent=ua,
-                    java_script_enabled=True,
-                    ignore_https_errors=False,
+                context, page = open_stealth_browser_page(
+                    browser,
+                    user_agent=browser_user_agent(settings),
                     viewport={"width": 1920, "height": 1080},
                 )
-                page = context.new_page()
-                page.add_init_script("""
-                    Object.defineProperty(navigator, 'webdriver', {get: () => undefined});
-                    window.navigator.chrome = { runtime: {} };
-                """)
 
                 def _route_handler(route, request):  # type: ignore[no-untyped-def]
                     if request.resource_type in _BLOCKED_RESOURCE_TYPES:
@@ -175,15 +206,7 @@ def _fetch_url_browser_inline(
                 final_url = page.url
                 content = html.encode("utf-8", errors="replace")
             finally:
-                if context is not None:
-                    try:
-                        context.close()
-                    except Exception as close_exc:  # noqa: BLE001
-                        logger.debug("context_close_failed error=%s", close_exc)
-                try:
-                    browser.close()
-                except Exception as close_exc:  # noqa: BLE001
-                    logger.debug("browser_close_failed error=%s", close_exc)
+                close_browser_quietly(context, browser)
     # pi-lens-ignore: unreachable-except - sibling exceptions
     except PlaywrightTimeout as exc:
         raise FetchError("read_timeout", f"Browser timeout: {exc}") from exc
@@ -365,16 +388,7 @@ def fetch_url_browser(
     Defaults to a subprocess so Dramatiq workers do not share Playwright pipes
     (Windows errno 9). Child process / WEB_OBSERVER_PLAYWRIGHT_INLINE runs inline.
     """
-    force_inline = os.environ.get("WEB_OBSERVER_PLAYWRIGHT_INLINE", "").strip() in {
-        "1",
-        "true",
-        "yes",
-    }
-    is_child = os.environ.get("WEB_OBSERVER_PLAYWRIGHT_CHILD", "").strip() in {
-        "1",
-        "true",
-        "yes",
-    }
+    force_inline, is_child = playwright_exec_mode()
     if force_inline or is_child:
         return _fetch_url_browser_inline(
             url,
