@@ -230,7 +230,7 @@ only once requests actually reach the deployed Worker. Until then it does
 nothing for this project. Free-tier Worker limits (100k req/day, 10 ms CPU) are
 far beyond what a read-only cache interceptor needs.
 
-## 7. Cloudflare Tunnel (optional)
+## 6. Cloudflare Tunnel (optional)
 
 `cloudflared` is installed (`winget install Cloudflare.cloudflared`).
 
