@@ -116,7 +116,7 @@ One image / one container runs the full stack via `docker/supervisord.conf` (API
 
 Postgres is not containerised, `DATABASE_URL` in `backend/.env` points at a managed Neon database, so no second container is needed.
 
-`NEXT_PUBLIC_*` values in `frontend/.env.local` are baked into the bundle at build time, so changes there require a rebuild: `./scripts/docker-up.sh up -d --build --force-recreate`.
+`NEXT_PUBLIC_*` values in `frontend/.env.local` are baked into the bundle at build time, so changes there require a rebuild: `./scripts/docker-up.sh up -d --build --force-recreate`. Because the image runs Next.js with `NODE_ENV=production`, signed-in `(app)/` routes fail closed without real Clerk credentials (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` / `CLERK_SECRET_KEY` in `frontend/.env.local` plus `CLERK_JWKS_URL` / `CLERK_ISSUER` in `backend/.env`).
 
 Or start each process manually (working directory: `backend`, except frontend):
 

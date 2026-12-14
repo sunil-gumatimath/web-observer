@@ -1009,3 +1009,88 @@ def test_browser_quota_fallback_does_not_create_receipt_when_over_limit(
     assert run.error_code == "quota_exceeded"
     assert fake.receipts == set()
     assert all(v == 200 for v in fake.counts.values())
+
+
+def test_browser_quota_redis_error_fails_open_and_respects_screenshots_flag(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from app.workers import browser_checks
+
+    ws_id = uuid4()
+    mon_id = uuid4()
+    run_id = uuid4()
+    mon = SimpleNamespace(
+        id=mon_id,
+        workspace_id=ws_id,
+        url="https://example.com",
+        mode="page_content",
+        js_required=True,
+        screenshots_enabled=False,
+        css_selector=None,
+        ignore_selectors=None,
+        timeout_seconds=10,
+        max_response_bytes=100_000,
+    )
+    run = SimpleNamespace(id=run_id, monitor_id=mon_id, status=RunStatus.QUEUED.value)
+
+    class FakeDB:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def get(self, model, pk):
+            if model.__name__ == "Workspace":
+                return SimpleNamespace(id=ws_id, plan="free")
+            return None
+
+    class DownRedis:
+        def eval(self, *a):
+            raise RedisConnectionError("redis down")
+
+        def exists(self, *a):
+            raise RedisConnectionError("redis down")
+
+        def expire(self, *a):
+            raise RedisConnectionError("redis down")
+
+    fetched: list[str] = []
+    shots: list[str] = []
+
+    def fake_execute(_rid, fetch_fn, *, pre_run_hook=None, worker_label=""):
+        assert pre_run_hook is not None
+        aborted = pre_run_hook(mon, run, FakeDB())
+        assert aborted is False
+        fetched.append("ran")
+        fetch_fn(mon, FakeDB())
+
+    monkeypatch.setattr(browser_checks, "_redis", lambda: DownRedis())
+    monkeypatch.setattr(browser_checks, "execute_monitored_run", fake_execute)
+    monkeypatch.setattr(
+        "app.workers.checks.fetch_page_with_provider_fallback",
+        lambda *a, **kw: SimpleNamespace(status_code=200, content=b"ok"),
+    )
+    monkeypatch.setattr(browser_checks.capture_run_screenshot, "send", shots.append)
+
+    browser_checks.run_browser_check.fn(str(run_id))
+    assert fetched == ["ran"]
+    assert shots == []
+
+    # When screenshots_enabled is True and fetch succeeds, screenshot IS queued.
+    mon.screenshots_enabled = True
+    browser_checks.run_browser_check.fn(str(run_id))
+    assert shots == [str(run_id)]
+
+    # When fetch raises (run fails), screenshot must NOT be queued even if enabled.
+    shots.clear()
+
+    def failing_execute(_rid, fetch_fn, *, pre_run_hook=None, worker_label=""):
+        assert pre_run_hook is not None
+        assert pre_run_hook(mon, run, FakeDB()) is False
+
+    monkeypatch.setattr(browser_checks, "execute_monitored_run", failing_execute)
+    browser_checks.run_browser_check.fn(str(run_id))
+    assert shots == []

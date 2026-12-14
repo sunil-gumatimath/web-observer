@@ -230,7 +230,7 @@ only once requests actually reach the deployed Worker. Until then it does
 nothing for this project. Free-tier Worker limits (100k req/day, 10 ms CPU) are
 far beyond what a read-only cache interceptor needs.
 
-## 7. Cloudflare Tunnel (optional)
+## 6. Cloudflare Tunnel (optional)
 
 `cloudflared` is installed (`winget install Cloudflare.cloudflared`).
 
@@ -276,7 +276,7 @@ real `INTERNAL_API_TOKEN`, and do not use the development placeholder.
 | Cache Rules | Optional zone-level TTLs for `/share/*`, Next.js static assets and the screenshots CDN. The `share-cache` Worker is the code-level complement. |
 | WAF / Bot Fight Mode | Optional zone-level rules. The `/api/v1/internal/*` routes are gated by `X-Internal-Token` in every environment, and production requires a pinned `INTERNAL_API_TOKEN` (`backend/app/config.py`), so blocking them at the edge is an extra layer, not the only control. |
 | Turnstile | There is **no public form to protect**: no `TURNSTILE_SITEKEY`/`TURNSTILE_SECRET_KEY` Settings fields and no backend `siteverify` call. The only code path is bot-challenge detection (`detect_bot_challenge` in `backend/app/services/fetcher.py`), which recognizes Turnstile/Cloudflare markers in fetched pages. |
-| Active share-page edge cache | The `share-cache` Worker is unconfigured by default (`routes` commented out and `CACHE_HOST = ""` in `wrangler.toml`), so there is no edge caching until configured and deployed per §6. |
+| Active share-page edge cache | The `share-cache` Worker is unconfigured by default (`routes` commented out and `CACHE_HOST = ""` in `wrangler.toml`), so there is no edge caching until configured and deployed per §5. |
 | D1, Queues, Cron + Hyperdrive, Pages | Not used. |
 
 ## Related

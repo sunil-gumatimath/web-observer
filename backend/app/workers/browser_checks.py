@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import dramatiq
+from redis.exceptions import RedisError
 
 from app.config import get_settings
 from app.db import SessionLocal
@@ -31,6 +32,8 @@ def run_browser_check(run_id: str) -> None:
 
     rerouted_mode: list[str | None] = [None]
     bounced: list[bool] = [False]
+    wants_screenshot: list[bool] = [False]
+    fetch_completed: list[bool] = [False]
 
     def _pre_run_hook(monitor, run, db):
         rerouted_mode[0] = monitor.mode
@@ -44,6 +47,10 @@ def run_browser_check(run_id: str) -> None:
             bounced[0] = True
             requeue_misrouted_run(db, run, run_http_check, run_id)
             return True
+
+        wants_screenshot[0] = monitor.mode != "visual" and bool(
+            getattr(monitor, "screenshots_enabled", False)
+        )
 
         # Daily browser-check quota per workspace, charged ONCE per run — not
         # once per message execution. Dramatiq is at-least-once, so a plain
@@ -59,7 +66,6 @@ def run_browser_check(run_id: str) -> None:
         day = datetime.now(UTC).strftime("%Y%m%d")
         bkey = f"browser_quota:{monitor.workspace_id}:{day}"
         rkey = f"browser_quota_run:{run.id}"
-        r = _redis()
         # KEYS[1] = quota counter, KEYS[2] = per-run reservation receipt,
         # ARGV[1] = TTL seconds, ARGV[2] = daily limit. Returns the quota
         # counter after a *new* reservation (or overshoot before rollback), or
@@ -80,20 +86,25 @@ def run_browser_check(run_id: str) -> None:
         """
         used_lua = True
         try:
-            cur = int(str(r.eval(lua, 2, bkey, rkey, "86400", str(limit))))
-        except Exception:
-            # NOTE: keep boolean operators out of this handler — the
-            # no-boolean-in-except lint scans the entire except subtree.
-            used_lua = False
-            already = r.exists(rkey)
-            if already:
-                return False
-            fallback = r.incr(bkey)
-            cur = int(str(fallback)) if fallback else 1
-            if cur == 1:
-                r.expire(bkey, 86_400)
-            if cur <= limit:
-                r.set(rkey, "1", ex=86_400)
+            r = _redis()
+            try:
+                cur = int(str(r.eval(lua, 2, bkey, rkey, "86400", str(limit))))
+            except Exception:
+                # NOTE: keep boolean operators out of this handler — the
+                # no-boolean-in-except lint scans the entire except subtree.
+                used_lua = False
+                already = r.exists(rkey)
+                if already:
+                    return False
+                fallback = r.incr(bkey)
+                cur = int(str(fallback)) if fallback else 1
+                if cur == 1:
+                    r.expire(bkey, 86_400)
+                if cur <= limit:
+                    r.set(rkey, "1", ex=86_400)
+        except RedisError as exc:
+            logger.warning("browser_quota_redis_failed run_id=%s error=%s", run_id, exc)
+            return False
         if cur and cur > limit:
             # The Lua path rolls back atomically before setting the receipt;
             # only the non-Lua fallback needs Python-side rollback.
@@ -102,6 +113,7 @@ def run_browser_check(run_id: str) -> None:
                     r.decr(bkey)
                 except Exception as decr_exc:  # noqa: BLE001
                     logger.debug("browser_quota_rollback_failed error=%s", decr_exc)
+            wants_screenshot[0] = False
             error_message = (
                 f"Browser check daily quota exceeded (plan limit: {limit} browser checks/day)"
             )
@@ -210,6 +222,7 @@ def run_browser_check(run_id: str) -> None:
             _redis().expire(bkey, 86_400)
         except Exception as exp_exc:  # noqa: BLE001 - TTL refresh is advisory
             logger.debug("browser_quota_ttl_refresh_failed error=%s", exp_exc)
+        fetch_completed[0] = True
         return result
 
     execute_monitored_run(
@@ -219,17 +232,22 @@ def run_browser_check(run_id: str) -> None:
         worker_label="browser_check",
     )
 
-    # Best-effort preview screenshot for the finished run (see
-    # capture_run_screenshot). No-ops for visual mode (the check stored
-    # its own capture — or recorded a missing clip region), failed runs, and
-    # monitors with screenshots off. A job bounced to the HTTP worker above
-    # must not launch Chromium here just to screenshot content this worker
-    # never fetched.
-    if bounced[0] or rerouted_mode[0] is None or rerouted_mode[0] == "visual":
+    # Best-effort preview screenshot for finished runs with screenshots_enabled.
+    # Skipped for visual monitors (capture runs inline), disabled screenshots,
+    # failed fetches, and runs bounced back to the HTTP queue.
+    if (
+        bounced[0]
+        or rerouted_mode[0] is None
+        or rerouted_mode[0] == "visual"
+        or not wants_screenshot[0]
+        or not fetch_completed[0]
+    ):
         logger.debug(
-            "run_screenshot_skipped rerouted_mode=%s bounced=%s",
+            "run_screenshot_skipped rerouted_mode=%s bounced=%s wants_screenshot=%s fetch_completed=%s",
             rerouted_mode[0],
             bounced[0],
+            wants_screenshot[0],
+            fetch_completed[0],
         )
         return
     try:

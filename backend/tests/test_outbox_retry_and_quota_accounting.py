@@ -179,6 +179,63 @@ def test_outbox_reaper_marks_exhausted_rows_failed(monkeypatch: pytest.MonkeyPat
         engine.dispose()
 
 
+def test_outbox_reaper_rescues_stale_retries_past_backoff_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine, factory = _sqlite_session_factory()
+    try:
+        sent: list[str] = []
+        monkeypatch.setattr(notif_worker.deliver_outbox_message, "send", sent.append)
+        now = datetime.now(UTC)
+        active_retry_ts = now - timedelta(minutes=20)
+        stale_retry_ts = now - timedelta(minutes=50)
+        with factory() as db:
+            ws = Workspace(name="Reap Retry WS", plan="free")
+            db.add(ws)
+            db.flush()
+            ch = NotificationChannel(
+                workspace_id=ws.id,
+                type="email",
+                address="alerts@example.com",
+                enabled=True,
+            )
+            db.add(ch)
+            db.flush()
+            active_retry = NotificationOutbox(
+                workspace_id=ws.id,
+                channel_id=ch.id,
+                payload={"kind": "change"},
+                status=OutboxStatus.PENDING.value,
+                attempts=1,
+                available_at=active_retry_ts,
+                created_at=active_retry_ts,
+                updated_at=active_retry_ts,
+                idempotency_key=f"active:{uuid.uuid4()}",
+            )
+            stale_retry = NotificationOutbox(
+                workspace_id=ws.id,
+                channel_id=ch.id,
+                payload={"kind": "change"},
+                status=OutboxStatus.PENDING.value,
+                attempts=1,
+                available_at=stale_retry_ts,
+                created_at=stale_retry_ts,
+                updated_at=stale_retry_ts,
+                idempotency_key=f"stale:{uuid.uuid4()}",
+            )
+            db.add_all([active_retry, stale_retry])
+            db.commit()
+
+            reaped = notif_worker.reap_stuck_outbox_messages(db, older_than_seconds=600)
+            db.commit()
+            assert reaped == 1
+            assert sent == [str(stale_retry.id)]
+            # Next tick respects bumped updated_at cooldown.
+            assert notif_worker.reap_stuck_outbox_messages(db, older_than_seconds=600) == 0
+    finally:
+        engine.dispose()
+
+
 # ---------------------------------------------------------------------------
 # #57: Docker build must never accept/export NEXT_PUBLIC_INTERNAL_API_TOKEN
 # ---------------------------------------------------------------------------

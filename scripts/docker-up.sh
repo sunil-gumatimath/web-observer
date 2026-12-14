@@ -49,4 +49,14 @@ if [[ $# -eq 0 ]]; then
     set -- up -d --build
 fi
 
+for arg in "$@"; do
+    if [[ $arg == "up" || $arg == "build" ]]; then
+        clerk_pk=${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:-}
+        if [[ -z $clerk_pk || $clerk_pk == "pk_test_..." ]]; then
+            echo "warning: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY is not configured in frontend/.env.local; the container runs with NODE_ENV=production and requires real Clerk keys for signed-in app routes." >&2
+        fi
+        break
+    fi
+done
+
 exec docker compose "$@"
