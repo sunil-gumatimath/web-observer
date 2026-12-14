@@ -25,6 +25,7 @@ settings = get_settings()
 # budget (1 initial run + max_retries=5 = 6 attempts) so an exhausted row
 # transitions to terminal FAILED instead of sitting PENDING forever.
 OUTBOX_MAX_ATTEMPTS = 6
+OUTBOX_RETRY_STUCK_SECONDS = 2700  # > Dramatiq retry window; rescues lost Redis retries
 
 
 def _resolve_screenshot_ref(payload: dict) -> tuple[str | None, str | None]:
@@ -266,12 +267,12 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
     before delivering; if the worker process dies hard mid-delivery the row is
     stuck in PROCESSING forever (the exception path always transitions to
     PENDING and raises to dramatiq, so a stuck PROCESSING row means no retry
-    is in flight). This reaper re-enqueues such rows — plus PENDING rows that
-    were never picked up (attempt count 0: a lost Redis message after a
-    restart). PENDING rows with attempts > 0 already have a dramatiq retry
-    scheduled, so re-enqueueing them would race the scheduled retry and
-    duplicate sends; after the attempt budget is exhausted they become
-    terminal FAILED instead of looping forever.
+    This reaper re-enqueues such rows — plus PENDING rows that were never picked
+    up (attempt count 0: a lost Redis message after a restart) and PENDING rows
+    with attempts > 0 stale beyond ``OUTBOX_RETRY_STUCK_SECONDS`` (whose delayed
+    retry task was lost). Within that backoff window, live retries stay
+    undisturbed so re-enqueueing cannot race them; after the attempt budget is
+    exhausted rows become terminal FAILED instead of looping forever.
 
     ``updated_at`` is used when present, otherwise ``created_at``.
 
@@ -279,7 +280,9 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
     """
     from sqlalchemy import select
 
-    cutoff = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(seconds=older_than_seconds)
+    retry_cutoff = now - timedelta(seconds=max(older_than_seconds, OUTBOX_RETRY_STUCK_SECONDS))
     stuck = db.scalars(
         select(NotificationOutbox).where(
             NotificationOutbox.status.in_(
@@ -312,10 +315,13 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
                 outbox.attempts,
             )
             continue
-        # Re-enqueue only rows with nothing scheduled to deliver them:
-        # attempts == 0 for a PENDING row means the queue message was lost;
-        # a stuck PROCESSING row means its worker died mid-delivery.
-        if old_status == OutboxStatus.PENDING.value and outbox.attempts > 0:
+        # Live retries stay undisturbed within the backoff window; once stale
+        # past retry_cutoff, assume the delayed Redis task was lost and rescue.
+        if (
+            old_status == OutboxStatus.PENDING.value
+            and outbox.attempts > 0
+            and stamp > retry_cutoff
+        ):
             continue
         claim = db.execute(
             sa_update(NotificationOutbox)

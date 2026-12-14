@@ -307,7 +307,7 @@ def execute_monitored_run(
     *,
     pre_run_hook: PreRunHook | None = None,
     worker_label: str = "check",
-) -> None:
+) -> bool:
     """Execute the full lifecycle of a single monitor run.
 
     Parameters
@@ -326,11 +326,12 @@ def execute_monitored_run(
         ``"browser_check"``).
     """
     domain: str | None = None
+    succeeded = False
     with SessionLocal() as db:
         run = db.get(MonitorRun, UUID(run_id))
         if run is None:
             logger.warning("run_not_found run_id=%s", run_id)
-            return
+            return False
         monitor = db.get(Monitor, run.monitor_id)
         if monitor is None:
             run.status = RunStatus.FAILED.value
@@ -338,7 +339,7 @@ def execute_monitored_run(
             run.error_message = "Monitor missing"
             run.finished_at = datetime.now(UTC)
             db.commit()
-            return
+            return False
 
         # Fencing gate: a pre-run hook may bounce a run to another queue by
         # flipping its status, so it must only ever run while the run hasn't
@@ -350,11 +351,11 @@ def execute_monitored_run(
         # fence for execution; this gate is the fence for hooks.
         if run.status not in (RunStatus.SCHEDULED.value, RunStatus.QUEUED.value):
             logger.info("run_not_started_allowed run_id=%s status=%s", run_id, run.status)
-            return
+            return False
 
         # --- optional pre-run hook (misrouted-job check, quota, etc.) ---
         if pre_run_hook is not None and pre_run_hook(monitor, run, db):
-            return
+            return False
 
         # Idempotency guard: claim the run atomically.  Dramatiq at-least-once
         # redelivery can hand the same run_id to two workers, and a read-then-set
@@ -379,7 +380,7 @@ def execute_monitored_run(
         # rowcount exists on CursorResult; the Result stub omits it.
         if claimed.rowcount != 1:  # type: ignore[attr-defined]
             logger.info("run_not_claimable run_id=%s", run_id)
-            return
+            return False
 
         slot_acquired = False
         pipeline_entered = False
@@ -399,6 +400,7 @@ def execute_monitored_run(
                 record_domain_success(domain)
                 outbox_extra = record_run_outcome(db, monitor=monitor, succeeded=True)
                 db.commit()
+                succeeded = True
             else:
                 record_domain_failure(domain)
                 outbox_extra = _record_failure_outcome(
@@ -472,3 +474,4 @@ def execute_monitored_run(
             # per-domain concurrency counter leaks negative.
             if slot_acquired and domain:
                 release_domain_slot(domain)
+    return succeeded

@@ -95,6 +95,9 @@ def _is_retryable_status(status_code: int) -> bool:
     return True
 
 
+_RETRY_STUCK_SECONDS = 3900  # > max 3600s Retry-After cap; rescues lost Redis retries
+
+
 def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) -> int:
     """Reset deliveries stuck in processing or stranded pending with no enqueue.
 
@@ -102,8 +105,10 @@ def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) ->
     back to PENDING (and raise to dramatiq, which schedules a retry), so a row
     stuck in ``processing`` means its worker died hard mid-delivery — nothing
     else exists to deliver it. A row still in ``pending`` with ``attempts == 0``
-    past the threshold means the initial broker enqueue failed or was lost.
-    Attempt-capped rows become terminal ``failed`` instead.
+    past the threshold means the initial broker enqueue failed or was lost; a
+    ``pending`` row with ``attempts > 0`` stale beyond the max backoff window
+    means its delayed retry timer was lost. Attempt-capped rows become terminal
+    ``failed`` instead.
 
     Returns the number of rows recovered (re-enqueued or marked failed).
     """
@@ -111,14 +116,25 @@ def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) ->
 
     from sqlalchemy import and_, func, or_
 
-    cutoff = datetime.now(UTC) - timedelta(seconds=older_than_seconds)
+    now = datetime.now(UTC)
+    cutoff = now - timedelta(seconds=older_than_seconds)
+    retry_cutoff = now - timedelta(seconds=max(older_than_seconds, _RETRY_STUCK_SECONDS))
+    updated_expr = func.coalesce(WebhookDelivery.updated_at, WebhookDelivery.created_at)
     stuck = db.scalars(
         select(WebhookDelivery).where(
-            func.coalesce(WebhookDelivery.updated_at, WebhookDelivery.created_at) < cutoff,
             or_(
-                WebhookDelivery.status == "processing",
-                and_(WebhookDelivery.status == "pending", WebhookDelivery.attempts == 0),
-            ),
+                and_(WebhookDelivery.status == "processing", updated_expr < cutoff),
+                and_(
+                    WebhookDelivery.status == "pending",
+                    WebhookDelivery.attempts == 0,
+                    updated_expr < cutoff,
+                ),
+                and_(
+                    WebhookDelivery.status == "pending",
+                    WebhookDelivery.attempts > 0,
+                    updated_expr < retry_cutoff,
+                ),
+            )
         )
     ).all()
     reenqueued: list[uuid.UUID] = []
@@ -163,7 +179,6 @@ def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) ->
                 .where(
                     WebhookDelivery.id.in_(sent_pending_ids),
                     WebhookDelivery.status == "pending",
-                    WebhookDelivery.attempts == 0,
                 )
                 .values(updated_at=datetime.now(UTC))
             )
