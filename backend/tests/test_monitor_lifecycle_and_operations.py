@@ -1094,3 +1094,148 @@ def test_browser_quota_redis_error_fails_open_and_respects_screenshots_flag(
     monkeypatch.setattr(browser_checks, "execute_monitored_run", failing_execute)
     browser_checks.run_browser_check.fn(str(run_id))
     assert shots == []
+
+
+def test_browser_check_real_lifecycle_redis_outage_domain_blocked_and_post_fetch_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    from app.services import domain_guard
+    from app.services.fetcher import FetchResult
+    from app.workers import browser_checks, run_guard
+
+    engine, factory = _sqlite_session_factory()
+
+    class DownRedis:
+        def get(self, *a):
+            raise RedisConnectionError("redis down")
+
+        def eval(self, *a):
+            raise RedisConnectionError("redis down")
+
+        def exists(self, *a):
+            raise RedisConnectionError("redis down")
+
+        def incr(self, *a):
+            raise RedisConnectionError("redis down")
+
+        def decr(self, *a):
+            raise RedisConnectionError("redis down")
+
+        def delete(self, *a):
+            raise RedisConnectionError("redis down")
+
+        def expire(self, *a):
+            raise RedisConnectionError("redis down")
+
+    shots: list[str] = []
+    monkeypatch.setattr(run_guard, "SessionLocal", factory)
+    monkeypatch.setattr(browser_checks, "_redis", lambda: DownRedis())
+    monkeypatch.setattr(domain_guard, "_redis", lambda: DownRedis())
+    monkeypatch.setattr("app.services.pipeline.put_bytes", lambda **kw: kw["key"])
+    monkeypatch.setattr(browser_checks.capture_run_screenshot, "send", shots.append)
+    monkeypatch.setattr(
+        "app.workers.checks.fetch_page_with_provider_fallback",
+        lambda *a, **kw: FetchResult(
+            final_url="https://example.com/",
+            status_code=200,
+            content=b"<html><body><p>Hello world</p></body></html>",
+            text="<html><body><p>Hello world</p></body></html>",
+            content_type="text/html; charset=utf-8",
+            latency_ms=5,
+        ),
+    )
+
+    try:
+        with factory() as db:
+            ws = Workspace(name="Lifecycle WS", plan="free")
+            db.add(ws)
+            db.flush()
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="JS Site",
+                url="https://example.com/",
+                mode="page_content",
+                js_required=True,
+                screenshots_enabled=True,
+                schedule_interval_minutes=60,
+                timezone="UTC",
+                next_run_at=datetime.now(UTC),
+                enabled=True,
+                config_version=1,
+            )
+            db.add(mon)
+            db.flush()
+
+            run_ok = MonitorRun(
+                monitor_id=mon.id,
+                workspace_id=ws.id,
+                config_version=1,
+                idempotency_key=f"ok:{uuid4()}",
+                scheduled_at=datetime.now(UTC),
+                status=RunStatus.QUEUED.value,
+                attempt=1,
+            )
+            run_blocked = MonitorRun(
+                monitor_id=mon.id,
+                workspace_id=ws.id,
+                config_version=1,
+                idempotency_key=f"blocked:{uuid4()}",
+                scheduled_at=datetime.now(UTC),
+                status=RunStatus.QUEUED.value,
+                attempt=1,
+            )
+            run_post_err = MonitorRun(
+                monitor_id=mon.id,
+                workspace_id=ws.id,
+                config_version=1,
+                idempotency_key=f"posterr:{uuid4()}",
+                scheduled_at=datetime.now(UTC),
+                status=RunStatus.QUEUED.value,
+                attempt=1,
+            )
+            db.add_all([run_ok, run_blocked, run_post_err])
+            db.commit()
+            ok_id, blocked_id, post_err_id = run_ok.id, run_blocked.id, run_post_err.id
+
+        # 1) Full Redis outage through real execute_monitored_run + domain_guard fails open
+        #    and succeeds cleanly instead of failing with internal_error.
+        browser_checks.run_browser_check.fn(str(ok_id))
+        with factory() as db:
+            refreshed = db.get(MonitorRun, ok_id)
+            assert refreshed is not None
+            assert refreshed.status == RunStatus.SUCCEEDED.value
+        assert shots == [str(ok_id)]
+
+        # 2) Genuine DomainBlocked denial stays enforced and does not enqueue screenshot.
+        shots.clear()
+
+        def _deny_slot(_domain: str, *, ttl_seconds: int = 120) -> None:
+            raise domain_guard.DomainBlocked("example.com", "domain concurrency limit")
+
+        monkeypatch.setattr(run_guard, "acquire_domain_slot", _deny_slot)
+        browser_checks.run_browser_check.fn(str(blocked_id))
+        with factory() as db:
+            refreshed_blocked = db.get(MonitorRun, blocked_id)
+            assert refreshed_blocked is not None
+            assert refreshed_blocked.status == RunStatus.FAILED.value
+            assert refreshed_blocked.error_code == "blocked_address"
+        assert shots == []
+
+        # 3) Post-fetch apply_fetch_result failure must NOT enqueue capture_run_screenshot.
+        monkeypatch.setattr(run_guard, "acquire_domain_slot", lambda d, **k: None)
+
+        def _fail_pipeline(*_a, **_k):
+            raise RuntimeError("storage unavailable")
+
+        monkeypatch.setattr(run_guard, "apply_fetch_result", _fail_pipeline)
+        browser_checks.run_browser_check.fn(str(post_err_id))
+        with factory() as db:
+            refreshed_err = db.get(MonitorRun, post_err_id)
+            assert refreshed_err is not None
+            assert refreshed_err.status == RunStatus.FAILED.value
+            assert refreshed_err.error_code == "internal_error"
+        assert shots == []
+    finally:
+        engine.dispose()

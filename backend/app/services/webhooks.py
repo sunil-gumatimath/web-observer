@@ -95,7 +95,7 @@ def _is_retryable_status(status_code: int) -> bool:
     return True
 
 
-_RETRY_STUCK_SECONDS = 2700  # > max 30m _backoff_seconds; rescues lost Redis retries
+_RETRY_STUCK_SECONDS = 3900  # > max 3600s Retry-After cap; rescues lost Redis retries
 
 
 def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) -> int:

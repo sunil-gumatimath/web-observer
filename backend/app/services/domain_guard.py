@@ -85,10 +85,9 @@ def acquire_domain_slot(domain: str, *, ttl_seconds: int = 120) -> None:
     """Increment concurrency counter and check limit.
 
     Uses a Lua script for atomic incr+expire+check to avoid race over-allocation.
-    Raises DomainBlocked if the domain is at capacity.
+    Raises DomainBlocked if the domain is at capacity; fails open on Redis outages.
     """
     settings = get_settings()
-    r = _redis()
     key = f"conc:{domain}"
     limit = _to_int(settings.per_domain_concurrency)
     # Atomic Lua: incr, set expire if first, check limit, rollback if over
@@ -102,15 +101,20 @@ def acquire_domain_slot(domain: str, *, ttl_seconds: int = 120) -> None:
     return cur
     """
     try:
-        current = _to_int(r.eval(lua, 1, key, str(ttl_seconds), str(limit)))
-    except Exception:
-        # Fallback for fakeredis / non-Lua envs (tests)
-        current = _to_int(r.incr(key))
-        if current == 1:
-            r.expire(key, ttl_seconds)
-        if current > limit:
-            r.decr(key)
-            raise DomainBlocked(domain, "domain concurrency limit") from None
+        r = _redis()
+        try:
+            current = _to_int(r.eval(lua, 1, key, str(ttl_seconds), str(limit)))
+        except Exception:
+            # Fallback for fakeredis / non-Lua envs (tests)
+            current = _to_int(r.incr(key))
+            if current == 1:
+                r.expire(key, ttl_seconds)
+            if current > limit:
+                r.decr(key)
+                raise DomainBlocked(domain, "domain concurrency limit") from None
+            return
+    except redis.RedisError as exc:
+        logger.warning("domain_slot_acquire_failed domain=%s error=%s", domain, exc)
         return
     if _to_int(current) > limit:
         raise DomainBlocked(domain, "domain concurrency limit") from None

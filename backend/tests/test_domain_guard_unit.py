@@ -61,3 +61,24 @@ def test_acquire_domain_slot_rolls_back_when_over_limit(monkeypatch) -> None:
 
     release_domain_slot("example.com")
     assert fake.data.get("conc:example.com", 0) == 1
+
+
+def test_acquire_domain_slot_fails_open_on_redis_error(monkeypatch) -> None:
+    from redis.exceptions import ConnectionError as RedisConnectionError
+
+    class _DownRedis:
+        def eval(self, *a):
+            raise RedisConnectionError("redis down")
+
+        def incr(self, *a):
+            raise RedisConnectionError("redis down")
+
+    monkeypatch.setattr(domain_guard, "_redis", lambda: _DownRedis())
+    acquire_domain_slot("example.com")
+
+    # Even _redis() connection construction failure must fail open.
+    def _boom():
+        raise RedisConnectionError("connect failed")
+
+    monkeypatch.setattr(domain_guard, "_redis", _boom)
+    acquire_domain_slot("example.com")

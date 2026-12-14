@@ -625,7 +625,8 @@ def test_reap_stuck_webhook_deliveries_rescues_stale_retries_past_backoff_window
     sent: list[str] = []
     monkeypatch.setattr(webhook_worker.deliver_webhook_message, "send", sent.append)
 
-    very_old = datetime.now(UTC) - timedelta(minutes=50)
+    active_retry_after = datetime.now(UTC) - timedelta(minutes=50)
+    very_old = datetime.now(UTC) - timedelta(minutes=70)
     try:
         with factory() as db:
             ws = Workspace(name="Webhook Stale Retry WS", plan="free")
@@ -639,6 +640,17 @@ def test_reap_stuck_webhook_deliveries_rescues_stale_retries_past_backoff_window
             )
             db.add(ep)
             db.flush()
+            waiting_retry_after = WebhookDelivery(
+                endpoint_id=ep.id,
+                workspace_id=ws.id,
+                event_type="change.detected",
+                payload={"id": "waiting"},
+                status="pending",
+                attempts=1,
+                idempotency_key=f"retry-after:{uuid.uuid4()}",
+                created_at=active_retry_after,
+                updated_at=active_retry_after,
+            )
             stale_retry = WebhookDelivery(
                 endpoint_id=ep.id,
                 workspace_id=ws.id,
@@ -650,9 +662,10 @@ def test_reap_stuck_webhook_deliveries_rescues_stale_retries_past_backoff_window
                 created_at=very_old,
                 updated_at=very_old,
             )
-            db.add(stale_retry)
+            db.add_all([waiting_retry_after, stale_retry])
             db.commit()
 
+            # 50m retry stays undisturbed (< 3900s Retry-After rescue window); 70m stale retry is rescued.
             assert webhook_svc.reap_stuck_webhook_deliveries(db, older_than_seconds=600) == 1
             assert sent == [str(stale_retry.id)]
             # Cooldown updated_at was bumped even though attempts > 0, so next tick skips it.

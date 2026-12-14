@@ -225,29 +225,31 @@ def run_browser_check(run_id: str) -> None:
         fetch_completed[0] = True
         return result
 
-    execute_monitored_run(
+    outcome = execute_monitored_run(
         run_id,
         _fetch,
         pre_run_hook=_pre_run_hook,
         worker_label="browser_check",
     )
+    run_succeeded = fetch_completed[0] if outcome is None else bool(outcome)
 
     # Best-effort preview screenshot for finished runs with screenshots_enabled.
     # Skipped for visual monitors (capture runs inline), disabled screenshots,
-    # failed fetches, and runs bounced back to the HTTP queue.
+    # failed runs (including post-fetch pipeline/storage errors), and runs
+    # bounced back to the HTTP queue.
     if (
         bounced[0]
         or rerouted_mode[0] is None
         or rerouted_mode[0] == "visual"
         or not wants_screenshot[0]
-        or not fetch_completed[0]
+        or not run_succeeded
     ):
         logger.debug(
-            "run_screenshot_skipped rerouted_mode=%s bounced=%s wants_screenshot=%s fetch_completed=%s",
+            "run_screenshot_skipped rerouted_mode=%s bounced=%s wants_screenshot=%s run_succeeded=%s",
             rerouted_mode[0],
             bounced[0],
             wants_screenshot[0],
-            fetch_completed[0],
+            run_succeeded,
         )
         return
     try:
