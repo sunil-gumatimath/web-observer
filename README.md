@@ -347,7 +347,7 @@ Logs page with outcome and monitor/date filters (`GET /api/v1/workspaces/{id}/ru
 
 ### Platform & security
 
-RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace switching · `mtw_...` API keys · free/pro/business/enterprise tiers with per-workspace quotas, Stripe checkout or simulated (solo: skip Stripe) · managed or per-workspace BYO keys (`LLM_API_*`, `RESEND_API_KEY`) · opaque-token `/share/{token}` pages (unguessable, hashed at rest, expiring, no login) · brand-aware dashboard (logo/title/description/hero re-hosted, favicon fallback in inbox) · retention: unreferenced snapshots 30 days, referenced snapshot objects 90 days (`SNAPSHOT_OBJECT_RETENTION_DAYS`), runs 90 days, change events survive run cleanup (migration `015`) · SSRF-pinned fetcher with redirect re-validation, ReDoS/size-capped regexes, input length caps, HKDF-purposed crypto, [threat model](docs/security/threat-model.md).
+RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace switching · `mtw_...` API keys · free/pro/business/enterprise quota tiers · managed or per-workspace BYO keys (`LLM_API_*`, `RESEND_API_KEY`) · opaque-token `/share/{token}` pages (unguessable, hashed at rest, expiring, no login) · brand-aware dashboard (logo/title/description/hero re-hosted, favicon fallback in inbox) · retention: unreferenced snapshots 30 days, referenced snapshot objects 90 days (`SNAPSHOT_OBJECT_RETENTION_DAYS`), runs 90 days, change events survive run cleanup (migration `015`) · SSRF-pinned fetcher with redirect re-validation, ReDoS/size-capped regexes, input length caps, HKDF-purposed crypto, [threat model](docs/security/threat-model.md).
 
 ### Cloudflare free tier (optional)
 

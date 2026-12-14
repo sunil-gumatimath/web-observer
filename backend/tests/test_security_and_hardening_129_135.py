@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import uuid
 from pathlib import Path
 from types import SimpleNamespace
@@ -441,67 +440,6 @@ def test_workspace_settings_preserves_catalog_server_llm_base_with_trailing_slas
     )
     out = workspaces.get_workspace_settings(ws.id, SimpleNamespace(), ws)  # type: ignore[arg-type]
     assert out["llm_api_base"] == "https://api.kilo.ai/api/gateway"
-
-
-@pytest.mark.asyncio
-async def test_stripe_checkout_ignores_non_sub_prefix_subscription_id(monkeypatch) -> None:
-    import hashlib
-    import hmac
-    import time
-
-    ws_id = uuid.uuid4()
-    ws = SimpleNamespace(
-        id=ws_id,
-        plan="free",
-        plan_status="active",
-        stripe_customer_id="cus_123",
-        stripe_subscription_id=None,
-    )
-
-    called_fetch = []
-    monkeypatch.setattr(
-        enterprise,
-        "_fetch_stripe_subscription_status",
-        lambda sub_id, secret: called_fetch.append(sub_id) or "active",
-    )
-    wh_secret = "whsec_test_secret"
-    monkeypatch.setattr(
-        enterprise,
-        "get_settings",
-        lambda: Settings(
-            app_env="development",
-            stripe_secret_key="sk_test_123",
-            stripe_webhook_secret=wh_secret,
-        ),
-    )
-    payload = json.dumps(
-        {
-            "type": "checkout.session.completed",
-            "data": {
-                "object": {
-                    "customer": "cus_123",
-                    "subscription": "../customers/cus_evil",
-                    "metadata": {"workspace_id": str(ws_id), "plan": "pro"},
-                }
-            },
-        }
-    ).encode("utf-8")
-    ts = int(time.time())
-    sig = hmac.new(
-        wh_secret.encode("utf-8"),
-        f"{ts}.".encode() + payload,
-        hashlib.sha256,
-    ).hexdigest()
-    sig_header = f"t={ts},v1={sig}"
-    req = make_request("POST", "/api/v1/billing/webhook")
-    req._body = payload  # type: ignore[attr-defined]
-    await enterprise.stripe_webhook(
-        req,
-        FakeDB(get_default=ws, scalar_value=ws),
-        sig_header,  # type: ignore[arg-type]
-    )
-    assert called_fetch == []
-    assert ws.stripe_subscription_id is None
 
 
 def test_domain_from_url_returns_unknown_for_schemeless_paths() -> None:

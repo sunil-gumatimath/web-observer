@@ -217,7 +217,7 @@ Selective highlights, not an API reference — see the OpenAPI UI at `http://127
 | Prometheus metrics | `GET /metrics`, monitors total, runs/changes in 24h, outbox and webhook backlog (30/minute) |
 | Model catalog | `GET /api/v1/model-catalog` (public list of selectable LLM models by provider) |
 | Usage | `GET /api/v1/workspaces/{id}/usage` (workspace usage snapshot) |
-| Billing plans / checkout | `GET /api/v1/billing/plans`, `POST /api/v1/workspaces/{id}/billing/checkout` (simulated plan change in development without `STRIPE_SECRET_KEY`; real Stripe Checkout when `STRIPE_SECRET_KEY` + `STRIPE_WEBHOOK_SECRET` are set, 501 when Stripe is required but not configured), plus `POST /api/v1/billing/webhook` |
+| Plan limits | `GET /api/v1/billing/plans` (public plan/quota catalog backed by `backend/app/services/plans.py`) |
 | Webhook retry | `POST /api/v1/workspaces/{id}/webhook-deliveries/{delivery_id}/retry` (re-enqueues a failed or pending delivery without resetting its attempt count) |
 
 Fetch behavior worth knowing while debugging:
@@ -386,7 +386,6 @@ This Worker is not required for the local Docker stack. The `share-cache` config
 | `CONTEXT_DEV_API_KEY` | api + workers (fetch failover and enrichment) |
 | `CLOUDFLARE_ACCOUNT_ID` | api (`security_scan` mode) |
 | `SENTRY_DSN` | api (error tracking) |
-| `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, `STRIPE_PRICE_*` | api (billing checkout + webhook; without them, dev-only simulated upgrades) |
 | `RESEND_API_KEY` | notification worker |
 | `SECRET_KEY` | api (encryption key + API-key HMAC, pin in production) |
 | `INTERNAL_API_TOKEN` | admin |

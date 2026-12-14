@@ -194,13 +194,6 @@ class Settings(BaseSettings):
     scheduler_jitter_seconds: int = 30
     digest_poll_seconds: float = 300.0
 
-    # Billing (optional)
-    stripe_secret_key: str | None = None
-    stripe_webhook_secret: str | None = None
-    stripe_price_pro: str | None = None
-    stripe_price_business: str | None = None
-    stripe_price_enterprise: str | None = None
-
     # Cloudflare URL Scanner / Radar (optional, Phase 9 "security_scan" mode).
     # A free API token with URL Scanner permissions
     # (My Profile -> API Tokens) unlocks the mode; empty = mode errors
