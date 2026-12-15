@@ -535,8 +535,16 @@ Links,https://example.com/blog,list_items,60`}
                   Schedule isn’t running by itself
                 </p>
                 <p>
-                  You need the API, Dramatiq worker (queues for checks + notifications), Redis, and
-                  optionally the scheduler process. “Run now” only needs API + worker.
+                  Scheduled checks require the scheduler process alongside the API, Redis, and the
+                  Dramatiq workers (
+                  <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">http_checks</code>
+                  ,{" "}
+                  <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">browser_checks</code>
+                  ,{" "}
+                  <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">notifications</code>
+                  , and{" "}
+                  <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">ai_enrichment</code>
+                  {" "}when async AI enrichment is enabled). “Run now” only needs the API, workers, and Redis.
                 </p>
               </div>
               <div>

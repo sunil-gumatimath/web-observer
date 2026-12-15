@@ -127,7 +127,7 @@ Or start each process manually (working directory: `backend`, except frontend):
 # 2: HTTP + notifications
 .\.venv\Scripts\dramatiq app.workers --queues http_checks notifications --processes 1 --threads 2
 # separate process for slow LLM enrichment:
-dramatiq app.workers --queues ai_enrichment --processes 1 --threads 1
+.\.venv\Scripts\dramatiq app.workers --queues ai_enrichment --processes 1 --threads 1
 
 # 3: Browser / JS-rendered checks (Playwright), REQUIRED for js_required monitors
 # Windows: always --threads 1 (sync Playwright is not multi-thread safe)
@@ -148,7 +148,7 @@ When running processes manually outside Docker, digest and retention loops can b
 .\.venv\Scripts\python -m app.retention_job --loop   # or omit --loop for a single pass
 ```
 
-Then frontend (if not using the launcher):
+Then start the frontend manually (when not using Docker):
 
 ```powershell
 cd frontend
@@ -185,7 +185,7 @@ CLERK_SECRET_KEY=sk_test_...
 # NEXT_PUBLIC_SCREENSHOT_CDN_URL=https://screenshots.example.com
 ```
 
-With Clerk keys set, the app requires **sign-in**; it will not fall back to the internal token for API calls.
+With Clerk keys set, the app requires **sign-in**; it will not fall back to the internal token for API calls. In Docker (`NODE_ENV=production`), `scripts/docker-up.sh` omits `NEXT_PUBLIC_INTERNAL_API_TOKEN` so signed-in routes always require Clerk.
 
 1. Sign in via Clerk  
 2. Create a monitor  
@@ -318,8 +318,11 @@ Staging/production are not configured (hosting config removed).
   digest job was down at that hour, for up to 6 hours afterwards (per-channel
   idempotency keys prevent duplicates)
 - Webhook deliveries retry only transient failures (network errors, 408/425/429,
-  5xx) with 30s → 2m → 8m → 30m backoff, honouring `Retry-After`; other 4xx
-  responses fail the delivery immediately
+  5xx) with 30s → 2m → 8m → 30m backoff, honouring integer `Retry-After` up to
+  `3600`s (`max 5` attempts); other 4xx responses fail immediately. Scheduler
+  passes rescue abandoned `processing` / stranded `pending` rows and lost delayed
+  retries (`_RETRY_STUCK_SECONDS = 3900` for webhooks;
+  `OUTBOX_RETRY_STUCK_SECONDS = 2700` / `OUTBOX_MAX_ATTEMPTS = 6` for outbox)
 - Worker concurrency is fixed in `docker/supervisord.conf`: `--processes 1` with `--threads 2` for HTTP/notifications and `--threads 1` for AI and browser workers, not set via env.
 
 ## 10. Service targets
@@ -357,7 +360,7 @@ a defect.
 Per-workspace quota **values** (max monitors, checks/day, browser checks/day,
 response size, storage, deliveries/day, per-domain rate and concurrency, API
 rate limit) are not repeated here. Effective plan limits live in
-`backend/app/services/plans.py` (served at `GET /api/v1/billing/plans`); the
+`backend/app/services/plans.py` (served at `GET /api/v1/billing/plans`; Stripe checkout and webhook routes are removed); the
 `MAX_*` variables in [`.env.example`](../.env.example) are fallback defaults
 used only when a workspace has no plan row, so they are **not** the enforced
 values for normal workspaces.
@@ -381,10 +384,10 @@ This Worker is not required for the local Docker stack. The `share-cache` config
 | `DATABASE_URL` | api, scheduler, workers |
 | `REDIS_URL` | api, scheduler, workers |
 | `CLERK_*` | api, web |
-| `S3_*` | api (optional object storage) |
+| `S3_*` | api, workers, retention (optional object storage) |
 | `SUBQ_API_KEY` | api + workers (SubQ decisions) |
 | `CONTEXT_DEV_API_KEY` | api + workers (fetch failover and enrichment) |
-| `CLOUDFLARE_ACCOUNT_ID` | api (`security_scan` mode) |
+| `CLOUDFLARE_ACCOUNT_ID` | workers (`security_scan` mode) |
 | `SENTRY_DSN` | api (error tracking) |
 | `RESEND_API_KEY` | notification worker |
 | `SECRET_KEY` | api (encryption key + API-key HMAC, pin in production) |
@@ -459,7 +462,7 @@ headers:
 cd backend
 .\.venv\Scripts\ruff check app tests
 .\.venv\Scripts\ruff format --check app tests
-npx pyright app
+npx --yes pyright@1.1.414 app
 .\.venv\Scripts\python -m pytest tests -q -m "not integration"
 .\.venv\Scripts\alembic upgrade head
 .\.venv\Scripts\python -m pytest tests -q -m "integration"

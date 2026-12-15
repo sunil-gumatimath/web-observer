@@ -30,5 +30,5 @@ project overview and getting started.
 
 | Doc | Topic |
 | ----- | ------- |
-| [../scripts/docker-up.sh](../scripts/docker-up.sh) | Bash wrapper around `docker compose` that exports `NEXT_PUBLIC_*` values from `frontend/.env.local` before building the frontend |
+| [../scripts/docker-up.sh](../scripts/docker-up.sh) | Bash wrapper around `docker compose` that exports `NEXT_PUBLIC_*` build args (excluding `NEXT_PUBLIC_INTERNAL_API_TOKEN`) from `frontend/.env.local`, warns if Clerk keys are unconfigured, and handles WSL `docker` group access |
 | [../workers/](../workers/) | Cloudflare Workers: share-page edge cache |

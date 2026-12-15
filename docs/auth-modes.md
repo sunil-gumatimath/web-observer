@@ -30,8 +30,10 @@ Public share and invite links are separate token surfaces. Their tokens travel i
 
 > `NEXT_PUBLIC_INTERNAL_API_TOKEN` is bundled into the browser, so it is
 > visible to anyone who can load the page. It is a **development-only** shared
-> secret. In a production build the frontend forces Clerk auth and the token
-> is not used. Never point a public deployment at the internal-token mode.
+> secret. In a production build (including the Docker image via
+> `scripts/docker-up.sh`) the frontend forces Clerk auth (`NODE_ENV=production`)
+> and omits `NEXT_PUBLIC_INTERNAL_API_TOKEN`. Never point a public deployment at
+> the internal-token mode.
 
 ## Clerk environment
 

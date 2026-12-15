@@ -11,10 +11,10 @@ commented out (`app.example.com`, `YOUR_CLOUDFLARE_ZONE_ID`) and sets
 | Feature | What it does here | Needs | Guide |
 | ------- | ----------------- | ----- | ----- |
 | **R2 Object Storage** | Stores raw HTML snapshots, normalized text, brand assets and screenshots (`STORAGE_BACKEND=s3`), 10 GB free, zero egress | `S3_*` | §1 below |
-| **R2 screenshot bucket** | Puts screenshots in a *separate* public bucket so they can be served from a CDN domain instead of the API proxy | `S3_SCREENSHOT_BUCKET` + `NEXT_PUBLIC_SCREENSHOT_CDN_URL` | below |
+| **R2 screenshot bucket** | Puts screenshots in a *separate* public bucket so they can be served from a CDN domain instead of the API proxy | `S3_SCREENSHOT_BUCKET` + `NEXT_PUBLIC_SCREENSHOT_CDN_URL` | §2 below |
 | **URL Scanner** | Backs the `security_scan` monitoring mode (verdict / categories / tech stack) | `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN` | §4 below |
 | **Web Analytics** | Cookie-less, no-individual-tracking beacon on the Next.js UI | `NEXT_PUBLIC_CF_BEACON_TOKEN` | §3 below |
-| **Cloudflare Tunnel** | Exposes the local stack publicly without port-forwarding | connector token | below |
+| **Cloudflare Tunnel** | Exposes the local stack publicly without port-forwarding | connector token | §6 below |
 | **Workers** | `share-cache` (edge cache for share pages; shipped config inert — routes commented out, `CACHE_HOST = ""`) | Wrangler deploy + configuration | §5 below |
 
 Account-level features work regardless of whether a domain is attached. The
@@ -232,7 +232,7 @@ far beyond what a read-only cache interceptor needs.
 
 ## 6. Cloudflare Tunnel (optional)
 
-`cloudflared` is installed (`winget install Cloudflare.cloudflared`).
+Install `cloudflared` (`winget install Cloudflare.cloudflared`) if not already present.
 
 1. Dashboard → **Zero Trust → Networks → Tunnels → Create tunnel** (name it
    `web-observer`).
