@@ -177,11 +177,11 @@ flowchart LR
 <details>
 <summary><strong>Under the hood (for contributors)</strong></summary>
 
-- Workers are Python `dramatiq` on four queues via `RedisBroker`: `http_checks`, `browser_checks`, `notifications`, `ai_enrichment`. Alerts fan out from `NotificationOutbox` / `WebhookDelivery` rows with at-least-once sends (`max_retries=5`).
+- Workers are Python `dramatiq` on four queues via `RedisBroker`: `http_checks`, `browser_checks`, `notifications`, `ai_enrichment`. Alerts fan out from `NotificationOutbox` / `WebhookDelivery` rows with at-least-once sends (`max_retries=5`), atomic claiming, and stale-retry reapers.
 - Due-monitor claiming is Postgres-driven (`FOR UPDATE SKIP LOCKED`, 60s lease + jitter), so schedulers never double-claim. `run_reaper` recovers stuck runs, and terminal writes are fenced (`UPDATE ... WHERE status = 'running'`) so no reaper or late exception can overwrite a committed run state.
 - Snapshots store raw HTML + normalized text with a SHA256 `content_hash`; visual mode uses SHA512-based pHash (256 bits, threshold 8). Change rows carry `is_noise` / `is_read`; webhooks are HMAC-signed with encrypted secrets.
-- Rate limits use Redis counters per verified principal (or IP), failing open to in-memory counters when Redis is down. Regex rules run under a 50 ms timeout; CSS selectors (300 chars) and URLs (2048 chars) are capped at the schema and bulk-import layers.
-- An external LLM is called only when `LLM_API_KEY` is set; otherwise summaries/triage use local heuristics. Browser runs queue advisory screenshot captures (`screenshots/{monitor_id}/{run_id}.png`) off the critical path, and `/metrics` is rate limited to 30/min.
+- Rate limits use Redis counters per verified principal (or IP), failing open to in-memory counters when Redis is down; `domain_guard` likewise fails open on Redis outages so transient Redis errors cannot turn checks into terminal failures. Regex rules run under a 50 ms timeout; CSS selectors (300 chars) and URLs (2048 chars) are capped at the schema and bulk-import layers.
+- An external LLM is called only when `LLM_API_KEY` is set; otherwise summaries/triage use local heuristics. Committed succeeded browser runs queue advisory screenshot captures (`screenshots/{monitor_id}/{run_id}.png`) off the critical path, and `/metrics` is rate limited to 30/min.
 - The SSRF guard (`backend/app/security/ssrf.py`) blocks private/loopback/link-local/metadata IPs and credentialed URLs, re-validates redirects, and tries every validated IP so one dead CDN PoP can't fail a check.
 
 Full diagrams: [docs/architecture.md](docs/architecture.md).
@@ -296,7 +296,7 @@ The browser worker is required for `js_required` monitors and opt-in screenshots
 
 Optional jobs for manual/non-Docker runs: `python -m app.digest_job --loop` (daily/weekly digests) and `python -m app.retention_job [--loop]` (purge old snapshots/runs).
 
-Docker alternative: one container with everything inside (includes `digest` and `retention` loops via `docker/supervisord.conf`):
+Docker alternative: one container with everything inside (includes `digest` and `retention` loops via `docker/supervisord.conf`). `./scripts/docker-up.sh` exports `NEXT_PUBLIC_*` build args from `frontend/.env.local` (excluding `NEXT_PUBLIC_INTERNAL_API_TOKEN`) and warns if `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` is unset, since the image builds Next.js with `NODE_ENV=production` and requires Clerk keys for signed-in routes:
 
 ```bash
 ./scripts/docker-up.sh              # build + start (API :8002, frontend :3000, workers, scheduler, digest, retention, redis)
@@ -347,7 +347,7 @@ Logs page with outcome and monitor/date filters (`GET /api/v1/workspaces/{id}/ru
 
 ### Platform & security
 
-RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace switching · `mtw_...` API keys · free/pro/business/enterprise quota tiers · managed or per-workspace BYO keys (`LLM_API_*`, `RESEND_API_KEY`) · opaque-token `/share/{token}` pages (unguessable, hashed at rest, expiring, no login) · brand-aware dashboard (logo/title/description/hero re-hosted, favicon fallback in inbox) · retention: unreferenced snapshots 30 days, referenced snapshot objects 90 days (`SNAPSHOT_OBJECT_RETENTION_DAYS`), runs 90 days, change events survive run cleanup (migration `015`) · SSRF-pinned fetcher with redirect re-validation, ReDoS/size-capped regexes, input length caps, HKDF-purposed crypto, [threat model](docs/security/threat-model.md).
+RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace switching · `mtw_...` API keys · free/pro/business/enterprise quota tiers (`GET /api/v1/billing/plans` read-only catalog; Stripe billing removed) · managed or per-workspace BYO keys (`LLM_API_*`, `RESEND_API_KEY`) · opaque-token `/share/{token}` pages (unguessable, hashed at rest, expiring, no login) · brand-aware dashboard (logo/title/description/hero re-hosted, favicon fallback in inbox) · retention: unreferenced snapshots 30 days, referenced snapshot objects 90 days (`SNAPSHOT_OBJECT_RETENTION_DAYS`), runs 90 days, change events survive run cleanup (migration `015`) · SSRF-pinned fetcher with redirect re-validation, ReDoS/size-capped regexes, input length caps, HKDF-purposed crypto, [threat model](docs/security/threat-model.md).
 
 ### Cloudflare free tier (optional)
 
@@ -363,7 +363,7 @@ Linux / macOS:
 
 ```bash
 cd backend && source .venv/bin/activate
-.venv/bin/ruff check app tests && .venv/bin/ruff format --check app tests && npx pyright app
+.venv/bin/ruff check app tests && .venv/bin/ruff format --check app tests && npx --yes pyright@1.1.414 app
 .venv/bin/python -m pytest tests -q -m "not integration"
 # Integration tests need TEST_DATABASE_URL pointing at a real Postgres:
 # .venv/bin/python -m pytest tests -q -m "integration"
@@ -380,7 +380,7 @@ Windows (PowerShell):
 cd backend
 .\.venv\Scripts\ruff check app tests
 .\.venv\Scripts\ruff format --check app tests
-npx pyright app
+npx --yes pyright@1.1.414 app
 .\.venv\Scripts\python -m pytest tests -q -m "not integration"
 cd ..\frontend
 npm run lint; npm test; npm run build

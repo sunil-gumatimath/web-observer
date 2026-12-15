@@ -71,6 +71,8 @@ npm run dev
 4. Open <http://127.0.0.1:3000> → **Sign up** → create your first user
 5. Dashboard should load; API calls use the Bearer session JWT
 
+> **Docker:** `./scripts/docker-up.sh` builds the container frontend with `NODE_ENV=production` and warns if `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` is missing or placeholder in `frontend/.env.local`. Set all Clerk keys in both `frontend/.env.local` and `backend/.env`, and run `./scripts/docker-up.sh up -d --build --force-recreate` after changing `NEXT_PUBLIC_*` values.
+
 ### Re-sync keys later
 
 ```powershell

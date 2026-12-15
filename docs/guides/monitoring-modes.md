@@ -77,8 +77,9 @@ JS-rendered monitors can set `wait_selector` to wait for SPA nodes first.
 - Enable `js_required` for SPAs, the page is then rendered in a real browser
   (Playwright) and the **browser worker** must be running.
 - Thresholds: `percent_change` (edited characters as a share of the longer
-  snapshot; same-length rewrites count),
-  `min_diff_chars`, and the two regex filters.
+  snapshot; same-length rewrites count), `min_diff_chars`,
+  `keyword_must_include` / `keyword_must_exclude`, and the two regex filters
+  (plus common cooldown/flapping guards).
 - When a page is served by the Context.dev fallback the input is already
   cleaned Markdown, so `ignore_selectors` cannot be applied there, only
   `ignore_regexes` are. Ignore selectors always apply to the normal HTTP and
