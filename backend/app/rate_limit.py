@@ -7,8 +7,12 @@ The limiter and exception handler are registered on the FastAPI app in main.py.
 from __future__ import annotations
 
 import logging
+import threading
 
 from fastapi import Request, Response
+from limits import parse as parse_limit
+from limits.storage import MemoryStorage, storage_from_string
+from limits.strategies import FixedWindowRateLimiter
 from slowapi import Limiter
 from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
@@ -17,6 +21,15 @@ from starlette.responses import JSONResponse
 from app.config import get_settings
 
 logger = logging.getLogger(__name__)
+
+_PRE_AUTH_BEARER_LIMIT = parse_limit("300/minute")
+_PRE_AUTH_AUTH_FAIL_LIMIT = parse_limit("20/minute")
+_pre_auth_lock = threading.Lock()
+_pre_auth_memory_storage = MemoryStorage()
+_pre_auth_memory_limiter = FixedWindowRateLimiter(_pre_auth_memory_storage)
+_pre_auth_redis_limiter: FixedWindowRateLimiter | None = None
+_pre_auth_redis_uri: str | None = None
+_pre_auth_redis_retry_after: float = 0.0
 
 
 def _storage_uri() -> str | None:
@@ -43,13 +56,13 @@ def _key_func(request: Request) -> str:
     # the signature / API-key hash. Anything else falls through to IP below.
     principal = getattr(request.state, "auth_principal", None)
     if principal is not None:
+        ak_ws = getattr(principal, "api_key_workspace_id", None)
+        if ak_ws:
+            return f"apikey:{ak_ws}"
         # AuthPrincipal.user_id or clerk_user_id
         uid = getattr(principal, "clerk_user_id", None) or getattr(principal, "user_id", None)
         if uid:
             return f"user:{uid}"
-        ak_ws = getattr(principal, "api_key_workspace_id", None)
-        if ak_ws:
-            return f"apikey:{ak_ws}"
         if getattr(principal, "is_internal", False):
             return "internal:local"
         # Authenticated but no stable identity (e.g. first-login Clerk user
@@ -57,6 +70,58 @@ def _key_func(request: Request) -> str:
         # pool and never a caller-supplied claim.
         return "auth:unknown"
     return f"ip:{get_remote_address(request)}"
+
+
+def _get_pre_auth_limiter() -> FixedWindowRateLimiter:
+    import time
+
+    global _pre_auth_redis_limiter, _pre_auth_redis_uri, _pre_auth_redis_retry_after
+    uri = _storage_uri()
+    if not uri:
+        return _pre_auth_memory_limiter
+    now = time.monotonic()
+    with _pre_auth_lock:
+        if now < _pre_auth_redis_retry_after:
+            return _pre_auth_memory_limiter
+        if _pre_auth_redis_limiter is None or _pre_auth_redis_uri != uri:
+            try:
+                _pre_auth_redis_limiter = FixedWindowRateLimiter(storage_from_string(uri))
+                _pre_auth_redis_uri = uri
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("pre_auth_redis_init_failed error=%s", exc)
+                _pre_auth_redis_retry_after = now + 30.0
+                return _pre_auth_memory_limiter
+        return _pre_auth_redis_limiter
+
+
+def _pre_auth_op(op: str, limit_item, *keys: str) -> bool:
+    import time
+
+    global _pre_auth_redis_retry_after
+    rl = _get_pre_auth_limiter()
+    try:
+        fn = rl.hit if op == "hit" else rl.test
+        return bool(fn(limit_item, *keys))
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("pre_auth_limiter_fallback op=%s error=%s", op, exc)
+        with _pre_auth_lock:
+            _pre_auth_redis_retry_after = time.monotonic() + 30.0
+        fn = _pre_auth_memory_limiter.hit if op == "hit" else _pre_auth_memory_limiter.test
+        return bool(fn(limit_item, *keys))
+
+
+def allow_pre_auth_bearer(request: Request) -> bool:
+    """Cheap per-IP check before expensive API-key DB lookup or JWKS fetch."""
+    ip = get_remote_address(request) or "unknown"
+    if not _pre_auth_op("test", _PRE_AUTH_AUTH_FAIL_LIMIT, f"preauth-fail:{ip}"):
+        return False
+    return _pre_auth_op("hit", _PRE_AUTH_BEARER_LIMIT, f"preauth-bearer:{ip}")
+
+
+def record_failed_bearer_attempt(request: Request) -> None:
+    """Charge per-IP failed-auth budget when a Bearer token fails verification."""
+    ip = get_remote_address(request) or "unknown"
+    _pre_auth_op("hit", _PRE_AUTH_AUTH_FAIL_LIMIT, f"preauth-fail:{ip}")
 
 
 # Default: 60 requests/minute per authenticated principal (or per IP when

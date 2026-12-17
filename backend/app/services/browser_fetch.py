@@ -17,7 +17,7 @@ from app.security.ssrf import (
     SSRFError,
     browser_host_resolver_arg,
     chromium_sandbox_enabled,
-    is_same_browser_host,
+    is_same_browser_origin,
     validate_url_for_fetch,
 )
 from app.services.fetcher import FetchError, FetchResult, detect_bot_challenge
@@ -59,6 +59,7 @@ def open_stealth_browser_page(
         user_agent=user_agent,
         java_script_enabled=True,
         ignore_https_errors=False,
+        service_workers="block",
         viewport=viewport,
     )
     page = context.new_page()
@@ -67,6 +68,48 @@ def open_stealth_browser_page(
         window.navigator.chrome = { runtime: {} };
     """)
     return context, page
+
+
+def install_browser_context_guards(
+    context: Any,
+    page: Any,
+    *,
+    route_handler: Any,
+    pinned_url: str,
+) -> None:
+    """Enforce context-wide HTTP, WebSocket, and popup isolation for a pinned page."""
+    context.route("**/*", route_handler)
+
+    def _ws_handler(ws_route: Any) -> None:
+        try:
+            ws_url = str(getattr(ws_route, "url", "") or "")
+            if is_same_browser_origin(ws_url, pinned_url, allow_websocket_schemes=True):
+                http_equiv = ("https://" if ws_url.lower().startswith("wss://") else "http://") + (
+                    ws_url.split("://", 1)[1]
+                )
+                validate_url_for_fetch(http_equiv, resolve_dns=False)
+                ws_route.connect_to_server()
+                return
+        except Exception:  # noqa: BLE001 - fail closed on any malformed or blocked WebSocket
+            pass
+        try:
+            ws_route.close(code=1008, reason="Blocked")
+        except Exception:  # noqa: BLE001
+            pass
+
+    context.route_web_socket("**/*", _ws_handler)
+
+    def _close_popup(extra_page: Any) -> None:
+        if extra_page is page:
+            return
+        try:
+            extra_page.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    context.on("page", _close_popup)
+    if hasattr(page, "on"):
+        page.on("popup", _close_popup)
 
 
 def close_browser_quietly(context: Any, browser: Any) -> None:
@@ -161,18 +204,23 @@ def _fetch_url_browser_inline(
                     if request.resource_type in _BLOCKED_RESOURCE_TYPES:
                         return route.abort()
                     try:
-                        # Restrict the page to its pinned hostname; all other
-                        # origins are blocked so they cannot become SSRF pivots.
-                        if not is_same_browser_host(request.url, validated.hostname):
+                        # Restrict the page to its pinned origin (scheme, host, port);
+                        # all other origins are blocked so they cannot become SSRF pivots.
+                        if not is_same_browser_origin(request.url, validated.url):
                             return route.abort()
-                        # Same-host subresources are already DNS-pinned by Chromium's
+                        # Same-origin subresources are already DNS-pinned by Chromium's
                         # --host-resolver-rules; skip redundant blocking DNS lookups.
                         validate_url_for_fetch(request.url, resolve_dns=False)
                     except SSRFError:
                         return route.abort()
                     return route.continue_()
 
-                page.route("**/*", _route_handler)
+                install_browser_context_guards(
+                    context,
+                    page,
+                    route_handler=_route_handler,
+                    pinned_url=validated.url,
+                )
 
                 response = page.goto(
                     validated.url,

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import re
 import uuid
@@ -73,16 +74,20 @@ class HealthResponse(BaseModel):
     version: str
 
 
+MAX_TAG_LEN = 64
+MAX_TAGS_COUNT = 10
+
+
 def normalize_tags(v: list[str] | None) -> list[str] | None:
-    """Lowercase, strip, dedupe, drop empties; None/empty -> None (untagged)."""
+    """Lowercase, strip, cap length, dedupe, drop empties; None/empty -> None (untagged)."""
     if v is None:
         return None
     seen: list[str] = []
     for raw in v:
-        t = str(raw or "").strip().lower()
+        t = str(raw or "").strip().lower()[:MAX_TAG_LEN]
         if t and t not in seen:
             seen.append(t)
-    return seen[:10] or None
+    return seen[:MAX_TAGS_COUNT] or None
 
 
 def _validate_monitor_url_scheme(v: str) -> str:
@@ -261,6 +266,14 @@ _INT_ALERT_MIN = {
     "list_min_removed": 0,
     "flap_max_alerts": 1,
 }
+_ALLOWED_ALERT_KEYS = frozenset(
+    _REGEX_ALERT_KEYS
+    + _KEYWORD_ALERT_KEYS
+    + _BOOL_ALERT_KEYS
+    + _NUMERIC_ALERT_KEYS
+    + _INT_ALERT_KEYS
+)
+_MAX_ALERT_CONFIG_BYTES = 4096
 
 
 def _is_unbounded_quantifier(pat: str, idx: int) -> bool:
@@ -398,6 +411,15 @@ def _validate_alert_config(cfg: dict | None) -> dict | None:
         return None
     if not isinstance(cfg, dict):
         raise ValueError("alert_config must be an object")
+    unknown = sorted(set(cfg.keys()) - _ALLOWED_ALERT_KEYS)
+    if unknown:
+        raise ValueError(f"Unsupported alert_config keys: {', '.join(unknown)}")
+    try:
+        serialized = json.dumps(cfg)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("alert_config must be JSON-serializable") from exc
+    if len(serialized.encode("utf-8")) > _MAX_ALERT_CONFIG_BYTES:
+        raise ValueError(f"alert_config exceeds maximum size of {_MAX_ALERT_CONFIG_BYTES} bytes")
     for key in _REGEX_ALERT_KEYS:
         if key in cfg:
             pat = cfg[key]
@@ -543,6 +565,18 @@ class _MonitorValidationMixin(_MonitorRuleMixin):
     @classmethod
     def _check_alert_config(cls, v: dict | None) -> dict | None:
         return _validate_alert_config(v)
+
+    @field_validator("tags")
+    @classmethod
+    def _check_tags(cls, v: list[str] | None) -> list[str] | None:
+        if v is None:
+            return None
+        if len(v) > MAX_TAGS_COUNT:
+            raise ValueError(f"at most {MAX_TAGS_COUNT} tags allowed")
+        for raw in v:
+            if len(str(raw or "").strip()) > MAX_TAG_LEN:
+                raise ValueError(f"each tag must be at most {MAX_TAG_LEN} characters")
+        return normalize_tags(v)
 
     @field_validator("url")
     @classmethod
@@ -966,7 +1000,7 @@ class NotificationChannelOut(BaseModel):
 
 
 class ShareLinkCreate(BaseModel):
-    expires_days: int | None = Field(default=None, gt=0, le=365)
+    expires_days: int | None = Field(default=30, gt=0, le=90)
     note: str | None = Field(default=None, max_length=500)
 
 

@@ -21,13 +21,15 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
 from app.auth import (
+    ROLE_RANK,
     AuthPrincipal,
     get_current_principal,
+    require_human_principal,
     require_role,
     require_workspace_member,
 )
@@ -75,6 +77,10 @@ router = APIRouter(prefix="/api/v1", tags=["sharing"])
 # ---------------------------------------------------------------------------
 
 
+DEFAULT_SHARE_LINK_EXPIRES_DAYS = 30
+MAX_ACTIVE_SHARE_LINKS_PER_MONITOR = 10
+
+
 @router.post(
     "/workspaces/{workspace_id}/monitors/{monitor_id}/share-links",
     response_model=ShareLinkOut,
@@ -86,13 +92,37 @@ def create_share_link(
     body: ShareLinkCreate,
     db: Db,
     principal: Principal,
-    workspace: MemberWs,
+    workspace: AdminWs,
 ) -> ShareLinkOut:
     monitor = db.scalar(
-        select(Monitor).where(Monitor.id == monitor_id, Monitor.workspace_id == workspace_id)
+        select(Monitor)
+        .where(Monitor.id == monitor_id, Monitor.workspace_id == workspace_id)
+        .with_for_update()
     )
     if monitor is None:
         raise HTTPException(status_code=404, detail="Monitor not found")
+    now = datetime.now(UTC)
+    active_count = (
+        db.scalar(
+            select(func.count())
+            .select_from(ShareLink)
+            .where(
+                ShareLink.monitor_id == monitor_id,
+                ShareLink.workspace_id == workspace_id,
+                ShareLink.enabled.is_(True),
+                (ShareLink.expires_at.is_(None)) | (ShareLink.expires_at >= now),
+            )
+        )
+        or 0
+    )
+    if active_count >= MAX_ACTIVE_SHARE_LINKS_PER_MONITOR:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Maximum {MAX_ACTIVE_SHARE_LINKS_PER_MONITOR} active share links per monitor",
+        )
+    expires_days = (
+        body.expires_days if body.expires_days is not None else DEFAULT_SHARE_LINK_EXPIRES_DAYS
+    )
     token, token_hash, prefix = new_token()
     row = ShareLink(
         workspace_id=workspace_id,
@@ -101,9 +131,7 @@ def create_share_link(
         token_prefix=prefix,
         created_by_user_id=principal.user_id,
         enabled=True,
-        expires_at=(
-            datetime.now(UTC) + timedelta(days=body.expires_days) if body.expires_days else None
-        ),
+        expires_at=now + timedelta(days=expires_days),
         note=body.note,
     )
     db.add(row)
@@ -168,7 +196,7 @@ def revoke_share_link(
     link_id: uuid.UUID,
     db: Db,
     principal: Principal,
-    _workspace: AdminWs,
+    _workspace: MemberWs,
 ) -> None:
     row = db.scalar(
         select(ShareLink).where(
@@ -179,6 +207,13 @@ def revoke_share_link(
     )
     if row is None:
         raise HTTPException(status_code=404, detail="Share link not found")
+    is_admin = ROLE_RANK.get(principal.role_hint or "viewer", 0) >= ROLE_RANK["admin"]
+    is_creator = principal.user_id is not None and row.created_by_user_id == principal.user_id
+    if not (is_admin or is_creator):
+        raise HTTPException(
+            status_code=403,
+            detail="Requires role admin or link creator to revoke share link",
+        )
     del_stmt = sa_delete(ShareLink).where(ShareLink.id == link_id)
     # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
     db.execute(del_stmt)
@@ -407,8 +442,13 @@ def redeem_invite(
     request: Request,
     token: str,
     db: Db,
-    principal: Principal,
+    principal: AuthPrincipal = Depends(require_human_principal),
 ) -> WorkspaceInviteRedeemOut:
+    if getattr(principal, "api_key_workspace_id", None) is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="API keys are scoped to a single workspace and cannot redeem invites",
+        )
     if principal.user is None and principal.clerk_user_id and not principal.is_internal:
         from app.auth import upsert_clerk_user
 
@@ -439,7 +479,7 @@ def redeem_invite(
         )
     )
     if existing is not None:
-        return _redeem_result(db, row.workspace_id, row.role)
+        return _redeem_result(db, row.workspace_id, existing.role)
 
     # Claim a use atomically so concurrent redeems cannot overshoot max_uses.
     # The conditional UPDATE re-evaluates `use_count < max_uses` against the
@@ -470,7 +510,7 @@ def redeem_invite(
     )
     if existing is not None:
         db.rollback()
-        return _redeem_result(db, row.workspace_id, row.role)
+        return _redeem_result(db, row.workspace_id, existing.role)
 
     # Lock the workspace row so concurrent redemptions serialize the seat count.
     workspace = db.scalar(

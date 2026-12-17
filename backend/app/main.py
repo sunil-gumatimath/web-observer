@@ -70,11 +70,21 @@ async def _rate_limit_principal_middleware(request: Request, call_next):
     if getattr(request.state, "auth_principal", None) is None:
         from starlette.concurrency import run_in_threadpool
 
-        from app.auth import resolve_principal_for_rate_limit
+        from app.auth import _extract_bearer_token, resolve_principal_for_rate_limit
+        from app.rate_limit import allow_pre_auth_bearer, record_failed_bearer_attempt
+
+        has_bearer, _token = _extract_bearer_token(request.headers.get("authorization"))
+        if has_bearer and not allow_pre_auth_bearer(request):
+            return JSONResponse(
+                status_code=429,
+                content={"detail": "Rate limit exceeded: too many authentication attempts"},
+            )
 
         principal = await run_in_threadpool(resolve_principal_for_rate_limit, request)
         if principal is not None:
             request.state.auth_principal = principal
+        elif has_bearer and getattr(request.state, "_bearer_auth_rejected", False):
+            record_failed_bearer_attempt(request)
     return await call_next(request)
 
 
@@ -137,7 +147,85 @@ class _UnhandledExceptionMiddleware:
             await response(scope, receive, send)
 
 
+class _MaxRequestBodyMiddleware:
+    """Reject oversized HTTP request bodies before JSON/form parsing."""
+
+    def __init__(self, asgi_app, *, max_bytes: int = 4 * 1024 * 1024) -> None:
+        self.app = asgi_app
+        self.max_bytes = max_bytes
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        for key, value in scope.get("headers") or ():
+            if key.lower() == b"content-length":
+                try:
+                    content_length = int(value.decode("ascii"))
+                except ValueError:
+                    resp = JSONResponse(
+                        status_code=400,
+                        content={"detail": "Invalid Content-Length header"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+                if content_length < 0:
+                    resp = JSONResponse(
+                        status_code=400,
+                        content={"detail": "Invalid Content-Length header"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+                if content_length > self.max_bytes:
+                    resp = JSONResponse(
+                        status_code=413,
+                        content={"detail": "Request body too large"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+
+        received = 0
+        too_large = False
+        response_started = False
+
+        async def _bounded_receive():
+            nonlocal received, too_large
+            message = await receive()
+            if message["type"] == "http.request":
+                body = message.get("body", b"")
+                received += len(body)
+                if received > self.max_bytes:
+                    too_large = True
+                    raise _BodyTooLarge()
+            return message
+
+        async def _send(message) -> None:
+            nonlocal response_started
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, _bounded_receive, _send)
+        except _BodyTooLarge:
+            if not too_large:
+                raise
+            if response_started:
+                raise
+            resp = JSONResponse(
+                status_code=413,
+                content={"detail": "Request body too large"},
+            )
+            await resp(scope, receive, send)
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
 # Registered before CORSMiddleware so CORSMiddleware wraps it (last added = outermost).
+app.add_middleware(_MaxRequestBodyMiddleware)
 app.add_middleware(_UnhandledExceptionMiddleware)
 
 app.add_middleware(

@@ -12,6 +12,7 @@ import httpx
 
 from app.config import get_settings
 from app.security.ssrf import (
+    MAX_PINNED_CONNECT_IPS,
     PinnedIPTransport,
     SSRFError,
     resolve_and_validate,
@@ -141,14 +142,34 @@ def _pinned_stream(
     failures after connect) are returned/raised from the first IP that
     connects — they are not IP-specific.
     """
-    ips = resolve_and_validate(url, resolve_dns=True)
+    ips = resolve_and_validate(url, resolve_dns=True)[:MAX_PINNED_CONNECT_IPS]
     hostname = urlparse(url).hostname or ""
+    if isinstance(timeout, httpx.Timeout):
+        budget = float(timeout.read or timeout.connect or 30.0)
+        connect_cap = float(timeout.connect or 10.0)
+    else:
+        budget = float(timeout or 30.0)
+        connect_cap = min(10.0, budget)
+    stream_deadline = time.perf_counter() + max(0.05, budget)
     last_exc: BaseException | None = None
     for ip in ips:
+        remaining = stream_deadline - time.perf_counter()
+        if remaining <= 0:
+            last_exc = last_exc or httpx.ConnectTimeout(
+                f"Exceeded total connection deadline for {hostname}"
+            )
+            break
+        per_ip_timeout = httpx.Timeout(
+            remaining,
+            connect=min(connect_cap, remaining),
+            read=remaining,
+            write=remaining,
+            pool=remaining,
+        )
         transport = PinnedIPTransport(pinned_ip=ip, server_hostname=hostname)
         client = httpx.Client(
             transport=transport,
-            timeout=timeout,
+            timeout=per_ip_timeout,
             follow_redirects=False,
             headers=headers,
         )
@@ -233,15 +254,28 @@ def _stream_pinned_with_redirects(
 ) -> tuple[str, int, dict[str, str], str, str | None, bytes, int]:
     """Stream *current* through ``_pinned_stream`` with SSRF-validated redirects."""
     redirects = 0
+    connect_cap = (
+        float(timeout.connect or 10.0)
+        if isinstance(timeout, httpx.Timeout)
+        else min(10.0, float(timeout or 10.0))
+    )
     while True:
         _check_total_deadline(deadline)
+        remaining = max(0.05, deadline - time.perf_counter())
+        attempt_timeout = httpx.Timeout(
+            remaining,
+            connect=min(connect_cap, remaining),
+            read=remaining,
+            write=remaining,
+            pool=remaining,
+        )
         try:
             stream_ctx = (
-                _pinned_stream(current, timeout=timeout, headers=headers)
+                _pinned_stream(current, timeout=attempt_timeout, headers=headers)
                 if active_method == "GET" and active_body is None
                 else _pinned_stream(
                     current,
-                    timeout=timeout,
+                    timeout=attempt_timeout,
                     headers=headers,
                     method=active_method,
                     content=active_body,

@@ -8,10 +8,14 @@ from __future__ import annotations
 
 import ipaddress
 import socket
+import time
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import httpx
+
+MAX_PINNED_CONNECT_IPS = 4
+DEFAULT_PINNED_POST_MAX_BYTES = 2_000_000
 
 
 class SSRFError(Exception):
@@ -82,6 +86,11 @@ def validate_url_for_fetch(url: str, *, resolve_dns: bool = True) -> ValidatedUR
     if not hostname:
         raise SSRFError("invalid_url", "URL must include a hostname")
 
+    try:
+        parsed_port = parsed.port
+    except ValueError as exc:
+        raise SSRFError("invalid_url", f"Invalid URL port: {exc}") from exc
+
     host_lower = hostname.lower().rstrip(".")
     if host_lower in _BLOCKED_HOSTNAMES or host_lower.endswith(".localhost"):
         raise SSRFError("blocked_address", f"Hostname not allowed: {hostname}")
@@ -100,7 +109,7 @@ def validate_url_for_fetch(url: str, *, resolve_dns: bool = True) -> ValidatedUR
     resolved_ips: list[str] = []
     if resolve_dns:
         try:
-            infos = socket.getaddrinfo(hostname, parsed.port or 0, type=socket.SOCK_STREAM)
+            infos = socket.getaddrinfo(hostname, parsed_port or 0, type=socket.SOCK_STREAM)
         except socket.gaierror as exc:
             raise SSRFError("dns_error", f"DNS resolution failed for {hostname}") from exc
 
@@ -158,6 +167,45 @@ def is_same_browser_host(url: str, hostname: str) -> bool:
     return bool(
         request_hostname and request_hostname.lower().rstrip(".") == hostname.lower().rstrip(".")
     )
+
+
+def is_same_browser_origin(
+    url: str, pinned_url: str, *, allow_websocket_schemes: bool = False
+) -> bool:
+    """Return True iff *url* matches the pinned origin's scheme, host, and port."""
+    try:
+        req = urlparse(url)
+        pin = urlparse(pinned_url)
+        req_port = req.port
+        pin_port = pin.port
+    except ValueError:
+        return False
+
+    if req.username is not None or req.password is not None:
+        return False
+
+    pin_scheme = pin.scheme.lower()
+    req_scheme = req.scheme.lower()
+    if pin_scheme not in ("http", "https"):
+        return False
+    if allow_websocket_schemes:
+        expected_scheme = "wss" if pin_scheme == "https" else "ws"
+        if req_scheme != expected_scheme:
+            return False
+    elif req_scheme != pin_scheme:
+        return False
+
+    req_host = (req.hostname or "").lower().rstrip(".")
+    pin_host = (pin.hostname or "").lower().rstrip(".")
+    if not req_host or not pin_host or req_host != pin_host:
+        return False
+
+    def _effective_port(scheme: str, explicit_port: int | None) -> int:
+        if explicit_port is not None:
+            return explicit_port
+        return 443 if scheme in ("https", "wss") else 80
+
+    return _effective_port(req_scheme, req_port) == _effective_port(pin_scheme, pin_port)
 
 
 def validate_ip_address(ip_str: str) -> None:
@@ -232,32 +280,92 @@ class PinnedIPTransport(httpx.HTTPTransport):
             request.url = original
 
 
+def _read_bounded_stream_response(
+    resp: httpx.Response,
+    *,
+    deadline: float,
+    max_response_bytes: int,
+    truncate_on_limit: bool,
+) -> httpx.Response:
+    """Read a streaming response up to *max_response_bytes* before *deadline*."""
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in resp.iter_bytes():
+        if time.perf_counter() >= deadline:
+            raise httpx.ReadTimeout("Response body exceeded total deadline", request=resp.request)
+        if total + len(chunk) > max_response_bytes:
+            if truncate_on_limit:
+                remaining_bytes = max_response_bytes - total
+                if remaining_bytes > 0:
+                    chunks.append(chunk[:remaining_bytes])
+                break
+            raise httpx.ReadError(
+                f"Response body exceeded {max_response_bytes} bytes",
+                request=resp.request,
+            )
+        chunks.append(chunk)
+        total += len(chunk)
+    return httpx.Response(
+        status_code=resp.status_code,
+        headers=resp.headers,
+        content=b"".join(chunks),
+        request=resp.request,
+    )
+
+
 def pinned_post(
     url: str,
     *,
-    payload: dict,
+    payload: dict | None = None,
+    content: bytes | str | None = None,
     headers: dict | None = None,
     timeout: float = 30.0,
     retry_exceptions: tuple[type[Exception], ...] = (httpx.TimeoutException, httpx.TransportError),
+    resolved_ips: list[str] | None = None,
+    max_ips: int = MAX_PINNED_CONNECT_IPS,
+    max_response_bytes: int = DEFAULT_PINNED_POST_MAX_BYTES,
+    truncate_on_limit: bool = False,
+    client_cls: type[httpx.Client] = httpx.Client,
 ) -> httpx.Response:
-    """POST JSON to a validated, IP-pinned public URL without following redirects."""
+    """POST JSON or raw content to a validated, IP-pinned URL with bounded IPs/deadline/body."""
     hostname = urlparse(url).hostname
     if hostname is None:
         raise ValueError("Target URL must include a hostname")
-    resolved_ips = resolve_and_validate(url)
+    ips = list(resolved_ips) if resolved_ips is not None else resolve_and_validate(url)
+    ips = ips[: max(1, max_ips)]
+    deadline = time.perf_counter() + max(0.05, float(timeout))
     last_exc: Exception | None = None
-    for ip in resolved_ips:
+    for ip in ips:
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            break
+        attempt_timeout = httpx.Timeout(remaining, connect=min(10.0, remaining))
         try:
             transport = PinnedIPTransport(pinned_ip=ip, server_hostname=hostname)
-            with httpx.Client(
+            with client_cls(
                 transport=transport,
-                timeout=timeout,
+                timeout=attempt_timeout,
                 follow_redirects=False,
             ) as client:
-                return client.post(url, headers=headers, json=payload)
+                req_kwargs: dict[str, object] = {"headers": headers}
+                if content is not None:
+                    req_kwargs["content"] = content
+                else:
+                    req_kwargs["json"] = payload
+                if hasattr(client, "stream"):
+                    with client.stream("POST", url, **req_kwargs) as resp:  # type: ignore[arg-type]
+                        return _read_bounded_stream_response(
+                            resp,
+                            deadline=deadline,
+                            max_response_bytes=max_response_bytes,
+                            truncate_on_limit=truncate_on_limit,
+                        )
+                return client.post(url, **req_kwargs)  # type: ignore[arg-type]
         except retry_exceptions as exc:
             last_exc = exc
             continue
     if last_exc is not None:
         raise last_exc
+    if time.perf_counter() >= deadline:
+        raise httpx.ConnectTimeout("Timed out within total request deadline")
     raise RuntimeError("Target resolved no usable public addresses")

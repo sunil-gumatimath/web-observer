@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session, aliased
 from starlette.background import BackgroundTask
 
 from app.auth import (
+    ROLE_RANK,
     AuthPrincipal,
     get_current_principal,
     require_role,
@@ -102,7 +103,12 @@ from app.services.structured import (
     strip_item_identities,
     strip_preview_marker,
 )
-from app.services.usage import QuotaExceeded, assert_can_run_check, usage_snapshot
+from app.services.usage import (
+    QuotaExceeded,
+    assert_can_run_check,
+    try_reserve_check_slot,
+    usage_snapshot,
+)
 from app.workers.branding import capture_brand_preview as enqueue_brand_preview
 from app.workers.branding import enqueue_brand_enrichment_for
 from app.workers.branding import enrich_monitor_brand as enqueue_brand_enrichment
@@ -617,9 +623,7 @@ def create_monitor(
 
     immediate_run: MonitorRun | None = None
     if body.run_now:
-        try:
-            assert_can_run_check(db, workspace_id)
-        except QuotaExceeded:
+        if not try_reserve_check_slot(db, workspace_id):
             logger.info(
                 "create_run_now_skipped_quota workspace_id=%s monitor_id=%s",
                 workspace_id,
@@ -635,6 +639,7 @@ def create_monitor(
                 queued_at=now,
                 status=RunStatus.QUEUED.value,
                 attempt=1,
+                quota_reserved=True,
             )
             db.add(immediate_run)
             # Advance next_run_at and commit MonitorRun in the same transaction
@@ -1484,11 +1489,6 @@ def manual_run(
         monitor = _get_monitor(db, workspace_id, monitor_id)
         db.execute(select(Monitor.id).where(Monitor.id == monitor.id).with_for_update())
 
-        try:
-            assert_can_run_check(db, workspace_id)
-        except QuotaExceeded as exc:
-            raise HTTPException(status_code=429, detail=str(exc)) from exc
-
         now = datetime.now(UTC)
         needs_browser = monitor_needs_browser(monitor)
 
@@ -1508,6 +1508,11 @@ def manual_run(
             age = now - age_ref
             # Lost queue message after worker restart: re-enqueue the same run.
             if active.status == RunStatus.QUEUED.value and age >= timedelta(seconds=90):
+                if not getattr(active, "quota_reserved", False):
+                    try:
+                        assert_can_run_check(db, workspace_id)
+                    except QuotaExceeded as exc:
+                        raise HTTPException(status_code=429, detail=str(exc)) from exc
                 # The stuck-run reaper fails QUEUED runs older than two minutes,
                 # keyed on queued_at. Refresh and persist it BEFORE re-publishing,
                 # or the reaper can instantly kill the run we just re-queued.
@@ -1553,6 +1558,10 @@ def manual_run(
                     detail="Monitor already has an active run. Wait a moment or retry shortly.",
                 )
 
+        if not try_reserve_check_slot(db, workspace_id):
+            db.rollback()
+            raise HTTPException(status_code=429, detail="Daily check quota exceeded")
+
         run = MonitorRun(
             monitor_id=monitor.id,
             workspace_id=workspace_id,
@@ -1562,6 +1571,7 @@ def manual_run(
             queued_at=now,
             status=RunStatus.QUEUED.value,
             attempt=1,
+            quota_reserved=True,
         )
         db.add(run)
         db.commit()
@@ -1770,6 +1780,7 @@ def value_history(
     db: Db,
     _workspace: AnyWs,
     limit: int = Query(default=100, ge=2, le=500),
+    principal: AuthPrincipal | None = Depends(get_current_principal),
 ) -> ValueHistoryOut:
     """Chartable value series for ``product_price`` / ``json_field`` monitors.
 
@@ -1827,7 +1838,11 @@ def value_history(
                     "parsed_value_mode": monitor.mode,
                 }
             )
-        if backfill_rows:
+        can_persist_backfill = (
+            not isinstance(principal, AuthPrincipal)
+            or ROLE_RANK.get(principal.role_hint or "viewer", 0) >= ROLE_RANK["member"]
+        )
+        if backfill_rows and can_persist_backfill:
             # pi-lens-ignore: python-sql-injection - ORM Core bulk update, params bound
             db.execute(sa_update(Snapshot), backfill_rows)
             db.commit()

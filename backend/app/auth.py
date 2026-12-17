@@ -9,7 +9,10 @@ from __future__ import annotations
 
 import hmac
 import logging
+import threading
+import time
 import uuid
+from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
@@ -28,6 +31,11 @@ logger = logging.getLogger(__name__)
 
 _jwks_client: PyJWKClient | None = None
 _jwks_client_url: str | None = None
+_NEGATIVE_KID_CACHE_MAX = 256
+_NEGATIVE_KID_TTL_SECONDS = 30.0
+_negative_kid_lock = threading.Lock()
+_negative_kid_cache: OrderedDict[tuple[str, str | None], float] = OrderedDict()
+_MAX_BEARER_JWT_CHARS = 8192
 
 
 @dataclass
@@ -63,17 +71,61 @@ def _get_jwks_client(settings: Settings) -> PyJWKClient:
             settings.clerk_jwks_url,
             ssl_context=get_ssl_context(),
             cache_keys=True,
+            max_cached_keys=32,
+            cache_jwk_set=True,
+            lifespan=300,
+            timeout=5.0,
+            cooldown_duration=30,
         )
         _jwks_client_url = settings.clerk_jwks_url
     return _jwks_client
 
 
+def _is_negative_kid_cached(jwks_url: str, kid: str | None) -> bool:
+    key = (jwks_url, kid)
+    now = time.monotonic()
+    with _negative_kid_lock:
+        exp = _negative_kid_cache.get(key)
+        if exp is None:
+            return False
+        if now >= exp:
+            _negative_kid_cache.pop(key, None)
+            return False
+        _negative_kid_cache.move_to_end(key)
+        return True
+
+
+def _record_negative_kid(jwks_url: str, kid: str | None) -> None:
+    key = (jwks_url, kid)
+    exp = time.monotonic() + _NEGATIVE_KID_TTL_SECONDS
+    with _negative_kid_lock:
+        _negative_kid_cache[key] = exp
+        _negative_kid_cache.move_to_end(key)
+        while len(_negative_kid_cache) > _NEGATIVE_KID_CACHE_MAX:
+            _negative_kid_cache.popitem(last=False)
+
+
 def verify_clerk_token(token: str, settings: Settings) -> dict[str, Any]:
     if not clerk_configured(settings):
         raise HTTPException(status_code=401, detail="Clerk is not configured")
+    if len(token) > _MAX_BEARER_JWT_CHARS:
+        raise HTTPException(status_code=401, detail="Invalid or expired token")
+    assert settings.clerk_jwks_url
     try:
+        header = jwt.get_unverified_header(token)
+        if header.get("alg") != "RS256":
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
+        kid = header.get("kid")
+        if kid is not None and (not isinstance(kid, str) or not kid or len(kid) > 128):
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
+        if _is_negative_kid_cached(settings.clerk_jwks_url, kid):
+            raise HTTPException(status_code=401, detail="Invalid or expired token")
         client = _get_jwks_client(settings)
-        signing_key = client.get_signing_key_from_jwt(token)
+        try:
+            signing_key = client.get_signing_key_from_jwt(token)
+        except jwt.PyJWKClientError as exc:
+            _record_negative_kid(settings.clerk_jwks_url, kid)
+            raise exc
         # Enforce `aud` whenever we can. Clerk session tokens often omit `aud`,
         # so requiring it unconditionally would break logins; disabling it
         # entirely would accept a token minted for a different app on the same
@@ -324,6 +376,8 @@ def get_current_principal(
     has_bearer, token = _extract_bearer_token(authorization)
 
     if has_bearer:
+        if getattr(request.state, "_bearer_auth_rejected", False):
+            raise HTTPException(status_code=401, detail="Invalid authentication credentials")
         if not token:
             raise HTTPException(status_code=401, detail="Empty bearer token")
 
@@ -460,6 +514,26 @@ def require_workspace_member(
     if principal.api_key_workspace_id is not None:
         if principal.api_key_workspace_id != workspace_id:
             raise HTTPException(status_code=404, detail="Workspace not found")
+        if principal.api_key_user_id is not None:
+            row = db.execute(
+                select(Workspace, WorkspaceMember.role)
+                .join(
+                    WorkspaceMember,
+                    (WorkspaceMember.workspace_id == Workspace.id)
+                    & (WorkspaceMember.user_id == principal.api_key_user_id),
+                )
+                .where(Workspace.id == workspace_id)
+            ).first()
+            if row is None:
+                raise HTTPException(status_code=404, detail="Workspace not found")
+            workspace, member_role = row
+            key_role = principal.role_hint or "viewer"
+            principal.role_hint = (
+                key_role
+                if ROLE_RANK.get(key_role, 0) <= ROLE_RANK.get(member_role, 0)
+                else member_role
+            )
+            return workspace
         workspace = db.get(Workspace, workspace_id)
         if workspace is None:
             raise HTTPException(status_code=404, detail="Workspace not found")
@@ -487,6 +561,18 @@ def require_workspace_member(
     workspace, role = row
     principal.role_hint = role
     return workspace
+
+
+def require_human_principal(
+    principal: AuthPrincipal = Depends(get_current_principal),
+) -> AuthPrincipal:
+    """Reject workspace-scoped API keys on non-workspace account mutations."""
+    if getattr(principal, "api_key_workspace_id", None) is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="API keys are scoped to a single workspace and cannot perform this action",
+        )
+    return principal
 
 
 def require_role(min_role: str):
@@ -534,7 +620,10 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
     settings = get_settings()
     has_bearer, token = _extract_bearer_token(request.headers.get("authorization"))
     if has_bearer:
+        if getattr(request.state, "_bearer_auth_rejected", False):
+            raise HTTPException(status_code=401, detail="Invalid authentication credentials")
         if not token:
+            request.state._bearer_auth_rejected = True
             return None
         if token.startswith("mtw_"):
             try:
@@ -547,6 +636,7 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
             try:
                 found = lookup_api_key(session, token)
                 if found is None:
+                    request.state._bearer_auth_rejected = True
                     return None
                 return _principal_from_api_key(*found, include_user=False)
             except Exception:  # noqa: BLE001
@@ -558,10 +648,12 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
                     pass
                 session.close()
         if not clerk_configured(settings):
+            request.state._bearer_auth_rejected = True
             return None
         try:
             clerk_user_id, email = _clerk_identity_from_token(token, settings)
         except HTTPException:
+            request.state._bearer_auth_rejected = True
             return None
         return AuthPrincipal(user=None, is_internal=False, clerk_user_id=clerk_user_id, email=email)
 

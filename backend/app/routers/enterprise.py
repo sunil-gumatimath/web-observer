@@ -7,7 +7,7 @@ import io
 import json
 import logging
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -773,6 +773,18 @@ def remove_member(
     if membership.role == "owner":
         _assert_not_last_owner(db, workspace_id)
     db.delete(membership)
+    # Revoke any workspace API keys created by the removed member so they
+    # cannot continue calling API endpoints after removal.
+    # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+    db.execute(
+        sa_update(ApiKey)
+        .where(
+            ApiKey.workspace_id == workspace_id,
+            ApiKey.created_by_user_id == user_id,
+            ApiKey.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC))
+    )
     write_audit(
         db,
         workspace_id=workspace_id,

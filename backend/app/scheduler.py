@@ -22,7 +22,7 @@ from app.db import SessionLocal
 from app.models import Monitor, MonitorRun
 from app.models.entities import RunStatus, needs_browser
 from app.services.run_reaper import reap_stuck_runs
-from app.services.usage import QuotaExceeded, assert_can_run_check
+from app.services.usage import try_reserve_check_slot
 from app.services.webhooks import reap_stuck_webhook_deliveries
 from app.workers.ai_enrich import recover_stale_ai_enrichments
 from app.workers.broker import redis_broker  # noqa: F401
@@ -35,6 +35,10 @@ settings = get_settings()
 
 _running = True
 _INSTANCE_ID = f"scheduler-{uuid.uuid4().hex[:10]}"
+
+
+class _QuotaLimitReached(Exception):
+    pass
 
 
 def _handle_signal(signum: int, _frame: object) -> None:
@@ -187,9 +191,6 @@ def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
                     ).all()
                 )
 
-        # Cache per-workspace quota checks within this batch.
-        quota_results: dict[uuid.UUID, bool] = {}
-
         claimed: list[tuple[uuid.UUID, bool]] = []
         for monitor in due:
             # Skip if an active run already exists
@@ -220,34 +221,8 @@ def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
                 monitor.lease_expires_at = None
                 continue
 
-            ws_ok = quota_results.get(monitor.workspace_id)
-            if ws_ok is None:
-                try:
-                    # Savepoint: assert_can_run_check can INSERT a UsageCounter,
-                    # and although the counter insert is now upsert-safe
-                    # (ON CONFLICT DO NOTHING), any failure inside the
-                    # lock-holding claim transaction must roll back only this
-                    # monitor's work, not the whole batch.
-                    with db.begin_nested():
-                        assert_can_run_check(db, monitor.workspace_id)
-                    ws_ok = True
-                except QuotaExceeded:
-                    ws_ok = False
-                quota_results[monitor.workspace_id] = ws_ok
-            if not ws_ok:
-                logger.warning(
-                    "quota_exceeded workspace_id=%s monitor_id=%s", monitor.workspace_id, monitor.id
-                )
-                monitor.next_run_at = now + timedelta(hours=1)
-                continue
-
             jitter = random.randint(0, settings.scheduler_jitter_seconds)
             tz_name = getattr(monitor, "timezone", None) or "UTC"
-            monitor.lease_owner = _INSTANCE_ID
-            monitor.lease_expires_at = lease_until
-            monitor.next_run_at = _next_run_for_slot(
-                now, monitor.schedule_interval_minutes, timezone=tz_name
-            ) + timedelta(seconds=jitter)
 
             # Deterministic per (monitor, scheduled slot): a retry or a second
             # scheduler instance claiming the same slot reuses this key, so the
@@ -267,6 +242,11 @@ def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
                     is not None
                 )
             if is_duplicate:
+                monitor.lease_owner = _INSTANCE_ID
+                monitor.lease_expires_at = lease_until
+                monitor.next_run_at = _next_run_for_slot(
+                    now, monitor.schedule_interval_minutes, timezone=tz_name
+                ) + timedelta(seconds=jitter)
                 logger.info(
                     "duplicate_claim_skipped monitor_id=%s slot=%s",
                     monitor.id,
@@ -282,14 +262,22 @@ def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
                 queued_at=now,
                 status=RunStatus.QUEUED.value,
                 attempt=1,
+                quota_reserved=True,
             )
-            db.add(run)
+            quota_rejected = False
             try:
-                # Savepoint: two schedulers racing past the SELECT above still
-                # collide on the unique constraint — the loser rolls back just
-                # the insert and skips instead of failing the whole batch.
+                # Savepoint: reserve check quota atomically alongside the run
+                # insert so concurrent batches or remaining monitors in the same
+                # batch cannot overshoot the daily limit, and two schedulers
+                # racing on the unique idempotency key roll back cleanly.
                 with db.begin_nested():
+                    db.add(run)
                     db.flush()
+                    if not try_reserve_check_slot(db, monitor.workspace_id):
+                        quota_rejected = True
+                        raise _QuotaLimitReached()
+            except _QuotaLimitReached:
+                pass
             except IntegrityError:
                 logger.info(
                     "duplicate_claim_race_skipped monitor_id=%s slot=%s",
@@ -297,6 +285,21 @@ def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
                     slot.isoformat(),
                 )
                 continue
+            if quota_rejected:
+                logger.warning(
+                    "quota_exceeded workspace_id=%s monitor_id=%s",
+                    monitor.workspace_id,
+                    monitor.id,
+                )
+                monitor.next_run_at = now + timedelta(hours=1)
+                monitor.lease_owner = None
+                monitor.lease_expires_at = None
+                continue
+            monitor.lease_owner = _INSTANCE_ID
+            monitor.lease_expires_at = lease_until
+            monitor.next_run_at = _next_run_for_slot(
+                now, monitor.schedule_interval_minutes, timezone=tz_name
+            ) + timedelta(seconds=jitter)
             browser_required = needs_browser(monitor)
             claimed.append((run.id, browser_required))
             logger.info(

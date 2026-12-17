@@ -1421,8 +1421,12 @@ def apply_fetch_result(
         return _reaped_result(live_status)
     # Commit the check attempt independently so an in-pipeline failure
     # (HTTP >= 400, extraction error, empty extraction) whose fail_run() starts
-    # with db.rollback() cannot wipe out the daily quota charge.
-    increment_checks(db, monitor.workspace_id)
+    # with db.rollback() cannot wipe out the daily quota charge. Runs created
+    # through the scheduler or API already reserved their slot at creation time.
+    if not getattr(run, "quota_reserved", False):
+        increment_checks(db, monitor.workspace_id)
+        if hasattr(run, "quota_reserved"):
+            run.quota_reserved = True
     db.commit()
 
     # Step 1 – extract & store snapshot

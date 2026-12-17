@@ -453,7 +453,7 @@ def test_s3_credentials_default_to_none_and_fail_closed_for_minioadmin(monkeypat
     assert s.s3_secret_key is None
 
     monkeypatch.delenv("APP_ENV", raising=False)
-    monkeypatch.setenv("SECRET_KEY", "prod-secret-key")
+    monkeypatch.setenv("SECRET_KEY", "test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token")
     monkeypatch.setenv("STORAGE_BACKEND", "s3")
     monkeypatch.setenv("S3_ENDPOINT_URL", "https://r2.example.com")

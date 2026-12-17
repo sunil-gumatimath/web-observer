@@ -14,12 +14,13 @@ from functools import lru_cache
 from pathlib import Path
 
 from app.security.ssrf import (
-    is_same_browser_host,
+    is_same_browser_origin,
     validate_url_for_fetch,
 )
 from app.services.browser_fetch import (
     _DEFAULT_BROWSER_UA,
     close_browser_quietly,
+    install_browser_context_guards,
     launch_pinned_chromium,
     open_stealth_browser_page,
     playwright_exec_mode,
@@ -356,7 +357,7 @@ def _capture_screenshot_inline(
                             if cached is not None:
                                 status, body, ctype = cached
                                 return route.fulfill(status=status, body=body, content_type=ctype)
-                        if is_same_browser_host(req_url, validated.hostname):
+                        if is_same_browser_origin(req_url, validated.url):
                             validate_url_for_fetch(req_url, resolve_dns=True)
                             return route.continue_()
                         if is_public_get:
@@ -392,7 +393,12 @@ def _capture_screenshot_inline(
                     except Exception:
                         return route.abort()
 
-                page.route("**/*", _route_handler)
+                install_browser_context_guards(
+                    context,
+                    page,
+                    route_handler=_route_handler,
+                    pinned_url=validated.url,
+                )
                 response = page.goto(
                     validated.url, wait_until="domcontentloaded", timeout=timeout_ms
                 )

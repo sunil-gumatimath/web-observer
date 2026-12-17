@@ -306,7 +306,7 @@ Staging/production are not configured (hosting config removed).
 ## 9. Release basics
 
 - Migrations via Alembic (`alembic upgrade head`), the schema's only source of truth
-  (head revision: `027_ai_enrichment_recovery`); container startup applies
+  (head revision: `028_quota_reserved_and_ai_claim`); container startup applies
   pending migrations automatically under a Postgres advisory lock unless
   `WEB_OBSERVER_SKIP_MIGRATIONS=true` is set
 - Health/readiness probes (`/health`, `/ready` — checks DB connectivity and,

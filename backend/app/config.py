@@ -300,6 +300,8 @@ def get_settings() -> Settings:
         )
     if settings.secret_key == "change-me-in-production":
         raise RuntimeError("SECRET_KEY must be set to a non-default value outside development")
+    if len(settings.secret_key.strip()) < 32:
+        raise RuntimeError("SECRET_KEY must be at least 32 characters outside development")
     if settings.internal_token_is_ephemeral:
         raise RuntimeError(
             "INTERNAL_API_TOKEN is not set. It grants owner-equivalent access to "

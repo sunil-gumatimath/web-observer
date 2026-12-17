@@ -102,6 +102,9 @@ def _install_fake_playwright(
         def route(self, pattern, handler):
             self._handler = handler
 
+        def on(self, event, handler):
+            return None
+
         def goto(self, url, wait_until=None, timeout=None):
             self.url = url
             if route_urls and self._handler is not None:
@@ -146,8 +149,20 @@ def _install_fake_playwright(
             return shot_bytes
 
     class _FakeContext:
+        def __init__(self):
+            self._page = _FakePage()
+
         def new_page(self):
-            return _FakePage()
+            return self._page
+
+        def route(self, pattern, handler):
+            self._page.route(pattern, handler)
+
+        def route_web_socket(self, pattern, handler):
+            return None
+
+        def on(self, event, handler):
+            return None
 
         def close(self):
             return None

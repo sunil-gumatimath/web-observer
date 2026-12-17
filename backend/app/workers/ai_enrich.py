@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 
 import dramatiq
 from sqlalchemy import select
+from sqlalchemy import update as sa_update
 
 from app.config import get_settings
 from app.db import SessionLocal
@@ -55,6 +56,7 @@ def _is_heuristic_placeholder(change: ChangeEvent, monitor: Monitor) -> bool:
 
 AI_ENRICHMENT_RECOVERY_AGE = timedelta(minutes=30)
 AI_ENRICHMENT_RECOVERY_BATCH_SIZE = 100
+AI_ENRICHMENT_CLAIM_TTL = timedelta(minutes=5)
 
 
 def _recover_pending_enrichment(
@@ -98,6 +100,8 @@ def _recover_pending_enrichment(
         diff_text = ""
     change.ai_summary = fallback_summary
     change.ai_enrichment_pending = False
+    if hasattr(change, "ai_enrichment_claimed_at"):
+        change.ai_enrichment_claimed_at = None
     fallback = AIEnrichment(
         summary=fallback_summary,
         category=change.change_category or "other",
@@ -140,6 +144,7 @@ def recover_stale_ai_enrichments(db, now: datetime | None = None) -> int:
     """Create fallback notifications for old async changes the worker missed."""
     now = now or datetime.now(UTC)
     cutoff = now - AI_ENRICHMENT_RECOVERY_AGE
+    claim_stale_before = now - AI_ENRICHMENT_CLAIM_TTL
 
     from app.models import NotificationOutbox
 
@@ -149,6 +154,8 @@ def recover_stale_ai_enrichments(db, now: datetime | None = None) -> int:
             ChangeEvent.ai_enrichment_pending.is_(True),
             ChangeEvent.is_noise.is_(False),
             ChangeEvent.created_at < cutoff,
+            (ChangeEvent.ai_enrichment_claimed_at.is_(None))
+            | (ChangeEvent.ai_enrichment_claimed_at <= claim_stale_before),
             ~select(NotificationOutbox.id)
             .where(NotificationOutbox.change_event_id == ChangeEvent.id)
             .exists(),
@@ -249,165 +256,212 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
         if change.ai_summary and not _is_heuristic_placeholder(change, monitor):
             if getattr(change, "ai_enrichment_pending", False):
                 change.ai_enrichment_pending = False
+                if hasattr(change, "ai_enrichment_claimed_at"):
+                    change.ai_enrichment_claimed_at = None
                 db.commit()
             logger.info("ai_enrich_already_done change_id=%s", change_event_id)
             return
-        # Reconstruct diff_text if not supplied (fallback)
-        if diff_text is None:
+
+        # Atomically claim this pending enrichment before invoking the LLM so
+        # concurrent Dramatiq redeliveries or inline fallbacks cannot double-bill.
+        claim_ts = datetime.now(UTC)
+        stale_before = claim_ts - AI_ENRICHMENT_CLAIM_TTL
+        # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+        claim_res = db.execute(
+            sa_update(ChangeEvent)
+            .where(
+                ChangeEvent.id == change.id,
+                ChangeEvent.ai_enrichment_pending.is_(True),
+                ChangeEvent.is_noise.is_(False),
+                (ChangeEvent.ai_enrichment_claimed_at.is_(None))
+                | (ChangeEvent.ai_enrichment_claimed_at <= stale_before),
+            )
+            .values(ai_enrichment_claimed_at=claim_ts)
+            .execution_options(synchronize_session=False)
+        )
+        db.commit()
+        if getattr(claim_res, "rowcount", 0) != 1:
+            logger.info("ai_enrich_claim_skipped change_id=%s", change_event_id)
+            return
+
+        def _release_claim_on_error() -> None:
             try:
-                prev_text = ""
-                new_text = ""
-                if change.previous_snapshot_id:
-                    prev_snap = db.get(Snapshot, change.previous_snapshot_id)
-                    prev_key = (
-                        getattr(prev_snap, "text_object_key", None)
-                        if prev_snap is not None
-                        else None
+                # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+                db.execute(
+                    sa_update(ChangeEvent)
+                    .where(
+                        ChangeEvent.id == change.id,
+                        ChangeEvent.ai_enrichment_pending.is_(True),
+                        ChangeEvent.ai_enrichment_claimed_at == claim_ts,
                     )
-                    if prev_snap is not None:
-                        if prev_key:
-                            b = get_bytes(prev_key)
-                            prev_text = (
-                                b.decode("utf-8") if b else (prev_snap.normalized_text or "")
-                            )
-                        else:
-                            prev_text = prev_snap.normalized_text or ""
-                new_snap = db.get(Snapshot, change.new_snapshot_id)
-                new_key = (
-                    getattr(new_snap, "text_object_key", None) if new_snap is not None else None
+                    .values(ai_enrichment_claimed_at=None)
+                    .execution_options(synchronize_session=False)
                 )
-                if new_snap is not None:
-                    if new_key:
-                        b = get_bytes(new_key)
-                        new_text = b.decode("utf-8") if b else (new_snap.normalized_text or "")
-                    else:
-                        new_text = new_snap.normalized_text or ""
-                if monitor.mode in LIST_DIFF_MODES:
-                    ld = diff_lists(
-                        items_from_normalized(prev_text),
-                        items_from_normalized(new_text),
-                        mode=monitor.mode,
+                db.commit()
+            except Exception as release_exc:  # noqa: BLE001
+                logger.debug("ai_enrich_claim_release_failed error=%s", release_exc)
+                db.rollback()
+
+        try:
+            # Reconstruct diff_text if not supplied (fallback)
+            if diff_text is None:
+                try:
+                    prev_text = ""
+                    new_text = ""
+                    if change.previous_snapshot_id:
+                        prev_snap = db.get(Snapshot, change.previous_snapshot_id)
+                        prev_key = (
+                            getattr(prev_snap, "text_object_key", None)
+                            if prev_snap is not None
+                            else None
+                        )
+                        if prev_snap is not None:
+                            if prev_key:
+                                b = get_bytes(prev_key)
+                                prev_text = (
+                                    b.decode("utf-8") if b else (prev_snap.normalized_text or "")
+                                )
+                            else:
+                                prev_text = prev_snap.normalized_text or ""
+                    new_snap = db.get(Snapshot, change.new_snapshot_id)
+                    new_key = (
+                        getattr(new_snap, "text_object_key", None) if new_snap is not None else None
                     )
-                    diff_text = ld.as_text_diff()
-                else:
-                    diff_text = unified_diff(prev_text, new_text)
-            except Exception as exc:  # noqa: BLE001
+                    if new_snap is not None:
+                        if new_key:
+                            b = get_bytes(new_key)
+                            new_text = b.decode("utf-8") if b else (new_snap.normalized_text or "")
+                        else:
+                            new_text = new_snap.normalized_text or ""
+                    if monitor.mode in LIST_DIFF_MODES:
+                        ld = diff_lists(
+                            items_from_normalized(prev_text),
+                            items_from_normalized(new_text),
+                            mode=monitor.mode,
+                        )
+                        diff_text = ld.as_text_diff()
+                    else:
+                        diff_text = unified_diff(prev_text, new_text)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "ai_enrich_diff_reconstruct_failed change_id=%s error=%s",
+                        change_event_id,
+                        exc,
+                    )
+                    # NOTE: no boolean operators here — this except clause is
+                    # matched by a lint rule that forbids them inside handlers.
+                    fallback_summary = change.diff_summary
+                    diff_text = fallback_summary if fallback_summary else ""
+
+            from app.services.usage import QuotaExceeded, assert_can_use_ai
+
+            try:
+                assert_can_use_ai(db, workspace)
+                quota_ok = True
+            except QuotaExceeded as exc:
+                quota_ok = False
                 logger.warning(
-                    "ai_enrich_diff_reconstruct_failed change_id=%s error=%s",
-                    change_event_id,
+                    "ai_enrich_quota_exceeded workspace_id=%s error=%s", workspace.id, exc
+                )
+
+            provider_config_valid = True
+            try:
+                llm_cfg = workspace_llm_config(workspace)
+            except ValueError as exc:
+                logger.warning(
+                    "workspace_llm_config_invalid workspace_id=%s error=%s",
+                    workspace.id,
                     exc,
                 )
-                # NOTE: no boolean operators here — this except clause is
-                # matched by a lint rule that forbids them inside handlers.
-                fallback_summary = change.diff_summary
-                diff_text = fallback_summary if fallback_summary else ""
+                llm_cfg = None
+                provider_config_valid = False
 
-        from app.services.usage import QuotaExceeded, assert_can_use_ai
-
-        try:
-            assert_can_use_ai(db, workspace)
-            quota_ok = True
-        except QuotaExceeded as exc:
-            quota_ok = False
-            logger.warning("ai_enrich_quota_exceeded workspace_id=%s error=%s", workspace.id, exc)
-
-        provider_config_valid = True
-        try:
-            llm_cfg = workspace_llm_config(workspace)
-        except ValueError as exc:
-            logger.warning(
-                "workspace_llm_config_invalid workspace_id=%s error=%s",
-                workspace.id,
-                exc,
-            )
-            llm_cfg = None
-            provider_config_valid = False
-
-        enrichment = enrich_change(
-            workspace_id=workspace.id,
-            monitor_name=monitor.name,
-            url=monitor.url,
-            mode=monitor.mode,
-            deterministic_summary=change.diff_summary or "Content changed",
-            diff_text=diff_text or "",
-            enabled=bool(
-                workspace.ai_summaries_enabled
-                and settings.ai_summaries_enabled
-                and provider_config_valid
-                and quota_ok
-            ),
-            watch_note=getattr(monitor, "watch_note", None),
-            llm=llm_cfg,
-            brand=getattr(monitor, "brand", None),
-            semantic_trigger=getattr(monitor, "semantic_trigger", None),
-        )
-
-        # Update ChangeEvent
-        change.ai_summary = enrichment.summary
-        change.ai_enrichment_pending = False
-        change.change_category = enrichment.category
-        change.title = getattr(enrichment, "title", None)
-        change.impact = getattr(enrichment, "impact", None)
-        change.confidence = getattr(enrichment, "confidence", None)
-        change.is_noise = bool(enrichment.is_noise)
-        noise_surfaced = (
-            enrichment.is_noise
-            and bool(enrichment.noise_reason)
-            and not enrichment.summary.startswith(TRIAGE_MARKER)
-        )
-        if noise_surfaced and enrichment.noise_reason:
-            # The reason goes on the first line, the model's own summary of
-            # what changed follows below it — the reason alone used to replace
-            # the summary, hiding the actual change.
-            change.ai_summary = apply_triage_reason(
-                enrichment,
-                enrichment.noise_reason,
+            enrichment = enrich_change(
+                workspace_id=workspace.id,
+                monitor_name=monitor.name,
+                url=monitor.url,
+                mode=monitor.mode,
+                deterministic_summary=change.diff_summary or "Content changed",
+                diff_text=diff_text or "",
+                enabled=bool(
+                    workspace.ai_summaries_enabled
+                    and settings.ai_summaries_enabled
+                    and provider_config_valid
+                    and quota_ok
+                ),
                 watch_note=getattr(monitor, "watch_note", None),
-            ).summary
-
-        # Token accounting
-        try:
-            if enrichment.tokens_used:
-                increment_ai_tokens(db, monitor.workspace_id, n=enrichment.tokens_used)
-        except Exception:  # noqa: BLE001
-            logger.warning("ai_token_accounting_failed workspace_id=%s", monitor.workspace_id)
-
-        # Keep enrichment and notification rows in one transaction. If outbox
-        # creation fails, Dramatiq retries from the original placeholder instead
-        # of leaving an enriched event that can never notify.
-        if enrichment.is_noise:
-            db.commit()
-            logger.info(
-                "ai_enrich_done change_id=%s category=%s is_noise=%s tokens=%s",
-                change_event_id,
-                enrichment.category,
-                enrichment.is_noise,
-                enrichment.tokens_used,
+                llm=llm_cfg,
+                brand=getattr(monitor, "brand", None),
+                semantic_trigger=getattr(monitor, "semantic_trigger", None),
             )
-            return
 
-        # Queue notifications only if none exist yet for this change
-        existing = db.scalar(
-            select(ChangeEvent).where(ChangeEvent.id == change.id)  # ensure still exists
-        )
-        if existing is None:
-            return
-        # Check if outbox already has entries for this change
-        from app.models import NotificationOutbox
+            # Update ChangeEvent
+            change.ai_summary = enrichment.summary
+            change.ai_enrichment_pending = False
+            if hasattr(change, "ai_enrichment_claimed_at"):
+                change.ai_enrichment_claimed_at = None
+            change.change_category = enrichment.category
+            change.title = getattr(enrichment, "title", None)
+            change.impact = getattr(enrichment, "impact", None)
+            change.confidence = getattr(enrichment, "confidence", None)
+            change.is_noise = bool(enrichment.is_noise)
+            noise_surfaced = (
+                enrichment.is_noise
+                and bool(enrichment.noise_reason)
+                and not enrichment.summary.startswith(TRIAGE_MARKER)
+            )
+            if noise_surfaced and enrichment.noise_reason:
+                # The reason goes on the first line, the model's own summary of
+                # what changed follows below it — the reason alone used to replace
+                # the summary, hiding the actual change.
+                change.ai_summary = apply_triage_reason(
+                    enrichment,
+                    enrichment.noise_reason,
+                    watch_note=getattr(monitor, "watch_note", None),
+                ).summary
 
-        has_outbox = db.scalar(
-            select(NotificationOutbox).where(NotificationOutbox.change_event_id == change.id)
-        )
-        if has_outbox is not None:
-            # The LLM enrichment fields were staged above. With no commit they
-            # are rolled back when the session closes, leaving the
-            # heuristic_pending placeholder and forcing a repeat LLM call on
-            # the next retry. Notifications already exist, so commit here.
-            db.commit()
-            return
+            # Token accounting
+            try:
+                if enrichment.tokens_used:
+                    increment_ai_tokens(db, monitor.workspace_id, n=enrichment.tokens_used)
+            except Exception:  # noqa: BLE001
+                logger.warning("ai_token_accounting_failed workspace_id=%s", monitor.workspace_id)
 
-        # Reuse pipeline's queuing logic
-        try:
+            # Keep enrichment and notification rows in one transaction. If outbox
+            # creation fails, Dramatiq retries from the original placeholder instead
+            # of leaving an enriched event that can never notify.
+            if enrichment.is_noise:
+                db.commit()
+                logger.info(
+                    "ai_enrich_done change_id=%s category=%s is_noise=%s tokens=%s",
+                    change_event_id,
+                    enrichment.category,
+                    enrichment.is_noise,
+                    enrichment.tokens_used,
+                )
+                return
+
+            # Queue notifications only if none exist yet for this change
+            existing = db.scalar(
+                select(ChangeEvent).where(ChangeEvent.id == change.id)  # ensure still exists
+            )
+            if existing is None:
+                return
+            # Check if outbox already has entries for this change
+            from app.models import NotificationOutbox
+
+            has_outbox = db.scalar(
+                select(NotificationOutbox).where(NotificationOutbox.change_event_id == change.id)
+            )
+            if has_outbox is not None:
+                # The LLM enrichment fields were staged above. With no commit they
+                # are rolled back when the session closes, leaving the
+                # heuristic_pending placeholder and forcing a repeat LLM call on
+                # the next retry. Notifications already exist, so commit here.
+                db.commit()
+                return
+
+            # Reuse pipeline's queuing logic
             from app.services.pipeline import _ChangeContext, _queue_notifications
 
             ctx = _ChangeContext(
@@ -419,7 +473,8 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
             db.commit()
         except Exception:  # noqa: BLE001
             db.rollback()
-            logger.exception("ai_enrich_queue_failed change_id=%s", change_event_id)
+            _release_claim_on_error()
+            logger.exception("ai_enrich_failed change_id=%s", change_event_id)
             raise
 
         logger.info(
