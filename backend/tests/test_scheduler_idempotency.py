@@ -98,7 +98,7 @@ def test_double_claim_same_slot_creates_one_run(monkeypatch):
     monitor = _make_monitor()
     db = _FakeDB(monitor)
     monkeypatch.setattr(scheduler, "SessionLocal", lambda: _SessionCtx(db))
-    monkeypatch.setattr(scheduler, "assert_can_run_check", lambda *a, **k: None)
+    monkeypatch.setattr(scheduler, "try_reserve_check_slot", lambda *a, **k: True)
 
     # Pre-compute the deterministic key for this slot and make the fake's
     # idempotency lookup answer from the stored runs.

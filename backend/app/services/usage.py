@@ -197,6 +197,42 @@ class QuotaExceeded(Exception):
         super().__init__(message)
 
 
+def check_limit(workspace) -> int:
+    """Daily check ceiling for a workspace (0 means unlimited)."""
+    if workspace is None or isinstance(workspace, uuid.UUID):
+        return int(get_settings().max_checks_per_day)
+    from app.services.plans import get_plan
+
+    return int(get_plan(workspace).max_checks_per_day)
+
+
+def try_reserve_check_slot(db: Session, workspace_id: uuid.UUID) -> bool:
+    """Atomically claim one daily check slot if under the workspace's limit.
+
+    Returns True when a slot was reserved (or the plan has no daily cap),
+    False when the daily quota is already spent.
+    """
+    from app.models import Workspace
+
+    workspace = db.get(Workspace, workspace_id)
+    limit = check_limit(workspace if workspace is not None else workspace_id)
+    if limit <= 0:
+        return True
+    counter = get_or_create_counter(db, workspace_id)
+    # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+    res = db.execute(
+        sa_update(UsageCounter)
+        .where(
+            UsageCounter.id == counter.id,
+            UsageCounter.checks_count < limit,
+        )
+        .values(checks_count=UsageCounter.checks_count + 1)
+    )
+    db.expire(counter)
+    # rowcount exists on CursorResult; the Result stub omits it.
+    return res.rowcount == 1  # type: ignore[attr-defined]
+
+
 def assert_can_run_check(db: Session, workspace_id: uuid.UUID) -> None:
     from app.models import Workspace
     from app.services.plans import assert_can_run_check_for_workspace

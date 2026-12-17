@@ -10,6 +10,7 @@ from app.auth import (
     AuthPrincipal,
     get_current_principal,
     list_user_workspaces,
+    require_human_principal,
     require_role,
     require_workspace_member,
     sync_clerk_principal,
@@ -29,6 +30,7 @@ from app.services.audit import write_audit
 from app.services.crypto import encrypt_secret
 
 Principal = Annotated[AuthPrincipal, Depends(get_current_principal)]
+HumanPrincipal = Annotated[AuthPrincipal, Depends(require_human_principal)]
 Db = Annotated[Session, Depends(get_db)]
 
 router = APIRouter(prefix="/api/v1", tags=["workspaces"])
@@ -64,7 +66,12 @@ def list_workspaces(principal: Principal, db: Db) -> list[Workspace]:
 
 
 @router.post("/workspaces", response_model=WorkspaceOut, status_code=status.HTTP_201_CREATED)
-def create_workspace(body: WorkspaceCreate, principal: Principal, db: Db) -> Workspace:
+def create_workspace(body: WorkspaceCreate, principal: HumanPrincipal, db: Db) -> Workspace:
+    if getattr(principal, "api_key_workspace_id", None) is not None:
+        raise HTTPException(
+            status_code=403,
+            detail="API keys are scoped to a single workspace and cannot perform this action",
+        )
     if principal.is_internal and principal.user is None:
         # Internal callers may create orphan workspaces (seed/tools)
         workspace = Workspace(name=body.name)

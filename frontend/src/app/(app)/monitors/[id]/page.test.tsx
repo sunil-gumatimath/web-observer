@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
 	revokeShareLink: vi.fn().mockResolvedValue(undefined),
 	streamMonitorEvents: vi.fn().mockResolvedValue(undefined),
 	badgeUrl: vi.fn().mockReturnValue("/badge.svg"),
+	me: vi.fn(),
+	listMembers: vi.fn(),
 	routerPush: vi.fn(),
 	routerReplace: vi.fn(),
 }));
@@ -48,6 +50,8 @@ vi.mock("@/lib/api", () => ({
 		revokeShareLink: mocks.revokeShareLink,
 		streamMonitorEvents: mocks.streamMonitorEvents,
 		badgeUrl: mocks.badgeUrl,
+		me: mocks.me,
+		listMembers: mocks.listMembers,
 	},
 }));
 
@@ -319,5 +323,44 @@ describe("MonitorDetailPage (#117, #118)", () => {
 		).toBeNull();
 		expect(screen.queryByRole("button", { name: "Refresh brand" })).toBeNull();
 		expect(screen.getByRole("button", { name: "Update preview" })).toBeTruthy();
+	});
+
+	it("hides share-link creation for non-admin members and labels default 30-day expiry", async () => {
+		mocks.getMonitor.mockResolvedValue(BASE_MONITOR);
+		mocks.listShareLinks.mockResolvedValue([]);
+		mocks.me.mockResolvedValue({ id: "u-mem", is_internal: false });
+		mocks.listMembers.mockResolvedValue([{ user_id: "u-mem", role: "member" }]);
+
+		render(<MonitorDetailPage />);
+
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Share" }));
+
+		await waitFor(() => {
+			expect(screen.getByText(/Ask a workspace admin to create new public share links/)).toBeTruthy();
+		});
+		expect(screen.queryByRole("button", { name: "Create share link" })).toBeNull();
+	});
+
+	it("shows 30-day default option instead of Never expires in share expiration picker", async () => {
+		mocks.getMonitor.mockResolvedValue(BASE_MONITOR);
+		mocks.listShareLinks.mockResolvedValue([]);
+		mocks.me.mockResolvedValue({ id: "u-adm", is_internal: false });
+		mocks.listMembers.mockResolvedValue([{ user_id: "u-adm", role: "admin" }]);
+
+		render(<MonitorDetailPage />);
+
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Share" })).toBeTruthy();
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Share" }));
+
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Create share link" })).toBeTruthy();
+		});
+		expect(screen.queryByText("Never expires")).toBeNull();
+		expect(screen.getByRole("option", { name: "Expires in 30 days (default)" })).toBeTruthy();
 	});
 });

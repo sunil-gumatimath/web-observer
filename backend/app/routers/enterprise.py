@@ -7,7 +7,7 @@ import io
 import json
 import logging
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Any
 from uuid import UUID
 
@@ -427,6 +427,21 @@ def create_key(
     plan = get_plan(workspace)
     if not plan.api_keys:
         raise HTTPException(status_code=403, detail=f"Plan {plan.name} does not include API keys")
+    # Serialize key issuance with member removal/demotion on the workspace row so
+    # a concurrent remove_member cannot commit without revoking this new key.
+    db.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
+    member_user_id = principal.api_key_user_id or principal.user_id
+    if member_user_id is not None and not principal.is_internal:
+        current_role = db.scalar(
+            select(WorkspaceMember.role).where(
+                WorkspaceMember.workspace_id == workspace_id,
+                WorkspaceMember.user_id == member_user_id,
+            )
+        )
+        if current_role is None:
+            raise HTTPException(status_code=404, detail="Workspace not found")
+        if current_role not in ("owner", "admin"):
+            raise HTTPException(status_code=403, detail="Insufficient permissions")
     row, raw = create_api_key(
         db,
         workspace_id=workspace_id,
@@ -769,10 +784,23 @@ def remove_member(
     principal: Principal,
     workspace: Workspace = Depends(require_role("owner")),
 ) -> None:
+    db.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
     membership = _get_membership(db, workspace_id, user_id)
     if membership.role == "owner":
         _assert_not_last_owner(db, workspace_id)
     db.delete(membership)
+    # Revoke any workspace API keys created by the removed member so they
+    # cannot continue calling API endpoints after removal.
+    # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+    db.execute(
+        sa_update(ApiKey)
+        .where(
+            ApiKey.workspace_id == workspace_id,
+            ApiKey.created_by_user_id == user_id,
+            ApiKey.revoked_at.is_(None),
+        )
+        .values(revoked_at=datetime.now(UTC))
+    )
     write_audit(
         db,
         workspace_id=workspace_id,

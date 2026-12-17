@@ -43,6 +43,9 @@ class _FakeSession:
     def scalar(self, _stmt):
         return self.scalar_results.pop(0) if self.scalar_results else None
 
+    def execute(self, _stmt):
+        return SimpleNamespace(rowcount=1)
+
     def commit(self):
         self.commit_count += 1
 
@@ -98,7 +101,7 @@ def test_ai_enrich_commits_when_outbox_already_exists(monkeypatch):
 
     assert change.ai_summary == "LLM summary"
     assert change.ai_enrichment_pending is False
-    assert session.commit_count == 1
+    assert session.commit_count == 2
 
 
 def test_ai_enrich_handles_renamed_monitor_and_summary_containing_ai_triage_phrase(
@@ -110,6 +113,7 @@ def test_ai_enrich_handles_renamed_monitor_and_summary_containing_ai_triage_phra
         workspace_id=WORKSPACE_ID,
         is_noise=False,
         ai_summary="Old Name: likely content change. Text changed.",
+        ai_enrichment_pending=True,
         diff_summary="Text changed.",
         title=None,
         impact=None,
@@ -154,7 +158,7 @@ def test_ai_enrich_handles_renamed_monitor_and_summary_containing_ai_triage_phra
     assert change.is_noise is True
     assert str(change.ai_summary).startswith("[AI triage] Not a price change")
     assert "Updated AI triage notes on the pricing page." in str(change.ai_summary)
-    assert session.commit_count == 1
+    assert session.commit_count == 2
 
 
 def test_retry_exhaustion_queues_fallback_notification_for_committed_change(monkeypatch):

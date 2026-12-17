@@ -131,19 +131,47 @@ def enqueue_outbox(outbox_ids) -> None:
 
 def requeue_misrouted_run(db: Session, run: MonitorRun, target_actor: object, run_id: str) -> None:
     """Reset QUEUED timestamp and forward a misrouted run to the right queue."""
-    run.status = RunStatus.QUEUED.value
-    run.queued_at = datetime.now(UTC)
-    db.commit()
+    now = datetime.now(UTC)
+    if hasattr(db, "execute"):
+        # Fence against a concurrent target-queue worker that already claimed
+        # or completed the run while this worker sat past the pre-hook read.
+        # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+        res = db.execute(
+            sa_update(MonitorRun)
+            .where(
+                MonitorRun.id == run.id,
+                MonitorRun.status.in_((RunStatus.SCHEDULED.value, RunStatus.QUEUED.value)),
+            )
+            .values(
+                status=RunStatus.QUEUED.value,
+                queued_at=now,
+            )
+        )
+        db.commit()
+        if getattr(res, "rowcount", 0) != 1:
+            logger.info("misrouted_run_requeue_fenced run_id=%s", run_id)
+            return
+        run.status = RunStatus.QUEUED.value
+        run.queued_at = now
+    else:
+        if getattr(run, "status", None) not in (RunStatus.SCHEDULED.value, RunStatus.QUEUED.value):
+            logger.info("misrouted_run_requeue_fenced run_id=%s", run_id)
+            return
+        run.status = RunStatus.QUEUED.value
+        run.queued_at = now
+        db.commit()
     target_actor.send(run_id)  # type: ignore[attr-defined]
 
 
-def _charge_failed_check(db: Session, monitor: Monitor) -> None:
+def _charge_failed_check(db: Session, monitor: Monitor, run: MonitorRun | None = None) -> None:
     """Charge daily check quota for a run that failed before pipeline accounting.
 
     Committed independently after ``fail_run`` so the rollback inside
-    ``fail_run`` never discards it, and skipped on minimal fake-session test
-    doubles without ``get_bind``.
+    ``fail_run`` never discards it, skipped when already reserved at claim time,
+    and skipped on minimal fake-session test doubles without ``get_bind``.
     """
+    if getattr(run, "quota_reserved", False):
+        return
     workspace_id = getattr(monitor, "workspace_id", None)
     if workspace_id is None or getattr(db, "get_bind", None) is None:
         return
@@ -151,6 +179,8 @@ def _charge_failed_check(db: Session, monitor: Monitor) -> None:
         from app.services.usage import increment_checks
 
         increment_checks(db, workspace_id)
+        if run is not None and hasattr(run, "quota_reserved"):
+            run.quota_reserved = True
         db.commit()
     except Exception as exc:  # noqa: BLE001 - accounting must not mask run outcome
         logger.warning(
@@ -296,7 +326,7 @@ def _handle_run_exception(
         if not _run_already_succeeded(db, run):
             record_domain_failure(domain)
     if not pipeline_entered:
-        _charge_failed_check(db, monitor)
+        _charge_failed_check(db, monitor, run)
     outbox_extra = _record_failure_outcome(db, monitor, run, code=code, message=message)
     enqueue_outbox(outbox_extra)
 

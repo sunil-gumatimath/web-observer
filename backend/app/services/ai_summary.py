@@ -664,7 +664,13 @@ def _pinned_post(url: str, *, headers: dict, payload: dict, timeout: float) -> h
     """POST to a freshly validated, pinned public IP without following redirects."""
     from app.security.ssrf import pinned_post
 
-    return pinned_post(url, headers=headers, payload=payload, timeout=timeout)
+    return pinned_post(
+        url,
+        headers=headers,
+        payload=payload,
+        timeout=timeout,
+        max_response_bytes=5_000_000,
+    )
 
 
 def _post_with_retries(

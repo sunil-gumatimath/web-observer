@@ -36,7 +36,7 @@ def test_ready_returns_503_outside_dev_when_unmigrated_or_stale(monkeypatch) -> 
     )
     prod_settings = Settings(
         app_env="production",
-        secret_key="prod-secret-key",
+        secret_key="test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         internal_api_token="prod-internal-token",
     )
     monkeypatch.setattr(main_module, "settings", prod_settings)
@@ -131,7 +131,7 @@ def test_migrate_upgrades_empty_db_and_is_idempotent(tmp_path, monkeypatch) -> N
     prod = Settings(
         app_env="production",
         database_url=db_url,
-        secret_key="prod-secret-key",
+        secret_key="test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         internal_api_token="prod-internal-token",
     )
 
@@ -163,7 +163,7 @@ def test_migrate_and_ready_end_to_end_on_empty_postgres(monkeypatch) -> None:
     prod = Settings(
         app_env="production",
         database_url=pg_url,
-        secret_key="prod-secret-key",
+        secret_key="test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         internal_api_token="prod-internal-token",
     )
     monkeypatch.setattr(main_module, "settings", prod)
@@ -256,7 +256,7 @@ def test_migrate_acquires_postgres_advisory_lock(monkeypatch) -> None:
     prod = Settings(
         app_env="production",
         database_url="postgresql+psycopg://u:p@db.example.com/app",
-        secret_key="prod-secret-key",
+        secret_key="test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         internal_api_token="prod-internal-token",
     )
     assert migrate.run_migrations(settings=prod) is True
@@ -291,7 +291,7 @@ def test_migrate_main_respects_skip_migrations_flag(monkeypatch, tmp_path) -> No
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("SECRET_KEY", "prod-secret-key")
+    monkeypatch.setenv("SECRET_KEY", "test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token")
     monkeypatch.setenv("WEB_OBSERVER_SKIP_MIGRATIONS", "true")
     called: list[bool] = []
@@ -317,7 +317,7 @@ def test_migrate_handles_percent_encoded_database_password(monkeypatch, tmp_path
     monkeypatch.chdir(tmp_path)
     encoded_url = "postgresql+psycopg://dbuser:p%40ss%25word@db.example.com:5432/app"
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("SECRET_KEY", "prod-secret-key")
+    monkeypatch.setenv("SECRET_KEY", "test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token")
     monkeypatch.setenv("DATABASE_URL", encoded_url)
     get_settings.cache_clear()
@@ -372,7 +372,7 @@ def test_migrate_main_redacts_database_credentials_on_failure(
 
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("SECRET_KEY", "prod-secret-key")
+    monkeypatch.setenv("SECRET_KEY", "test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token")
     monkeypatch.setenv(
         "DATABASE_URL",

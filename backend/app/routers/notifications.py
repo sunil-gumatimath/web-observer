@@ -2,15 +2,18 @@ from __future__ import annotations
 
 import logging
 from typing import Annotated
+from urllib.parse import urlparse
 from uuid import UUID
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import (
+    ROLE_RANK,
     AuthPrincipal,
     get_current_principal,
     require_role,
@@ -35,10 +38,26 @@ logger = logging.getLogger(__name__)
 
 Principal = Annotated[AuthPrincipal, Depends(get_current_principal)]
 Db = Annotated[Session, Depends(get_db)]
-MemberWs = Annotated[Workspace, Depends(require_role("member"))]
+AdminWs = Annotated[Workspace, Depends(require_role("admin"))]
 AnyWs = Annotated[Workspace, Depends(require_workspace_member)]
 
 router = APIRouter(prefix="/api/v1", tags=["notifications"])
+
+
+def _mask_channel_address(channel_type: str, address: str) -> str:
+    """Redact webhook bearer URLs (Slack/Discord) for non-admin workspace viewers."""
+    if (channel_type or "").lower() not in ("slack", "discord"):
+        return address
+    try:
+        parsed = urlparse(address)
+        host = parsed.netloc
+        scheme = parsed.scheme or "https"
+        tail = address[-4:] if len(address) >= 12 else ""
+        if host:
+            return f"{scheme}://{host}/••••{tail}"
+    except ValueError:
+        pass
+    return "••••"
 
 
 @router.get(
@@ -48,15 +67,28 @@ router = APIRouter(prefix="/api/v1", tags=["notifications"])
 def list_notification_channels(
     workspace_id: UUID,
     db: Db,
+    principal: Principal,
     _workspace: AnyWs,
-) -> list[NotificationChannel]:
-    return list(
+) -> list[NotificationChannelOut]:
+    rows = list(
         db.scalars(
             select(NotificationChannel)
             .where(NotificationChannel.workspace_id == workspace_id)
             .order_by(NotificationChannel.created_at)
         ).all()
     )
+    is_admin = ROLE_RANK.get(principal.role_hint or "viewer", 0) >= ROLE_RANK["admin"]
+    return [
+        NotificationChannelOut(
+            id=row.id,
+            workspace_id=row.workspace_id,
+            type=row.type,
+            address=row.address if is_admin else _mask_channel_address(row.type, row.address),
+            enabled=row.enabled,
+            created_at=row.created_at,
+        )
+        for row in rows
+    ]
 
 
 def _get_channel(db: Session, workspace_id: UUID, channel_id: UUID) -> NotificationChannel:
@@ -104,7 +136,7 @@ def create_notification_channel(
     body: NotificationChannelCreate,
     db: Db,
     principal: Principal,
-    _workspace: MemberWs,
+    _workspace: AdminWs,
 ) -> NotificationChannel:
     _validate_channel_address(body.type, str(body.address))
     existing = db.scalar(
@@ -141,7 +173,31 @@ def create_notification_channel(
         resource_id=audit_id,
         meta=audit_meta,
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = db.scalar(
+            select(NotificationChannel).where(
+                NotificationChannel.workspace_id == workspace_id,
+                NotificationChannel.type == body.type,
+                NotificationChannel.address == str(body.address),
+            )
+        )
+        if existing is None:
+            raise
+        existing.enabled = body.enabled
+        channel = existing
+        write_audit(
+            db,
+            workspace_id=workspace_id,
+            principal=principal,
+            action="notification_channel.updated",
+            resource_type="notification_channel",
+            resource_id=str(existing.id),
+            meta={"type": body.type, "enabled": body.enabled},
+        )
+        db.commit()
     db.refresh(channel)
     return channel
 
@@ -156,15 +212,29 @@ def update_notification_channel(
     body: NotificationChannelUpdate,
     db: Db,
     principal: Principal,
-    _workspace: MemberWs,
+    _workspace: AdminWs,
 ) -> NotificationChannel:
     channel = _get_channel(db, workspace_id, channel_id)
 
     data = body.model_dump(exclude_unset=True)
     channel_type = (channel.type or "email").lower()
     if "address" in data and data["address"] is not None:
-        _validate_channel_address(channel_type, str(data["address"]))
-        channel.address = str(data["address"])
+        new_address = str(data["address"])
+        _validate_channel_address(channel_type, new_address)
+        duplicate = db.scalar(
+            select(NotificationChannel.id).where(
+                NotificationChannel.workspace_id == workspace_id,
+                NotificationChannel.type == channel.type,
+                NotificationChannel.address == new_address,
+                NotificationChannel.id != channel_id,
+            )
+        )
+        if duplicate is not None:
+            raise HTTPException(
+                status_code=409,
+                detail="Notification channel with this address already exists",
+            )
+        channel.address = new_address
     if "enabled" in data and data["enabled"] is not None:
         channel.enabled = data["enabled"]
     write_audit(
@@ -176,7 +246,14 @@ def update_notification_channel(
         resource_id=str(channel_id),
         meta={"type": channel_type, "fields": sorted(data.keys())},
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Notification channel with this address already exists",
+        ) from exc
     db.refresh(channel)
     return channel
 
@@ -190,7 +267,7 @@ def delete_notification_channel(
     channel_id: UUID,
     db: Db,
     principal: Principal,
-    _workspace: MemberWs,
+    _workspace: AdminWs,
 ) -> None:
     channel = _get_channel(db, workspace_id, channel_id)
     write_audit(
@@ -213,7 +290,7 @@ def test_notification_channel(
     workspace_id: UUID,
     channel_id: UUID,
     db: Db,
-    _workspace: MemberWs,
+    _workspace: AdminWs,
 ) -> dict:
     """Send a one-off test message to verify a channel works.
 

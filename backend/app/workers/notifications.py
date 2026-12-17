@@ -8,7 +8,9 @@ from uuid import UUID
 
 import dramatiq
 import httpx
+from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
+from sqlalchemy.orm import load_only
 
 from app.config import get_settings
 from app.db import SessionLocal
@@ -26,6 +28,7 @@ settings = get_settings()
 # transitions to terminal FAILED instead of sitting PENDING forever.
 OUTBOX_MAX_ATTEMPTS = 6
 OUTBOX_RETRY_STUCK_SECONDS = 2700  # > Dramatiq retry window; rescues lost Redis retries
+OUTBOX_REAP_BATCH_SIZE = 100
 
 
 def _resolve_screenshot_ref(payload: dict) -> tuple[str | None, str | None]:
@@ -51,8 +54,6 @@ def _resolve_screenshot_ref(payload: dict) -> tuple[str | None, str | None]:
 
 @dramatiq.actor(queue_name="notifications", max_retries=5, time_limit=60_000)
 def deliver_outbox_message(outbox_id: str) -> None:
-    from sqlalchemy.orm.attributes import flag_modified
-
     with SessionLocal() as db:
         outbox = db.get(NotificationOutbox, UUID(outbox_id))
         if outbox is None:
@@ -60,63 +61,94 @@ def deliver_outbox_message(outbox_id: str) -> None:
         if outbox.status in (
             OutboxStatus.SENT.value,
             OutboxStatus.FAILED.value,
+            OutboxStatus.PROCESSING.value,
         ):
             return
         if outbox.attempts >= OUTBOX_MAX_ATTEMPTS:
-            outbox.status = OutboxStatus.FAILED.value
-            if not outbox.last_error:
-                outbox.last_error = (
-                    f"retries exhausted ({outbox.attempts} attempts); marking permanently failed"
+            # Fenced transition: only mark exhausted if the row is still
+            # PENDING so a concurrent live worker cannot be aborted.
+            # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+            res = db.execute(
+                sa_update(NotificationOutbox)
+                .where(
+                    NotificationOutbox.id == outbox.id,
+                    NotificationOutbox.status == OutboxStatus.PENDING.value,
+                    NotificationOutbox.attempts >= OUTBOX_MAX_ATTEMPTS,
                 )
-            outbox.updated_at = datetime.now(UTC)
-            db.commit()
-            logger.error(
-                "outbox_attempts_exhausted outbox_id=%s attempts=%d",
-                outbox_id,
-                outbox.attempts,
+                .values(
+                    status=OutboxStatus.FAILED.value,
+                    last_error=(
+                        outbox.last_error
+                        or f"retries exhausted ({outbox.attempts} attempts); marking permanently failed"
+                    ),
+                    updated_at=datetime.now(UTC),
+                )
             )
+            db.commit()
+            if getattr(res, "rowcount", 0) == 1:
+                logger.error(
+                    "outbox_attempts_exhausted outbox_id=%s attempts=%d",
+                    outbox_id,
+                    outbox.attempts,
+                )
             return
 
-        # Claim the row atomically: only a PENDING row may transition to
-        # PROCESSING. Dramatiq is at-least-once, so a redelivered message
-        # racing a live attempt (or a reaper-enqueued duplicate) sees rowcount
-        # 0 and exits instead of double-delivering.
-        claim = db.execute(
+        # Claim the row atomically: only a PENDING row under the attempt cap may
+        # transition to PROCESSING. Dramatiq is at-least-once, so a redelivered
+        # message racing a live attempt (or a reaper-enqueued duplicate) sees
+        # None and exits instead of double-delivering.
+        # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+        claim_stmt = (
             sa_update(NotificationOutbox)
             .where(
                 NotificationOutbox.id == outbox.id,
                 NotificationOutbox.status == OutboxStatus.PENDING.value,
+                NotificationOutbox.attempts < OUTBOX_MAX_ATTEMPTS,
             )
             .values(
                 status=OutboxStatus.PROCESSING.value,
                 attempts=NotificationOutbox.attempts + 1,
                 updated_at=datetime.now(UTC),
             )
+            .returning(NotificationOutbox.attempts)
         )
+        claimed_row = db.execute(claim_stmt).first()
         db.commit()
-        # rowcount exists on CursorResult; the Result stub omits it.
-        if claim.rowcount != 1:  # type: ignore[attr-defined]
+        if claimed_row is None:
             return
+        claimed_attempts = int(claimed_row[0])
         # Reload the claimed fields (ORM copy is stale after the bulk UPDATE).
         db.refresh(outbox)
-        if outbox.attempts > OUTBOX_MAX_ATTEMPTS:
-            outbox.status = OutboxStatus.FAILED.value
-            outbox.last_error = (
-                f"retries exhausted ({outbox.attempts} attempts); marking permanently failed"
+
+        def _finish_outbox(*, allow_reaped_pending: bool = False, **values: object) -> bool:
+            # Fence every post-claim transition on attempts == claimed_attempts
+            # (and status == PROCESSING, or PENDING only when recording a
+            # confirmed delivery receipt after a reaper reset without a newer
+            # claim) so a resumed worker can never overwrite another attempt.
+            allowed_statuses = (
+                (OutboxStatus.PROCESSING.value, OutboxStatus.PENDING.value)
+                if allow_reaped_pending
+                else (OutboxStatus.PROCESSING.value,)
             )
-            db.commit()
-            logger.error(
-                "outbox_attempts_exhausted outbox_id=%s attempts=%d",
-                outbox_id,
-                outbox.attempts,
+            # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+            res = db.execute(
+                sa_update(NotificationOutbox)
+                .where(
+                    NotificationOutbox.id == outbox.id,
+                    NotificationOutbox.status.in_(allowed_statuses),
+                    NotificationOutbox.attempts == claimed_attempts,
+                )
+                .values(updated_at=datetime.now(UTC), **values)
             )
-            return
+            return getattr(res, "rowcount", 0) == 1
 
         channel = db.get(NotificationChannel, outbox.channel_id)
         if channel is None or not channel.enabled:
             # Claim already set PROCESSING and counted the attempt.
-            outbox.status = OutboxStatus.FAILED.value
-            outbox.last_error = "Channel missing or disabled"
+            _finish_outbox(
+                status=OutboxStatus.FAILED.value,
+                last_error="Channel missing or disabled",
+            )
             db.commit()
             return
 
@@ -177,9 +209,10 @@ def deliver_outbox_message(outbox_id: str) -> None:
         # legacy outbox rows) must claim a quota slot atomically before sending.
         if not payload.get("_quota_reserved"):
             if not try_reserve_notification_slot(db, workspace or outbox.workspace_id):
-                outbox.status = OutboxStatus.FAILED.value
-                outbox.last_error = "Daily notification quota exceeded"
-                outbox.updated_at = datetime.now(UTC)
+                _finish_outbox(
+                    status=OutboxStatus.FAILED.value,
+                    last_error="Daily notification quota exceeded",
+                )
                 db.commit()
                 logger.warning(
                     "notification_delivery_quota_exceeded outbox_id=%s workspace_id=%s",
@@ -189,8 +222,9 @@ def deliver_outbox_message(outbox_id: str) -> None:
                 return
             updated_payload = dict(payload)
             updated_payload["_quota_reserved"] = True
-            outbox.payload = updated_payload
-            flag_modified(outbox, "payload")
+            if not _finish_outbox(payload=updated_payload):
+                db.rollback()
+                return
             db.commit()
 
         try:
@@ -219,9 +253,18 @@ def deliver_outbox_message(outbox_id: str) -> None:
                     from_addr_override=ws_from,
                 )
 
-            outbox.status = OutboxStatus.SENT.value
-            outbox.last_error = None
-            outbox.updated_at = datetime.now(UTC)
+            if not _finish_outbox(
+                allow_reaped_pending=True,
+                status=OutboxStatus.SENT.value,
+                last_error=None,
+            ):
+                db.rollback()
+                logger.warning(
+                    "notification_sent_fence_lost outbox_id=%s claimed_attempts=%d",
+                    outbox_id,
+                    claimed_attempts,
+                )
+                return
             db.add(
                 NotificationDelivery(
                     outbox_id=outbox.id,
@@ -241,21 +284,27 @@ def deliver_outbox_message(outbox_id: str) -> None:
             # Exhausted attempts (counted by the claim above plus dramatiq's
             # own retries) become terminal: no more re-entering, the row parks
             # in FAILED for visibility. Keep raising to dramatiq until the cap.
-            if outbox.attempts >= OUTBOX_MAX_ATTEMPTS:
-                outbox.status = OutboxStatus.FAILED.value
-                outbox.last_error = str(exc)[:2000]
-                outbox.updated_at = datetime.now(UTC)
-                db.commit()
+            next_status = (
+                OutboxStatus.FAILED.value
+                if claimed_attempts >= OUTBOX_MAX_ATTEMPTS
+                else OutboxStatus.PENDING.value
+            )
+            won = _finish_outbox(status=next_status, last_error=str(exc)[:2000])
+            db.commit()
+            if not won:
+                logger.warning(
+                    "notification_failure_fence_lost outbox_id=%s claimed_attempts=%d",
+                    outbox_id,
+                    claimed_attempts,
+                )
+                return
+            if next_status == OutboxStatus.FAILED.value:
                 logger.exception(
                     "notification_failed_permanently outbox_id=%s attempts=%d",
                     outbox_id,
-                    outbox.attempts,
+                    claimed_attempts,
                 )
                 return
-            outbox.status = OutboxStatus.PENDING.value
-            outbox.last_error = str(exc)[:2000]
-            outbox.updated_at = datetime.now(UTC)
-            db.commit()
             logger.exception("notification_failed outbox_id=%s", outbox_id)
             raise
 
@@ -278,25 +327,56 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
 
     Returns the number of rows re-enqueued (terminal FAILED rows excluded).
     """
-    from sqlalchemy import select
-
     now = datetime.now(UTC)
     cutoff = now - timedelta(seconds=older_than_seconds)
     retry_cutoff = now - timedelta(seconds=max(older_than_seconds, OUTBOX_RETRY_STUCK_SECONDS))
+    effective_ts = func.coalesce(NotificationOutbox.updated_at, NotificationOutbox.created_at)
     stuck = db.scalars(
-        select(NotificationOutbox).where(
-            NotificationOutbox.status.in_(
-                [OutboxStatus.PROCESSING.value, OutboxStatus.PENDING.value]
-            ),
-            NotificationOutbox.available_at <= cutoff,
+        select(NotificationOutbox)
+        .options(
+            load_only(
+                NotificationOutbox.id,
+                NotificationOutbox.status,
+                NotificationOutbox.attempts,
+                NotificationOutbox.updated_at,
+                NotificationOutbox.created_at,
+                NotificationOutbox.last_error,
+            )
         )
+        .where(
+            NotificationOutbox.available_at <= cutoff,
+            (
+                (NotificationOutbox.status == OutboxStatus.PROCESSING.value)
+                & ((effective_ts.is_(None)) | (effective_ts <= cutoff))
+            )
+            | (
+                (NotificationOutbox.status == OutboxStatus.PENDING.value)
+                & (
+                    (
+                        (NotificationOutbox.attempts == 0)
+                        & ((effective_ts.is_(None)) | (effective_ts <= cutoff))
+                    )
+                    | (
+                        (NotificationOutbox.attempts >= OUTBOX_MAX_ATTEMPTS)
+                        & ((effective_ts.is_(None)) | (effective_ts <= cutoff))
+                    )
+                    | (
+                        (NotificationOutbox.attempts > 0)
+                        & (NotificationOutbox.attempts < OUTBOX_MAX_ATTEMPTS)
+                        & ((effective_ts.is_(None)) | (effective_ts <= retry_cutoff))
+                    )
+                )
+            ),
+        )
+        .order_by(effective_ts.asc())
+        .limit(OUTBOX_REAP_BATCH_SIZE)
     ).all()
 
     reaped = 0
     exhausted_marked = 0
     enqueued: list[str] = []
     for outbox in stuck:
-        stamp = outbox.updated_at or outbox.created_at or cutoff
+        stamp = outbox.updated_at or getattr(outbox, "created_at", None) or cutoff
         if stamp.tzinfo is None:
             stamp = stamp.replace(tzinfo=UTC)
         if stamp > cutoff:
@@ -304,36 +384,50 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
         old_status = outbox.status
         if outbox.attempts >= OUTBOX_MAX_ATTEMPTS:
             # Budget exhausted: park permanently instead of looping forever.
-            outbox.status = OutboxStatus.FAILED.value
-            if not outbox.last_error:
-                outbox.last_error = f"retries exhausted ({outbox.attempts} attempts)"
-            db.flush()
-            exhausted_marked += 1
-            logger.warning(
-                "outbox_attempts_exhausted_at_reap outbox_id=%s attempts=%d",
-                outbox.id,
-                outbox.attempts,
+            # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+            exhaust_res = db.execute(
+                sa_update(NotificationOutbox)
+                .where(
+                    NotificationOutbox.id == outbox.id,
+                    NotificationOutbox.status == old_status,
+                    NotificationOutbox.attempts == outbox.attempts,
+                )
+                .values(
+                    status=OutboxStatus.FAILED.value,
+                    last_error=outbox.last_error
+                    or f"retries exhausted ({outbox.attempts} attempts)",
+                    updated_at=now,
+                )
             )
+            if getattr(exhaust_res, "rowcount", 0) == 1:
+                outbox.status = OutboxStatus.FAILED.value
+                exhausted_marked += 1
+                logger.warning(
+                    "outbox_attempts_exhausted_at_reap outbox_id=%s attempts=%d",
+                    outbox.id,
+                    outbox.attempts,
+                )
             continue
-        # Live retries stay undisturbed within the backoff window; once stale
-        # past retry_cutoff, assume the delayed Redis task was lost and rescue.
         if (
             old_status == OutboxStatus.PENDING.value
             and outbox.attempts > 0
             and stamp > retry_cutoff
         ):
             continue
+        # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
         claim = db.execute(
             sa_update(NotificationOutbox)
             .where(
                 NotificationOutbox.id == outbox.id,
                 NotificationOutbox.status == old_status,
                 NotificationOutbox.attempts == outbox.attempts,
-                NotificationOutbox.updated_at == outbox.updated_at,
+                NotificationOutbox.updated_at.is_(None)
+                if outbox.updated_at is None
+                else NotificationOutbox.updated_at == outbox.updated_at,
             )
             .values(
                 status=OutboxStatus.PENDING.value,
-                updated_at=datetime.now(UTC),
+                updated_at=now,
             )
         )
         if getattr(claim, "rowcount", 0) != 1:
@@ -375,6 +469,8 @@ def _pinned_post(url: str, payload: dict, *, timeout: float = 30.0) -> httpx.Res
             payload=payload,
             timeout=timeout,
             retry_exceptions=(httpx.ConnectError, httpx.ConnectTimeout),
+            max_response_bytes=65_536,
+            truncate_on_limit=True,
         )
     except SSRFError as exc:
         raise ValueError(f"Blocked webhook address: {exc}") from exc

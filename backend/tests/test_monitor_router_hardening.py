@@ -145,6 +145,7 @@ def test_manual_run_stale_queued_refreshes_queued_at_before_enqueue(
     mon = _monitor()
     monkeypatch.setattr(monitors, "_get_monitor", lambda *a, **k: mon)
     monkeypatch.setattr(monitors, "assert_can_run_check", lambda *a, **k: None)
+    monkeypatch.setattr(monitors, "try_reserve_check_slot", lambda *a, **k: True)
 
     old = datetime.now(UTC) - timedelta(minutes=3)
     run = SimpleNamespace(
@@ -201,6 +202,7 @@ def test_manual_run_fences_stale_running_transition_before_retry(
     mon = _monitor()
     monkeypatch.setattr(monitors, "_get_monitor", lambda *a, **k: mon)
     monkeypatch.setattr(monitors, "assert_can_run_check", lambda *a, **k: None)
+    monkeypatch.setattr(monitors, "try_reserve_check_slot", lambda *a, **k: True)
     old = datetime.now(UTC) - timedelta(minutes=6)
     stale_run = SimpleNamespace(
         id=uuid4(),

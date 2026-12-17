@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     # Ephemeral per-process defaults are fine for local dev; production
     # MUST pin SECRET_KEY / INTERNAL_API_TOKEN via environment.
     secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
+    previous_secret_key: str | None = None
     internal_api_token: str = Field(default_factory=lambda: secrets.token_urlsafe(24))
 
     database_url: str = "postgresql+psycopg://monitor:monitor@localhost:5432/web_observer"
@@ -300,6 +301,11 @@ def get_settings() -> Settings:
         )
     if settings.secret_key == "change-me-in-production":
         raise RuntimeError("SECRET_KEY must be set to a non-default value outside development")
+    if len(settings.secret_key.strip()) < 32:
+        raise RuntimeError(
+            "SECRET_KEY must be at least 32 characters outside development "
+            "(if rotating an existing shorter key, set the old value in PREVIOUS_SECRET_KEY)"
+        )
     if settings.internal_token_is_ephemeral:
         raise RuntimeError(
             "INTERNAL_API_TOKEN is not set. It grants owner-equivalent access to "

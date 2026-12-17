@@ -610,6 +610,9 @@ def test_visual_wait_selector_timeout_raises_and_skips_provider_fallback(
         def route(self, *_a, **_kw):
             return None
 
+        def on(self, *_a, **_kw):
+            return None
+
         def goto(self, *_a, **_kw):
             return SimpleNamespace(status=200, headers={})
 
@@ -628,6 +631,15 @@ def test_visual_wait_selector_timeout_raises_and_skips_provider_fallback(
     class _FakeCtx:
         def new_page(self):
             return _FakePage()
+
+        def route(self, *_a, **_kw):
+            return None
+
+        def route_web_socket(self, *_a, **_kw):
+            return None
+
+        def on(self, *_a, **_kw):
+            return None
 
         def close(self):
             return None

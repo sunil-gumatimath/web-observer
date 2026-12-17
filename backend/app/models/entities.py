@@ -393,6 +393,9 @@ class MonitorRun(Base):
     )
     error_code: Mapped[str | None] = mapped_column(String(64), nullable=True)
     error_message: Mapped[str | None] = mapped_column(Text, nullable=True)
+    quota_reserved: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, default=False, server_default=text("false")
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     monitor: Mapped[Monitor] = relationship(back_populates="runs")
@@ -498,6 +501,9 @@ class ChangeEvent(Base):
     ai_enrichment_pending: Mapped[bool] = mapped_column(
         Boolean, nullable=False, default=False, server_default=text("false")
     )
+    ai_enrichment_claimed_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     change_category: Mapped[str | None] = mapped_column(String(64), nullable=True)
     title: Mapped[str | None] = mapped_column(String(120), nullable=True)
     impact: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -509,6 +515,14 @@ class ChangeEvent(Base):
 
 class NotificationChannel(Base):
     __tablename__ = "notification_channels"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "type",
+            "address",
+            name="uq_notification_channel_ws_type_addr",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     workspace_id: Mapped[uuid.UUID] = mapped_column(

@@ -16,7 +16,8 @@ import { api } from "@/lib/api";
 import { fetchCached, readCache } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { useToast } from "@/components/toasts";
-import type { NotificationChannel } from "@/lib/types";
+import { getCachedMe } from "@/lib/workspace";
+import type { NotificationChannel, WorkspaceMemberRow } from "@/lib/types";
 
 export function NotificationChannelsPanel({
 	workspaceId,
@@ -26,6 +27,7 @@ export function NotificationChannelsPanel({
 	const toast = useToast();
 	const initialChannels = readCache<NotificationChannel[]>(cacheKeys.channels(workspaceId))?.data;
 	const [channels, setChannels] = useState<NotificationChannel[]>(initialChannels ?? []);
+	const [canManage, setCanManage] = useState<boolean>(false);
 	const [type, setType] = useState<"email" | "slack" | "discord">("email");
 	const [address, setAddress] = useState("");
 	const [error, setError] = useState<string | null>(null);
@@ -56,10 +58,25 @@ export function NotificationChannelsPanel({
 				if (!cancelled) setLoading(false);
 			}
 		})();
+		if (typeof api.listMembers === "function") {
+			Promise.all([getCachedMe({ maxAgeMs: 30_000 }), fetchCached<WorkspaceMemberRow[]>(cacheKeys.members(workspaceId), () => api.listMembers(workspaceId), { maxAgeMs: 30_000 })])
+				.then(([me, members]) => {
+					if (cancelled) return;
+					if (me?.is_internal) {
+						setCanManage(true);
+						return;
+					}
+					const role = members.find((m) => m.user_id === me?.id)?.role;
+					setCanManage(role === "owner" || role === "admin");
+				})
+				.catch(() => {
+					if (!cancelled) setCanManage(false);
+				});
+		}
 		return () => {
 			cancelled = true;
 		};
-	}, [load]);
+	}, [load, workspaceId]);
 	async function onAdd(e: FormEvent) {
 		e.preventDefault();
 		setAdding(true);
@@ -150,34 +167,38 @@ export function NotificationChannelsPanel({
 								<Badge tone={c.enabled ? "success" : "warn"}>
 									{c.enabled ? "enabled" : "disabled"}
 								</Badge>
-								<Button
-									type="button"
-									variant="secondary"
-									size="sm"
-									disabled={busyId === c.id}
-									onClick={() => toggle(c)}
-								>
-									{c.enabled ? "Disable" : "Enable"}
-								</Button>
-								<Button
-									type="button"
-									variant="ghost"
-									size="sm"
-									disabled={busyId === c.id}
-									onClick={() => test(c)}
-								>
-									{testingId === c.id ? "Sending…" : "Send test"}
-								</Button>
-								<ConfirmButton
-									variant="danger"
-									size="sm"
-									busy={busyId === c.id}
-									onConfirm={() => remove(c)}
-									title={`Remove ${c.type} channel?`}
-									body="This channel will immediately stop receiving change alerts."
-								>
-									Remove
-								</ConfirmButton>
+								{canManage ? (
+									<>
+										<Button
+											type="button"
+											variant="secondary"
+											size="sm"
+											disabled={busyId === c.id}
+											onClick={() => toggle(c)}
+										>
+											{c.enabled ? "Disable" : "Enable"}
+										</Button>
+										<Button
+											type="button"
+											variant="ghost"
+											size="sm"
+											disabled={busyId === c.id}
+											onClick={() => test(c)}
+										>
+											{testingId === c.id ? "Sending…" : "Send test"}
+										</Button>
+										<ConfirmButton
+											variant="danger"
+											size="sm"
+											busy={busyId === c.id}
+											onConfirm={() => remove(c)}
+											title={`Remove ${c.type} channel?`}
+											body="This channel will immediately stop receiving change alerts."
+										>
+											Remove
+										</ConfirmButton>
+									</>
+								) : null}
 							</div>
 						</div>
 					))}
@@ -189,48 +210,50 @@ export function NotificationChannelsPanel({
 				</div>
 			</Card>
 
-			<Card>
-				<form onSubmit={onAdd} className="space-y-4">
-					<div>
-						<Label htmlFor="ctype">Channel type</Label>
-						<Select
-							id="ctype"
-							name="channel_type"
-							value={type}
-							onChange={(e) =>
-								setType(e.target.value as "email" | "slack" | "discord")
-							}
-						>
-							<option value="email">Email</option>
-							<option value="slack">Slack webhook</option>
-							<option value="discord">Discord webhook</option>
-						</Select>
-					</div>
-					<div>
-						<Label htmlFor="addr">
-							{type === "email" ? "Email address" : "Webhook URL (https)"}
-						</Label>
-						<Input
-							id="addr"
-							name="channel_address"
-							required
-							type={type === "email" ? "email" : "url"}
-							autoComplete={type === "email" ? "email" : "off"}
-							spellCheck={false}
-							value={address}
-							onChange={(e) => setAddress(e.target.value)}
-							placeholder={
-								type === "email"
-									? "alerts@company.com…"
-									: "https://hooks.slack.com/services/…"
-							}
-						/>
-					</div>
-					<Button type="submit" disabled={adding}>
-						{adding ? "Adding…" : "Add channel"}
-					</Button>
-				</form>
-			</Card>
+			{canManage ? (
+				<Card>
+					<form onSubmit={onAdd} className="space-y-4">
+						<div>
+							<Label htmlFor="ctype">Channel type</Label>
+							<Select
+								id="ctype"
+								name="channel_type"
+								value={type}
+								onChange={(e) =>
+									setType(e.target.value as "email" | "slack" | "discord")
+								}
+							>
+								<option value="email">Email</option>
+								<option value="slack">Slack webhook</option>
+								<option value="discord">Discord webhook</option>
+							</Select>
+						</div>
+						<div>
+							<Label htmlFor="addr">
+								{type === "email" ? "Email address" : "Webhook URL (https)"}
+							</Label>
+							<Input
+								id="addr"
+								name="channel_address"
+								required
+								type={type === "email" ? "email" : "url"}
+								autoComplete={type === "email" ? "email" : "off"}
+								spellCheck={false}
+								value={address}
+								onChange={(e) => setAddress(e.target.value)}
+								placeholder={
+									type === "email"
+										? "alerts@company.com…"
+										: "https://hooks.slack.com/services/…"
+								}
+							/>
+						</div>
+						<Button type="submit" disabled={adding}>
+							{adding ? "Adding…" : "Add channel"}
+						</Button>
+					</form>
+				</Card>
+			) : null}
 		</div>
 	);
 }

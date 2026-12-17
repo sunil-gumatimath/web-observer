@@ -73,7 +73,7 @@ def test_public_bundle_variable_cannot_equal_internal_token(monkeypatch) -> None
     from app.config import get_settings
 
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("SECRET_KEY", "stable-test-secret-key-123456")
+    monkeypatch.setenv("SECRET_KEY", "stable-test-secret-key-1234567890")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "owner-secret-token-987654")
     monkeypatch.setenv("NEXT_PUBLIC_INTERNAL_API_TOKEN", "owner-secret-token-987654")
     get_settings.cache_clear()
@@ -89,7 +89,7 @@ def test_non_ascii_public_variable_does_not_crash_the_guard(monkeypatch) -> None
     from app.config import get_settings
 
     monkeypatch.setenv("APP_ENV", "production")
-    monkeypatch.setenv("SECRET_KEY", "stable-test-secret-key-123456")
+    monkeypatch.setenv("SECRET_KEY", "stable-test-secret-key-1234567890")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "owner-secret-token-987654")
     monkeypatch.setenv("NEXT_PUBLIC_SITE_NAME", "Café — Observateur")
     get_settings.cache_clear()

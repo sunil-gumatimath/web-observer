@@ -18,7 +18,7 @@ from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
 from app.models import WebhookDelivery, WebhookEndpoint
-from app.security.ssrf import PinnedIPTransport, SSRFError, validate_url_for_fetch
+from app.security.ssrf import SSRFError, pinned_post, validate_url_for_fetch
 from app.services.crypto import decrypt_secret, is_encrypted
 
 logger = logging.getLogger(__name__)
@@ -277,35 +277,22 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         return
 
     try:
-        hostname = httpx.URL(endpoint.url).host
-        resp: httpx.Response | None = None
-        last_connect_exc: Exception | None = None
-        for ip in validated.resolved_ips:
-            transport = PinnedIPTransport(
-                pinned_ip=ip,
-                server_hostname=hostname,
-            )
-            try:
-                with httpx.Client(
-                    transport=transport, timeout=15.0, follow_redirects=False
-                ) as client:
-                    resp = client.post(
-                        endpoint.url,
-                        content=body,
-                        headers={
-                            "Content-Type": "application/json",
-                            "X-MTW-Timestamp": ts,
-                            "X-MTW-Signature": sig,
-                            "User-Agent": "WebObserver-Webhooks/1.0",
-                        },
-                    )
-                break
-            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
-                last_connect_exc = exc
-                continue
-        if resp is None:
-            assert last_connect_exc is not None
-            raise last_connect_exc
+        resp = pinned_post(
+            endpoint.url,
+            content=body,
+            headers={
+                "Content-Type": "application/json",
+                "X-MTW-Timestamp": ts,
+                "X-MTW-Signature": sig,
+                "User-Agent": "WebObserver-Webhooks/1.0",
+            },
+            timeout=15.0,
+            retry_exceptions=(httpx.ConnectError, httpx.ConnectTimeout),
+            resolved_ips=validated.resolved_ips,
+            max_response_bytes=65_536,
+            truncate_on_limit=True,
+            client_cls=httpx.Client,
+        )
         if 200 <= resp.status_code < 300:
             _finish_delivery(
                 response_code=resp.status_code,

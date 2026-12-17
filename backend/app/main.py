@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from contextlib import asynccontextmanager
@@ -70,11 +71,23 @@ async def _rate_limit_principal_middleware(request: Request, call_next):
     if getattr(request.state, "auth_principal", None) is None:
         from starlette.concurrency import run_in_threadpool
 
-        from app.auth import resolve_principal_for_rate_limit
+        from app.auth import _extract_bearer_token, resolve_principal_for_rate_limit
+        from app.rate_limit import allow_pre_auth_bearer, record_failed_bearer_attempt
+
+        has_bearer, _token = _extract_bearer_token(request.headers.get("authorization"))
+        if has_bearer:
+            allowed = await run_in_threadpool(allow_pre_auth_bearer, request)
+            if not allowed:
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Rate limit exceeded: too many authentication attempts"},
+                )
 
         principal = await run_in_threadpool(resolve_principal_for_rate_limit, request)
         if principal is not None:
             request.state.auth_principal = principal
+        elif has_bearer and getattr(request.state, "_bearer_auth_rejected", False):
+            await run_in_threadpool(record_failed_bearer_attempt, request)
     return await call_next(request)
 
 
@@ -137,7 +150,111 @@ class _UnhandledExceptionMiddleware:
             await response(scope, receive, send)
 
 
+_IMPORT_BODY_PATH_RE = re.compile(r"^/api/v1/workspaces/[^/]+/monitors/import/?$")
+_DEFAULT_MAX_BODY_BYTES = 4 * 1024 * 1024
+_IMPORT_MAX_BODY_BYTES = 16 * 1024 * 1024
+
+
+class _MaxRequestBodyMiddleware:
+    """Reject oversized HTTP request bodies before JSON/form parsing."""
+
+    def __init__(
+        self,
+        asgi_app,
+        *,
+        max_bytes: int = _DEFAULT_MAX_BODY_BYTES,
+        import_max_bytes: int = _IMPORT_MAX_BODY_BYTES,
+    ) -> None:
+        self.app = asgi_app
+        self.max_bytes = max_bytes
+        self.import_max_bytes = import_max_bytes
+
+    def _limit_for_scope(self, scope) -> int:
+        if (scope.get("method") or "").upper() == "POST" and _IMPORT_BODY_PATH_RE.match(
+            scope.get("path") or ""
+        ):
+            return max(self.max_bytes, self.import_max_bytes)
+        return self.max_bytes
+
+    async def __call__(self, scope, receive, send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        limit_bytes = self._limit_for_scope(scope)
+        for key, value in scope.get("headers") or ():
+            if key.lower() == b"content-length":
+                try:
+                    content_length = int(value.decode("ascii"))
+                except ValueError:
+                    resp = JSONResponse(
+                        status_code=400,
+                        content={"detail": "Invalid Content-Length header"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+                if content_length < 0:
+                    resp = JSONResponse(
+                        status_code=400,
+                        content={"detail": "Invalid Content-Length header"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+                if content_length > limit_bytes:
+                    resp = JSONResponse(
+                        status_code=413,
+                        content={"detail": "Request body too large"},
+                    )
+                    await resp(scope, receive, send)
+                    return
+
+        received = 0
+        too_large = False
+        response_started = False
+
+        async def _bounded_receive():
+            nonlocal received, too_large
+            message = await receive()
+            if message["type"] == "http.request":
+                body = message.get("body", b"")
+                received += len(body)
+                if received > limit_bytes:
+                    too_large = True
+                    raise _BodyTooLarge()
+            return message
+
+        async def _send(message) -> None:
+            nonlocal response_started
+            # FastAPI's body-parse handler converts exceptions from receive()
+            # into a generic 400; suppress any post-limit error response so we
+            # return a consistent 413 across both declared and streamed bodies.
+            if too_large and not response_started:
+                return
+            if message["type"] == "http.response.start":
+                response_started = True
+            await send(message)
+
+        try:
+            await self.app(scope, _bounded_receive, _send)
+        except _BodyTooLarge:
+            if not too_large:
+                raise
+            if response_started:
+                raise
+        if too_large and not response_started:
+            resp = JSONResponse(
+                status_code=413,
+                content={"detail": "Request body too large"},
+            )
+            await resp(scope, receive, send)
+
+
+class _BodyTooLarge(Exception):
+    pass
+
+
 # Registered before CORSMiddleware so CORSMiddleware wraps it (last added = outermost).
+app.add_middleware(_MaxRequestBodyMiddleware)
 app.add_middleware(_UnhandledExceptionMiddleware)
 
 app.add_middleware(
