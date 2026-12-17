@@ -546,6 +546,8 @@ def create_monitor(
     principal: Principal,
     _workspace: MemberWs,
 ) -> Monitor:
+    if body.notification_email and ROLE_RANK.get(principal.role_hint or "viewer", 0) < ROLE_RANK["admin"]:
+        raise HTTPException(status_code=403, detail="Admin role required for email notifications")
     workspace = db.get(Workspace, workspace_id)
     assert workspace is not None
     from app.services.plans import assert_can_create_monitor

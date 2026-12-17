@@ -228,9 +228,14 @@ def revoke_share_link(
     db.commit()
 
 
-def _is_expired(expires_at: datetime | None, now: datetime) -> bool:
+def _is_expired(
+    expires_at: datetime | None,
+    now: datetime,
+    *,
+    null_is_expired: bool = True,
+) -> bool:
     if expires_at is None:
-        return False
+        return null_is_expired
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
     return expires_at < now
@@ -411,7 +416,7 @@ def preview_invite(request: Request, token: str, db: Db) -> dict:
         select(WorkspaceInvite).where(WorkspaceInvite.token_hash.in_(candidate_hashes(token)))
     )
     now = datetime.now(UTC)
-    if row is None or _is_expired(row.expires_at, now):
+    if row is None or _is_expired(row.expires_at, now, null_is_expired=False):
         raise HTTPException(status_code=404, detail="Invite link not found")
     if row.use_count >= row.max_uses:
         raise HTTPException(status_code=410, detail="Invite link has expired")
@@ -465,7 +470,7 @@ def redeem_invite(
     row = db.scalar(
         select(WorkspaceInvite).where(WorkspaceInvite.token_hash.in_(candidate_hashes(token)))
     )
-    if row is None or _is_expired(row.expires_at, now):
+    if row is None or _is_expired(row.expires_at, now, null_is_expired=False):
         raise HTTPException(status_code=404, detail="Invite link not found")
     if row.role == "owner":
         # Defense-in-depth: legacy owner-role invites (pre-fix) are inert at

@@ -420,6 +420,46 @@ def test_visual_public_assets_fetches_cdn_and_blocks_private_ip(
     assert routes[1]["action"] == "abort"
 
 
+def test_visual_public_asset_blocks_non_standard_port(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        visual,
+        "validate_url_for_fetch",
+        lambda url, resolve_dns=True: SimpleNamespace(
+            url=url,
+            hostname="example.com",
+            resolved_ips=["93.184.216.34"],
+        ),
+    )
+
+    from app.services import fetcher
+
+    fetched_cdn: list[str] = []
+
+    def fake_fetch_binary(url: str, *, timeout_seconds: int, max_response_bytes: int):
+        fetched_cdn.append(url)
+        return FetchResult(
+            final_url=url,
+            status_code=200,
+            content=b"body",
+            text="",
+            content_type="text/css",
+            latency_ms=5,
+        )
+
+    monkeypatch.setattr(fetcher, "fetch_binary", fake_fetch_binary)
+    routes = _install_fake_playwright(
+        monkeypatch,
+        route_urls=[("https://cdn.example.net:8443/app.css", "stylesheet", "GET")],
+    )
+
+    visual._capture_screenshot_inline("https://example.com/", allow_public_assets=True)
+
+    assert fetched_cdn == []
+    assert routes[0]["action"] == "abort"
+
+
 def test_browser_checks_enable_public_assets_for_visual_and_alert_screenshots(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

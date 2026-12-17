@@ -236,6 +236,15 @@ def _is_ignored_tracker_url(url: str) -> bool:
     return host in _IGNORED_TRACKER_HOSTS
 
 
+def _is_standard_web_asset_port(url: str) -> bool:
+    from urllib.parse import urlparse
+
+    try:
+        return urlparse(url).port in (None, 80, 443)
+    except ValueError:
+        return False
+
+
 def _mask_ignore_selectors(page, ignore_selectors: list[str] | None) -> None:
     """Hide volatile DOM regions before taking a visual screenshot."""
     safe: list[str] = []
@@ -362,6 +371,8 @@ def _capture_screenshot_inline(
                             validate_url_for_fetch(req_url, resolve_dns=True)
                             return route.continue_()
                         if is_public_get:
+                            if not _is_standard_web_asset_port(req_url):
+                                return route.abort()
                             if asset_count[0] >= _MAX_PUBLIC_ASSETS_PER_CAPTURE:
                                 return route.abort()
                             asset_count[0] += 1
@@ -374,6 +385,8 @@ def _capture_screenshot_inline(
                             )
                             ctype = res.content_type or "application/octet-stream"
                             final_res_url = res.final_url or req_url
+                            if not _is_standard_web_asset_port(final_res_url):
+                                return route.abort()
                             asset_cache[final_res_url] = (res.status_code, res.content, ctype)
                             if (
                                 request.resource_type == "stylesheet"

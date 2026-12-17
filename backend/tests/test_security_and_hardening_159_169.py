@@ -572,7 +572,13 @@ def test_notification_channels_mask_webhooks_for_non_admins_and_require_admin_to
                 address="https://hooks.slack.com/services/T00/B00/SECRET_TOKEN_2",
                 enabled=True,
             )
-            db.add_all([ch1, ch2])
+            ch_email = NotificationChannel(
+                workspace_id=ws.id,
+                type="email",
+                address="alerts@example.com",
+                enabled=True,
+            )
+            db.add_all([ch1, ch2, ch_email])
             db.commit()
             ws_id, admin_id, member_id, viewer_id = ws.id, admin.id, member.id, viewer.id
             ch2_id = ch2.id
@@ -596,9 +602,20 @@ def test_notification_channels_mask_webhooks_for_non_admins_and_require_admin_to
                 assert r_view.status_code == 200
                 addrs = [item["address"] for item in r_view.json()]
                 assert all("SECRET_TOKEN" not in a for a in addrs)
+                assert "alerts@example.com" not in addrs
+                assert any(item["address"].endswith("@example.com") for item in r_view.json())
 
                 # Member cannot create, patch, delete, or test channels.
                 active_user_id = member_id
+                r_monitor = client.post(
+                    f"/api/v1/workspaces/{ws_id}/monitors",
+                    json={
+                        "name": "Member email monitor",
+                        "url": "https://example.com",
+                        "notification_email": "member-alert@example.com",
+                    },
+                )
+                assert r_monitor.status_code == 403
                 assert (
                     client.post(
                         f"/api/v1/workspaces/{ws_id}/notification-channels",

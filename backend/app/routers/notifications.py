@@ -45,7 +45,12 @@ router = APIRouter(prefix="/api/v1", tags=["notifications"])
 
 
 def _mask_channel_address(channel_type: str, address: str) -> str:
-    """Redact webhook bearer URLs (Slack/Discord) for non-admin workspace viewers."""
+    """Redact notification addresses for non-admin workspace viewers."""
+    if (channel_type or "").lower() == "email":
+        if "@" not in address:
+            return "••••"
+        local, domain = address.rsplit("@", 1)
+        return f"{local[:1]}••••@{domain}" if local else f"••••@{domain}"
     if (channel_type or "").lower() not in ("slack", "discord"):
         return address
     try:
