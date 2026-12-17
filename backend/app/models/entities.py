@@ -515,6 +515,14 @@ class ChangeEvent(Base):
 
 class NotificationChannel(Base):
     __tablename__ = "notification_channels"
+    __table_args__ = (
+        UniqueConstraint(
+            "workspace_id",
+            "type",
+            "address",
+            name="uq_notification_channel_ws_type_addr",
+        ),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     workspace_id: Mapped[uuid.UUID] = mapped_column(

@@ -53,7 +53,13 @@ class SubQDecision:
 
 def _pinned_post(url: str, *, headers: dict, payload: dict, timeout: float) -> httpx.Response:
     """POST to a validated, pinned public IP without following redirects (SSRF safe)."""
-    return pinned_post(url, headers=headers, payload=payload, timeout=timeout)
+    return pinned_post(
+        url,
+        headers=headers,
+        payload=payload,
+        timeout=timeout,
+        max_response_bytes=2_000_000,
+    )
 
 
 def build_systemone_payload(

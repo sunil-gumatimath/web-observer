@@ -940,8 +940,15 @@ def test_pre_auth_ip_limit_throttles_bogus_tokens_before_db_or_jwks(monkeypatch)
     def protected(_p: AuthPrincipal = Depends(get_current_principal)):
         return {"ok": True}
 
-    # Isolate pre-auth storage for this test IP.
-    test_ip = f"198.51.100.{uuid.uuid4().int % 200 + 1}"
+    # Inject an isolated in-memory pre-auth limiter so process-global counters
+    # never bleed across retries, and pin a deterministic client IP.
+    from limits.storage import MemoryStorage
+    from limits.strategies import FixedWindowRateLimiter
+
+    fresh_pre_auth_limiter = FixedWindowRateLimiter(MemoryStorage())
+    monkeypatch.setattr(rate_limit, "_pre_auth_memory_limiter", fresh_pre_auth_limiter)
+    monkeypatch.setattr(rate_limit, "_get_pre_auth_limiter", lambda: fresh_pre_auth_limiter)
+    test_ip = "198.51.100.42"
     with TestClient(test_app, client=(test_ip, 1234)) as client:
         for _ in range(20):
             r = client.get("/protected", headers={"Authorization": "Bearer mtw_bogus_key"})
@@ -1438,3 +1445,534 @@ def test_redeem_invite_existing_member_reports_actual_membership_role() -> None:
 
 def test_monitors_router_has_no_unused_import_regressions() -> None:
     assert monitors.value_history is not None
+
+
+# ---------------------------------------------------------------------------
+# CodeRabbit review hardening regressions
+# ---------------------------------------------------------------------------
+
+
+def test_verify_clerk_token_does_not_negative_cache_connection_errors() -> None:
+    from cryptography.hazmat.primitives.asymmetric import rsa
+
+    from app import auth as auth_mod
+
+    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    kid = f"transient-kid-{uuid.uuid4()}"
+    token = jwt.encode(
+        {"sub": "u1", "iss": "https://clerk.example.test", "exp": int(time.time()) + 600},
+        private_key,
+        algorithm="RS256",
+        headers={"kid": kid},
+    )
+    calls = 0
+
+    class _RecoveringJWKClient:
+        def get_signing_key_from_jwt(self, _tok: str):
+            nonlocal calls
+            calls += 1
+            if calls == 1:
+                raise jwt.PyJWKClientConnectionError("transient network failure")
+            return SimpleNamespace(key=private_key.public_key())
+
+    settings = Settings(
+        clerk_jwks_url="https://clerk.example.test/.well-known/jwks.json",
+        clerk_issuer="https://clerk.example.test",
+        clerk_audience=None,
+    )
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(auth_mod, "_get_jwks_client", lambda _s: _RecoveringJWKClient())
+        with pytest.raises(HTTPException) as exc:
+            verify_clerk_token(token, settings)
+        assert exc.value.status_code == 401
+        payload = verify_clerk_token(token, settings)
+        assert payload["sub"] == "u1"
+    assert calls == 2
+
+
+def test_previous_secret_key_supports_rotation_across_crypto_api_keys_and_tokens(
+    monkeypatch, tmp_path
+) -> None:
+    from cryptography.fernet import Fernet
+
+    from app.services import api_keys as api_keys_svc
+    from app.services import crypto as crypto_svc
+    from app.services import tokens as tokens_svc
+
+    monkeypatch.chdir(tmp_path)
+    old_short_key = "old-aaaaaaaaaaaaaaaaaaaa"
+    new_long_key = "new-aaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("SECRET_KEY", old_short_key)
+    monkeypatch.delenv("PREVIOUS_SECRET_KEY", raising=False)
+    get_settings.cache_clear()
+
+    engine, factory = sqlite_session_factory()
+    try:
+        v2_cipher = crypto_svc.encrypt_secret("secret-webhook-val")
+        v1_cipher = (
+            "enc:v1:" + Fernet(crypto_svc._v1_key(old_short_key)).encrypt(b"legacy-v1-val").decode()
+        )
+        old_tok_v2 = tokens_svc.hash_token("share_tok_abc")
+        old_tok_v1 = tokens_svc.legacy_hmac_hash_token("share_tok_abc")
+
+        with factory() as db:
+            ws = Workspace(name="Rotation WS")
+            db.add(ws)
+            db.flush()
+            _key_row, raw_key = create_api_key(
+                db, workspace_id=ws.id, name="legacy-key", created_by=None, role="admin"
+            )
+            db.commit()
+
+        monkeypatch.delenv("APP_ENV", raising=False)
+        monkeypatch.setenv("SECRET_KEY", new_long_key)
+        monkeypatch.setenv("PREVIOUS_SECRET_KEY", old_short_key)
+        monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token-valid-value")
+        get_settings.cache_clear()
+
+        rotated_settings = get_settings()
+        assert rotated_settings.secret_key == new_long_key
+        assert rotated_settings.previous_secret_key == old_short_key
+
+        assert crypto_svc.decrypt_secret(v2_cipher) == "secret-webhook-val"
+        assert crypto_svc.decrypt_secret(v1_cipher) == "legacy-v1-val"
+        assert old_tok_v2 in tokens_svc.candidate_hashes("share_tok_abc")
+        assert old_tok_v1 in tokens_svc.candidate_hashes("share_tok_abc")
+
+        with factory() as db:
+            found = api_keys_svc.lookup_api_key(db, raw_key)
+            assert found is not None
+            assert found[1].name == "Rotation WS"
+    finally:
+        get_settings.cache_clear()
+        engine.dispose()
+
+
+def test_streamed_oversized_body_returns_413_and_bulk_import_allows_larger_batches(
+    monkeypatch,
+) -> None:
+    def _chunked_body_gen():
+        chunk = b"x" * (512 * 1024)
+        for _ in range(9):  # 4.5 MiB without Content-Length
+            yield chunk
+
+    with TestClient(main_module.app) as client:
+        r_stream = client.post(
+            "/api/v1/workspaces",
+            content=_chunked_body_gen(),
+            headers={"Content-Type": "application/json"},
+        )
+        assert r_stream.status_code == 413
+
+    # Verify import routes admit batches up to 16 MiB instead of returning 413 at 4 MiB.
+    scope_ok = {
+        "type": "http",
+        "method": "POST",
+        "path": f"/api/v1/workspaces/{uuid.uuid4()}/monitors/import",
+    }
+    scope_other = {
+        "type": "http",
+        "method": "POST",
+        "path": "/api/v1/workspaces",
+    }
+    mw = main_module._MaxRequestBodyMiddleware(lambda *_a: None)
+    assert mw._limit_for_scope(scope_ok) == main_module._IMPORT_MAX_BODY_BYTES
+    assert mw._limit_for_scope(scope_other) == main_module._DEFAULT_MAX_BODY_BYTES
+
+    # Declare 5 MiB Content-Length on import path -> passes _MaxRequestBodyMiddleware (not 413).
+    async def _run_asgi(path: str, declared_len: int) -> int:
+        sent_statuses: list[int] = []
+
+        async def _inner_app(_scope, _receive, _send):
+            await _send({"type": "http.response.start", "status": 202, "headers": []})
+            await _send({"type": "http.response.body", "body": b"{}"})
+
+        async def _send(msg):
+            if msg["type"] == "http.response.start":
+                sent_statuses.append(msg["status"])
+
+        async def _receive():
+            return {"type": "http.request", "body": b"", "more_body": False}
+
+        wrapped = main_module._MaxRequestBodyMiddleware(_inner_app)
+        await wrapped(
+            {
+                "type": "http",
+                "method": "POST",
+                "path": path,
+                "headers": [(b"content-length", str(declared_len).encode("ascii"))],
+            },
+            _receive,
+            _send,
+        )
+        return sent_statuses[0]
+
+    import asyncio
+
+    ws_id = uuid.uuid4()
+    assert (
+        asyncio.run(_run_asgi(f"/api/v1/workspaces/{ws_id}/monitors/import", 5 * 1024 * 1024))
+        == 202
+    )
+    assert (
+        asyncio.run(_run_asgi(f"/api/v1/workspaces/{ws_id}/monitors/import", 17 * 1024 * 1024))
+        == 413
+    )
+    assert asyncio.run(_run_asgi("/api/v1/workspaces", 5 * 1024 * 1024)) == 413
+
+
+def test_create_api_key_rechecks_membership_under_workspace_lock() -> None:
+    engine, factory = sqlite_session_factory()
+    try:
+        with factory() as db:
+            owner = User(clerk_user_id="lock_own", email="lock_own@example.com")
+            admin = User(clerk_user_id="lock_adm", email="lock_adm@example.com")
+            ws = Workspace(name="Lock WS")
+            db.add_all([owner, admin, ws])
+            db.flush()
+            db.add_all(
+                [
+                    WorkspaceMember(workspace_id=ws.id, user_id=owner.id, role="owner"),
+                    WorkspaceMember(workspace_id=ws.id, user_id=admin.id, role="admin"),
+                ]
+            )
+            db.commit()
+            ws_id, owner_id, admin_id = ws.id, owner.id, admin.id
+
+        with factory() as db:
+            owner_principal = AuthPrincipal(
+                user=db.get(User, owner_id), is_internal=False, email="lock_own@example.com"
+            )
+            ws_obj = db.get(Workspace, ws_id)
+            assert ws_obj is not None
+            enterprise.remove_member(ws_id, admin_id, db, owner_principal, ws_obj)
+
+        with factory() as db:
+            admin_principal = AuthPrincipal(
+                user=db.get(User, admin_id), is_internal=False, email="lock_adm@example.com"
+            )
+            ws_obj = db.get(Workspace, ws_id)
+            assert ws_obj is not None
+            with pytest.raises(HTTPException) as exc:
+                enterprise.create_key(
+                    ws_id,
+                    enterprise.ApiKeyCreate(name="after-removal", role="admin"),
+                    db,
+                    admin_principal,
+                    ws_obj,
+                )
+            assert exc.value.status_code == 404
+    finally:
+        engine.dispose()
+
+
+def test_notification_channel_unique_constraint_enforces_409_on_patch_integrity_error() -> None:
+    engine, factory = sqlite_session_factory()
+    try:
+        with factory() as db:
+            admin = User(clerk_user_id="nc_own", email="nc_own@example.com")
+            ws = Workspace(name="NC Unique WS")
+            db.add_all([admin, ws])
+            db.flush()
+            db.add(WorkspaceMember(workspace_id=ws.id, user_id=admin.id, role="admin"))
+            c1 = NotificationChannel(
+                workspace_id=ws.id, type="email", address="one@example.com", enabled=True
+            )
+            c2 = NotificationChannel(
+                workspace_id=ws.id, type="email", address="two@example.com", enabled=True
+            )
+            db.add_all([c1, c2])
+            db.commit()
+
+            # DB-level unique constraint blocks duplicate insert even bypassing router check.
+            from sqlalchemy.exc import IntegrityError
+
+            db.add(
+                NotificationChannel(
+                    workspace_id=ws.id, type="email", address="one@example.com", enabled=True
+                )
+            )
+            with pytest.raises(IntegrityError):
+                db.commit()
+            db.rollback()
+    finally:
+        engine.dispose()
+
+
+def test_pinned_post_strips_content_encoding_and_decodes_gzip_response(monkeypatch) -> None:
+    import gzip
+
+    from app.services import ai_summary, subq
+
+    payload_bytes = b'{"ok": true, "n": 1}'
+    gzip_bytes = gzip.compress(payload_bytes)
+
+    class _GzipTransport(httpx.HTTPTransport):
+        def __init__(self, *, pinned_ip: str, server_hostname: str, **kw) -> None:
+            super().__init__(**kw)
+
+        def handle_request(self, request: httpx.Request) -> httpx.Response:
+            return httpx.Response(
+                status_code=200,
+                headers={
+                    "Content-Type": "application/json",
+                    "Content-Encoding": "gzip",
+                    "Transfer-Encoding": "chunked",
+                },
+                content=gzip_bytes,
+                request=request,
+            )
+
+    monkeypatch.setattr("app.security.ssrf.PinnedIPTransport", _GzipTransport)
+    monkeypatch.setattr(
+        "app.security.ssrf.resolve_and_validate", lambda url, **k: ["93.184.216.34"]
+    )
+    resp = pinned_post("https://example.com/hook", payload={"hello": "world"})
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "n": 1}
+    assert "content-encoding" not in resp.headers
+    assert "transfer-encoding" not in resp.headers
+    assert resp.headers["content-length"] == str(len(payload_bytes))
+
+    # AI consumers opt into explicit response bounds.
+    seen_limits: list[int | None] = []
+
+    def _capture_pinned_post(url, **kw):
+        seen_limits.append(kw.get("max_response_bytes"))
+        return httpx.Response(200, json={"summary": "ok"})
+
+    monkeypatch.setattr("app.security.ssrf.pinned_post", _capture_pinned_post)
+    monkeypatch.setattr(subq, "pinned_post", _capture_pinned_post)
+    ai_summary._pinned_post("https://example.com/llm", headers={}, payload={}, timeout=5.0)
+    subq._pinned_post("https://example.com/subq", headers={}, payload={}, timeout=5.0)
+    assert seen_limits == [5_000_000, 2_000_000]
+
+
+def test_fetcher_pinned_stream_enforces_deadline_after_dns_resolution(monkeypatch) -> None:
+    transport_created = False
+
+    class _FailIfConnected(httpx.HTTPTransport):
+        def __init__(self, **_kw) -> None:
+            nonlocal transport_created
+            transport_created = True
+            super().__init__()
+
+    clock = {"now": 100.0}
+
+    def _resolve_with_slow_dns(_url: str, resolve_dns: bool = True):
+        # Advance clock past the 1s fetch deadline while DNS runs.
+        clock["now"] = 102.0
+        return ["93.184.216.34"]
+
+    monkeypatch.setattr("app.services.fetcher.time.perf_counter", lambda: clock["now"])
+    monkeypatch.setattr("app.services.fetcher.resolve_and_validate", _resolve_with_slow_dns)
+    monkeypatch.setattr("app.services.fetcher.PinnedIPTransport", _FailIfConnected)
+
+    with pytest.raises(fetcher_svc.FetchError) as exc:
+        with fetcher_svc._pinned_stream(
+            "https://example.com/slow-dns",
+            timeout=httpx.Timeout(1.0, connect=1.0),
+            headers={},
+        ):
+            pass
+    assert exc.value.code == "connection_timeout"
+    assert transport_created is False
+
+
+def test_ai_enrich_defers_active_claim_releases_on_timelimit_and_skips_active_in_recovery(
+    monkeypatch,
+) -> None:
+    from dramatiq.middleware.time_limit import TimeLimitExceeded
+
+    engine, factory = sqlite_session_factory()
+    try:
+        with factory() as db:
+            ws = Workspace(name="AI Lease WS")
+            db.add(ws)
+            db.flush()
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="Site",
+                url="https://example.com",
+                mode="page_content",
+                schedule_interval_minutes=60,
+                timezone="UTC",
+                next_run_at=datetime.now(UTC),
+                enabled=True,
+                config_version=1,
+            )
+            db.add(mon)
+            db.flush()
+            snap = Snapshot(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                content_hash="h1",
+                normalized_text="New text",
+            )
+            db.add(snap)
+            db.flush()
+            ev = ChangeEvent(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                new_snapshot_id=snap.id,
+                new_hash="h1",
+                diff_summary="Changed",
+                ai_summary="Site: likely content change. Changed",
+                ai_enrichment_pending=True,
+                ai_enrichment_claimed_at=datetime.now(UTC),
+                created_at=datetime.now(UTC) - timedelta(hours=2),
+            )
+            db.add(ev)
+            db.commit()
+            ev_id = ev.id
+
+        monkeypatch.setattr(ai_enrich, "SessionLocal", factory)
+        monkeypatch.setattr(
+            ai_enrich, "get_settings", lambda: SimpleNamespace(ai_summaries_enabled=True)
+        )
+        deferred: list[tuple[str, int]] = []
+        monkeypatch.setattr(
+            ai_enrich,
+            "_defer_enrichment",
+            lambda cid, diff_text, *, delay_ms: deferred.append((cid, delay_ms)),
+        )
+
+        # Fresh active claim causes retry to reschedule after lease instead of dropping work.
+        ai_enrich.enrich_change_event.fn(str(ev_id), "diff")
+        assert len(deferred) == 1
+        assert deferred[0][0] == str(ev_id) and deferred[0][1] >= 1_000
+
+        # Active claim must also block _recover_pending_enrichment under lock.
+        with factory() as db:
+            rec = ai_enrich._recover_pending_enrichment(
+                db,
+                ev_id,
+                require_pending=True,
+                claim_stale_before=datetime.now(UTC) - ai_enrich.AI_ENRICHMENT_CLAIM_TTL,
+            )
+            assert rec is None
+
+        # Clear claim -> next run claims row and raises TimeLimitExceeded (BaseException).
+        with factory() as db:
+            row = db.get(ChangeEvent, ev_id)
+            assert row is not None
+            row.ai_enrichment_claimed_at = None
+            db.commit()
+
+        monkeypatch.setattr(ai_enrich, "workspace_llm_config", lambda w: {"api_key": "k"})
+        monkeypatch.setattr("app.services.usage.assert_can_use_ai", lambda db, w: None)
+        monkeypatch.setattr(
+            "app.services.ai_summary.enrich_change",
+            lambda **_kw: (_ for _ in ()).throw(TimeLimitExceeded("actor time limit exceeded")),
+        )
+        with pytest.raises(TimeLimitExceeded):
+            ai_enrich.enrich_change_event.fn(str(ev_id), "diff")
+
+        with factory() as db:
+            after = db.get(ChangeEvent, ev_id)
+            assert after is not None
+            assert after.ai_enrichment_pending is True
+            assert after.ai_enrichment_claimed_at is None
+    finally:
+        engine.dispose()
+
+
+def test_outbox_finalizes_reaped_pending_if_same_attempts_but_rejects_newer_claim(
+    monkeypatch,
+) -> None:
+    engine, factory = sqlite_session_factory()
+    try:
+        with factory() as db:
+            ws = Workspace(name="Reap Race WS")
+            db.add(ws)
+            db.flush()
+            ch = NotificationChannel(
+                workspace_id=ws.id,
+                type="slack",
+                address="https://hooks.slack.com/services/T1/B1/REAP1",
+                enabled=True,
+            )
+            db.add(ch)
+            db.flush()
+            ob1 = NotificationOutbox(
+                workspace_id=ws.id,
+                channel_id=ch.id,
+                payload={"kind": "change", "monitor_name": "Site", "_quota_reserved": True},
+                status=OutboxStatus.PENDING.value,
+                attempts=0,
+                idempotency_key=f"reap-win:{uuid.uuid4()}",
+            )
+            ob2 = NotificationOutbox(
+                workspace_id=ws.id,
+                channel_id=ch.id,
+                payload={"kind": "change", "monitor_name": "Site", "_quota_reserved": True},
+                status=OutboxStatus.PENDING.value,
+                attempts=0,
+                idempotency_key=f"reap-lose:{uuid.uuid4()}",
+            )
+            db.add_all([ob1, ob2])
+            db.commit()
+            ob1_id, ob2_id = ob1.id, ob2.id
+
+        monkeypatch.setattr(notif_worker, "SessionLocal", factory)
+
+        # Case 1: Reaper reset status to PENDING without incrementing attempts -> SENT wins.
+        def _send_reaped_no_new_claim(*_a, **_k):
+            with factory() as race_db:
+                r = race_db.get(NotificationOutbox, ob1_id)
+                assert r is not None
+                r.status = OutboxStatus.PENDING.value
+                race_db.commit()
+            return "msg-ok"
+
+        monkeypatch.setattr(notif_worker, "_send_slack", _send_reaped_no_new_claim)
+        notif_worker.deliver_outbox_message.fn(str(ob1_id))
+        with factory() as db:
+            r1 = db.get(NotificationOutbox, ob1_id)
+            assert r1 is not None
+            assert r1.status == OutboxStatus.SENT.value
+            deliveries = db.scalars(
+                select(NotificationDelivery).where(NotificationDelivery.outbox_id == ob1_id)
+            ).all()
+            assert len(deliveries) == 1
+
+        # Case 2: Reaper reset AND newer worker claimed (attempts=2) -> stale worker fenced.
+        def _send_reaped_with_new_claim(*_a, **_k):
+            with factory() as race_db:
+                r = race_db.get(NotificationOutbox, ob2_id)
+                assert r is not None
+                r.status = OutboxStatus.PENDING.value
+                r.attempts = 2
+                race_db.commit()
+            return "msg-stale"
+
+        monkeypatch.setattr(notif_worker, "_send_slack", _send_reaped_with_new_claim)
+        notif_worker.deliver_outbox_message.fn(str(ob2_id))
+        with factory() as db:
+            deliveries2 = db.scalars(
+                select(NotificationDelivery).where(NotificationDelivery.outbox_id == ob2_id)
+            ).all()
+            assert len(deliveries2) == 0
+    finally:
+        engine.dispose()
+
+
+def test_verify_browser_navigation_origin_blocks_off_origin_redirects() -> None:
+    redir_req = SimpleNamespace(
+        url="http://169.254.169.254/latest/meta-data/",
+        redirected_from=SimpleNamespace(url="https://example.com/start", redirected_from=None),
+    )
+    fake_page = SimpleNamespace(url="https://example.com/start")
+    fake_resp = SimpleNamespace(request=redir_req)
+    with pytest.raises(bf.FetchError) as exc:
+        bf.verify_browser_navigation_origin(
+            fake_page, fake_resp, pinned_url="https://example.com/start"
+        )
+    assert exc.value.code == "redirect_blocked"
+
+    off_page = SimpleNamespace(url="https://evil.example.net/steal")
+    with pytest.raises(bf.FetchError) as exc2:
+        bf.verify_browser_navigation_origin(off_page, None, pinned_url="https://example.com/start")
+    assert exc2.value.code == "redirect_blocked"

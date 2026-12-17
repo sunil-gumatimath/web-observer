@@ -305,10 +305,28 @@ def _read_bounded_stream_response(
             )
         chunks.append(chunk)
         total += len(chunk)
+    body = b"".join(chunks)
+    # iter_bytes() yields already-decoded bytes; strip Content-Encoding and
+    # Transfer-Encoding so httpx.Response does not attempt a second decode, and
+    # set Content-Length to the decoded byte length.
+    raw_headers = (
+        resp.headers.raw
+        if hasattr(resp.headers, "raw")
+        else [
+            (str(k).encode("latin-1"), str(v).encode("latin-1"))
+            for k, v in dict(resp.headers).items()
+        ]
+    )
+    clean_headers = [
+        (k, v)
+        for k, v in raw_headers
+        if k.lower() not in (b"content-encoding", b"content-length", b"transfer-encoding")
+    ]
+    clean_headers.append((b"content-length", str(len(body)).encode("ascii")))
     return httpx.Response(
         status_code=resp.status_code,
-        headers=resp.headers,
-        content=b"".join(chunks),
+        headers=clean_headers,
+        content=body,
         request=resp.request,
     )
 

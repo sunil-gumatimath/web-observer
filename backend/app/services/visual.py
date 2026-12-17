@@ -25,6 +25,7 @@ from app.services.browser_fetch import (
     open_stealth_browser_page,
     playwright_exec_mode,
     run_playwright_job,
+    verify_browser_navigation_origin,
 )
 from app.services.fetcher import FetchError, FetchResult, detect_bot_challenge
 
@@ -402,6 +403,7 @@ def _capture_screenshot_inline(
                 response = page.goto(
                     validated.url, wait_until="domcontentloaded", timeout=timeout_ms
                 )
+                verify_browser_navigation_origin(page, response, pinned_url=validated.url)
                 try:
                     page.wait_for_load_state("networkidle", timeout=min(20_000, timeout_ms))
                 except PlaywrightTimeout:

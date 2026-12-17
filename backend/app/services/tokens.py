@@ -28,8 +28,8 @@ _LEGACY_SCHEME_PREFIX = "v1$"
 _TOKEN_PURPOSE = b"web-observer:hmac:share-invite-tokens:v2"
 
 
-def _hmac_key() -> bytes:
-    return derive_purpose_key(_TOKEN_PURPOSE)
+def _hmac_key(secret_key: str | None = None) -> bytes:
+    return derive_purpose_key(_TOKEN_PURPOSE, secret_key=secret_key)
 
 
 def new_token(*, prefix: str = "") -> tuple[str, str, str]:
@@ -45,19 +45,20 @@ def new_token(*, prefix: str = "") -> tuple[str, str, str]:
     return token, hash_token(token), token[:HASH_PREFIX_LEN]
 
 
-def hash_token(token: str) -> str:
+def hash_token(token: str, *, secret_key: str | None = None) -> str:
     """Hash a token for storage (HMAC-SHA-256 over a purpose key, v2 scheme)."""
-    digest = hmac.new(_hmac_key(), token.encode("utf-8"), hashlib.sha256).hexdigest()
+    digest = hmac.new(
+        _hmac_key(secret_key=secret_key), token.encode("utf-8"), hashlib.sha256
+    ).hexdigest()
     return f"{SCHEME_PREFIX}{digest}"
 
 
-def legacy_hmac_hash_token(token: str) -> str:
+def legacy_hmac_hash_token(token: str, *, secret_key: str | None = None) -> str:
     """``v1$`` HMAC keyed directly by SECRET_KEY (pre-HKDF scheme)."""
     from app.config import get_settings
 
-    digest = hmac.new(
-        get_settings().secret_key.encode("utf-8"), token.encode("utf-8"), hashlib.sha256
-    ).hexdigest()
+    resolved = get_settings().secret_key if secret_key is None else secret_key
+    digest = hmac.new(resolved.encode("utf-8"), token.encode("utf-8"), hashlib.sha256).hexdigest()
     return f"{_LEGACY_SCHEME_PREFIX}{digest}"
 
 
@@ -67,5 +68,18 @@ def legacy_hash_token(token: str) -> str:
 
 
 def candidate_hashes(token: str) -> list[str]:
-    """All stored-hash forms a presented token may match (new + legacy)."""
-    return [hash_token(token), legacy_hmac_hash_token(token), legacy_hash_token(token)]
+    """All stored-hash forms a presented token may match (new, rotated, legacy)."""
+    from app.config import get_settings
+
+    hashes = [hash_token(token), legacy_hmac_hash_token(token)]
+    settings = get_settings()
+    prev = (settings.previous_secret_key or "").strip()
+    if prev and prev != settings.secret_key:
+        hashes.extend(
+            [
+                hash_token(token, secret_key=prev),
+                legacy_hmac_hash_token(token, secret_key=prev),
+            ]
+        )
+    hashes.append(legacy_hash_token(token))
+    return hashes

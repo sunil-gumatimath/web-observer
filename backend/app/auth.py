@@ -123,6 +123,10 @@ def verify_clerk_token(token: str, settings: Settings) -> dict[str, Any]:
         client = _get_jwks_client(settings)
         try:
             signing_key = client.get_signing_key_from_jwt(token)
+        except jwt.PyJWKClientConnectionError:
+            # Never poison the negative-kid cache on transient JWKS fetch/network
+            # errors so retries can succeed immediately once the provider recovers.
+            raise
         except jwt.PyJWKClientError as exc:
             _record_negative_kid(settings.clerk_jwks_url, kid)
             raise exc

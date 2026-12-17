@@ -9,6 +9,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from pydantic import ValidationError
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.auth import (
@@ -172,7 +173,31 @@ def create_notification_channel(
         resource_id=audit_id,
         meta=audit_meta,
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        existing = db.scalar(
+            select(NotificationChannel).where(
+                NotificationChannel.workspace_id == workspace_id,
+                NotificationChannel.type == body.type,
+                NotificationChannel.address == str(body.address),
+            )
+        )
+        if existing is None:
+            raise
+        existing.enabled = body.enabled
+        channel = existing
+        write_audit(
+            db,
+            workspace_id=workspace_id,
+            principal=principal,
+            action="notification_channel.updated",
+            resource_type="notification_channel",
+            resource_id=str(existing.id),
+            meta={"type": body.type, "enabled": body.enabled},
+        )
+        db.commit()
     db.refresh(channel)
     return channel
 
@@ -221,7 +246,14 @@ def update_notification_channel(
         resource_id=str(channel_id),
         meta={"type": channel_type, "fields": sorted(data.keys())},
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="Notification channel with this address already exists",
+        ) from exc
     db.refresh(channel)
     return channel
 

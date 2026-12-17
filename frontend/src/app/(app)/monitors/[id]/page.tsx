@@ -125,6 +125,7 @@ function MonitorDetailInner() {
 	const [shareMsg, setShareMsg] = useState<string | null>(null);
 	const [shareNowMs, setShareNowMs] = useState<number>(() => Date.now());
 	const [canRevokeShareLinks, setCanRevokeShareLinks] = useState<boolean>(true);
+	const [canCreateShareLinks, setCanCreateShareLinks] = useState<boolean>(true);
 
 	const [pollSlow, setPollSlow] = useState(false);
 	const [pollTimedOut, setPollTimedOut] = useState(false);
@@ -221,13 +222,22 @@ function MonitorDetailInner() {
 			Promise.all([api.me(), api.listMembers(workspaceId)])
 				.then(([me, members]) => {
 					if (cancelled) return;
-					const wsRole = members.find((m) => m.user_id === me.id)?.role;
+					if (me?.is_internal) {
+						setCanRevokeShareLinks(true);
+						setCanCreateShareLinks(true);
+						return;
+					}
+					const wsRole = Array.isArray(members)
+						? members.find((m) => m.user_id === me?.id)?.role
+						: undefined;
 					if (wsRole) {
-						setCanRevokeShareLinks(wsRole === "owner" || wsRole === "admin");
+						const isAdmin = wsRole === "owner" || wsRole === "admin";
+						setCanRevokeShareLinks(isAdmin);
+						setCanCreateShareLinks(isAdmin);
 					}
 				})
 				.catch(() => {
-					// Ignore; backend still enforces AdminWs on DELETE.
+					// Ignore; backend still enforces AdminWs on POST/DELETE.
 				});
 		}
 		return () => {
@@ -1078,27 +1088,33 @@ function MonitorDetailInner() {
 						</Button>
 					</div>
 
-					<div className="flex flex-wrap items-center gap-2">
-						<Select
-							aria-label="Share link expiration"
-							value={shareExpiresDays}
-							onChange={(e) => setShareExpiresDays(e.target.value)}
-							className="w-44"
-						>
-							<option value="">Never expires</option>
-							<option value="7">Expires in 7 days</option>
-							<option value="30">Expires in 30 days</option>
-							<option value="90">Expires in 90 days</option>
-						</Select>
-						<Button
-							type="button"
-							size="sm"
-							disabled={busy || shareBusy}
-							onClick={handleShare}
-						>
-							{shareBusy ? "Creating…" : "Create share link"}
-						</Button>
-					</div>
+					{canCreateShareLinks ? (
+						<div className="flex flex-wrap items-center gap-2">
+							<Select
+								aria-label="Share link expiration"
+								value={shareExpiresDays}
+								onChange={(e) => setShareExpiresDays(e.target.value)}
+								className="w-52"
+							>
+								<option value="">Expires in 30 days (default)</option>
+								<option value="7">Expires in 7 days</option>
+								<option value="30">Expires in 30 days</option>
+								<option value="90">Expires in 90 days</option>
+							</Select>
+							<Button
+								type="button"
+								size="sm"
+								disabled={busy || shareBusy}
+								onClick={handleShare}
+							>
+								{shareBusy ? "Creating…" : "Create share link"}
+							</Button>
+						</div>
+					) : (
+						<p className="text-xs text-[var(--ink-subtle)]">
+							Ask a workspace admin to create new public share links.
+						</p>
+					)}
 
 					{shareUrl ? (
 						<div className="rounded-[8px] border border-[color:color-mix(in_srgb,var(--semantic-success)_30%,transparent)] bg-[color:color-mix(in_srgb,var(--semantic-success)_5%,transparent)] p-3">

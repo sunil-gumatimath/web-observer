@@ -112,6 +112,29 @@ def install_browser_context_guards(
         page.on("popup", _close_popup)
 
 
+def verify_browser_navigation_origin(page: Any, response: Any, *, pinned_url: str) -> None:
+    """Fail closed if a browser navigation or redirect chain left *pinned_url*'s origin."""
+    hops: list[str] = []
+    req = getattr(response, "request", None) if response is not None else None
+    seen = 0
+    while req is not None and seen < 20:
+        raw_req_url = getattr(req, "url", None)
+        if isinstance(raw_req_url, str) and raw_req_url:
+            hops.append(raw_req_url)
+        req = getattr(req, "redirected_from", None)
+        seen += 1
+    raw_page_url = getattr(page, "url", None)
+    if isinstance(raw_page_url, str) and raw_page_url and raw_page_url != "about:blank":
+        hops.append(raw_page_url)
+    for hop in hops:
+        try:
+            if not is_same_browser_origin(hop, pinned_url):
+                raise FetchError("redirect_blocked", "Browser navigated outside pinned origin")
+            validate_url_for_fetch(hop, resolve_dns=False)
+        except SSRFError as exc:
+            raise FetchError("redirect_blocked", str(exc)) from exc
+
+
 def close_browser_quietly(context: Any, browser: Any) -> None:
     if context is not None:
         try:
@@ -227,6 +250,7 @@ def _fetch_url_browser_inline(
                     wait_until="domcontentloaded",
                     timeout=timeout_ms,
                 )
+                verify_browser_navigation_origin(page, response, pinned_url=validated.url)
                 try:
                     page.wait_for_load_state("networkidle", timeout=min(15_000, timeout_ms))
                 except PlaywrightTimeout:

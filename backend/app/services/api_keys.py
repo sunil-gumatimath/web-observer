@@ -25,14 +25,15 @@ _V2_PREFIX = "v2$"
 _API_KEY_PURPOSE = b"web-observer:hmac:api-keys:v2"
 
 
-def _v2_hash_key(raw: str) -> str:
-    return f"{_V2_PREFIX}{hmac.new(derive_purpose_key(_API_KEY_PURPOSE), raw.encode('utf-8'), hashlib.sha256).hexdigest()}"
+def _v2_hash_key(raw: str, *, secret_key: str | None = None) -> str:
+    purpose_key = derive_purpose_key(_API_KEY_PURPOSE, secret_key=secret_key)
+    return f"{_V2_PREFIX}{hmac.new(purpose_key, raw.encode('utf-8'), hashlib.sha256).hexdigest()}"
 
 
-def _v1_hash_key(raw: str) -> str:
-    settings = get_settings()
+def _v1_hash_key(raw: str, *, secret_key: str | None = None) -> str:
+    resolved = get_settings().secret_key if secret_key is None else secret_key
     return hmac.new(
-        settings.secret_key.encode("utf-8"),
+        resolved.encode("utf-8"),
         raw.encode("utf-8"),
         hashlib.sha256,
     ).hexdigest()
@@ -41,6 +42,14 @@ def _v1_hash_key(raw: str) -> str:
 def _hash_key(raw: str) -> str:
     """Hash a *new* key with the current (v2) scheme."""
     return _v2_hash_key(raw)
+
+
+def _candidate_hashes(raw: str) -> list[str]:
+    candidates = [_v2_hash_key(raw), _v1_hash_key(raw)]
+    prev = (get_settings().previous_secret_key or "").strip()
+    if prev and prev != get_settings().secret_key:
+        candidates.extend([_v2_hash_key(raw, secret_key=prev), _v1_hash_key(raw, secret_key=prev)])
+    return candidates
 
 
 def create_api_key(
@@ -69,11 +78,11 @@ def create_api_key(
 def lookup_api_key(db: Session, raw: str) -> tuple[ApiKey, Workspace, User | None] | None:
     if not raw.startswith("mtw_"):
         return None
-    # Candidate hashes cover the current (v2, HKDF-derived) scheme and the
-    # legacy SECRET_KEY-HMAC scheme, so pre-existing keys keep working.
+    # Candidate hashes cover the current (v2, HKDF-derived) scheme, legacy
+    # SECRET_KEY-HMAC, and optional PREVIOUS_SECRET_KEY during key rotation.
     row = db.scalar(
         select(ApiKey).where(
-            ApiKey.key_hash.in_([_v2_hash_key(raw), _v1_hash_key(raw)]),
+            ApiKey.key_hash.in_(_candidate_hashes(raw)),
             ApiKey.revoked_at.is_(None),
         )
     )

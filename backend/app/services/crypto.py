@@ -54,17 +54,29 @@ def _derive_hkdf_cached(secret_key: str, purpose: bytes) -> bytes | None:
     return hkdf.derive(secret_key.encode())
 
 
-def _hkdf_key(purpose: bytes) -> bytes | None:
+def _secret_keys() -> list[str]:
+    """Return active secret keys for verification/decryption (current first, optional previous)."""
+    settings = get_settings()
+    keys = [settings.secret_key]
+    prev = (settings.previous_secret_key or "").strip()
+    if prev and prev != settings.secret_key:
+        keys.append(prev)
+    return keys
+
+
+def _hkdf_key(purpose: bytes, *, secret_key: str | None = None) -> bytes | None:
     """32-byte HKDF-derived key for *purpose*, urlsafe-b64 encoded for Fernet.
 
     Returns None when the cryptography backend is unavailable (the v1 path in
     tests monkeypatches ``_fernet`` anyway; hashing purposes use
     :func:`derive_purpose_key` which has a fallback).
     """
-    return _derive_hkdf_cached(get_settings().secret_key, purpose)
+    return _derive_hkdf_cached(
+        get_settings().secret_key if secret_key is None else secret_key, purpose
+    )
 
 
-def derive_purpose_key(purpose: bytes) -> bytes:
+def derive_purpose_key(purpose: bytes, *, secret_key: str | None = None) -> bytes:
     """HKDF-derived 32-byte key for an HMAC purpose.
 
     Falls back to a domain-separated SHA-256 thunk when the cryptography
@@ -73,25 +85,27 @@ def derive_purpose_key(purpose: bytes) -> bytes:
     lacks the package — it must NOT be mixed with HKDF-derived hash values,
     which is why the scheme prefixes in api_keys/tokens distinguish versions).
     """
-    key = _hkdf_key(purpose)
+    resolved = get_settings().secret_key if secret_key is None else secret_key
+    key = _hkdf_key(purpose, secret_key=resolved)
     if key is not None:
         return key
-    digest = hashlib.sha256(b"fallback:" + purpose + b":" + get_settings().secret_key.encode())
+    digest = hashlib.sha256(b"fallback:" + purpose + b":" + resolved.encode())
     return digest.digest()
 
 
-def _v1_key() -> bytes:
+def _v1_key(secret_key: str | None = None) -> bytes:
     # Legacy derivation, kept byte-identical so enc:v1 rows keep decrypting.
-    digest = hashlib.sha256(get_settings().secret_key.encode()).digest()
+    resolved = get_settings().secret_key if secret_key is None else secret_key
+    digest = hashlib.sha256(resolved.encode()).digest()
     return base64.urlsafe_b64encode(digest)
 
 
-def _fernet() -> object | None:
+def _fernet_for(secret_key: str) -> object | None:
     try:
         from cryptography.fernet import Fernet  # type: ignore
     except ImportError:
         return None
-    key = _hkdf_key(_FERNET_PURPOSE)
+    key = _hkdf_key(_FERNET_PURPOSE, secret_key=secret_key)
     if key is None:
         # Fail closed rather than silently degrading to the legacy key for
         # NEW ciphertext: encryption must not produce material the reader
@@ -101,12 +115,20 @@ def _fernet() -> object | None:
     return Fernet(base64.urlsafe_b64encode(key))
 
 
-def _legacy_v1_fernet() -> object | None:
+def _fernet() -> object | None:
+    return _fernet_for(get_settings().secret_key)
+
+
+def _legacy_v1_fernet_for(secret_key: str) -> object | None:
     try:
         from cryptography.fernet import Fernet  # type: ignore
     except ImportError:
         return None
-    return Fernet(_v1_key())
+    return Fernet(_v1_key(secret_key))
+
+
+def _legacy_v1_fernet() -> object | None:
+    return _legacy_v1_fernet_for(get_settings().secret_key)
 
 
 def encrypt_secret(plaintext: str) -> str:
@@ -123,26 +145,34 @@ def decrypt_secret(value: str | None) -> str | None:
     if not value:
         return None
     if value.startswith(_V2_PREFIX):
-        f = _fernet()
-        if f is None:
-            return None
         raw = value[len(_V2_PREFIX) :]
-        try:
-            return f.decrypt(raw.encode()).decode()  # type: ignore[attr-defined]
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("decrypt_failed error=%s", exc)
-            return None
+        last_exc: Exception | None = None
+        for idx, secret_key in enumerate(_secret_keys()):
+            f = _fernet() if idx == 0 else _fernet_for(secret_key)
+            if f is None:
+                continue
+            try:
+                return f.decrypt(raw.encode()).decode()  # type: ignore[attr-defined]
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+        if last_exc is not None:
+            logger.warning("decrypt_failed error=%s", last_exc)
+        return None
     if value.startswith(_V1_PREFIX):
         # Legacy sha256(SECRET_KEY)-derived ciphertext: verify-only.
-        f = _legacy_v1_fernet()
-        if f is None:
-            return None
         raw = value[len(_V1_PREFIX) :]
-        try:
-            return f.decrypt(raw.encode()).decode()  # type: ignore[attr-defined]
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("decrypt_legacy_failed error=%s", exc)
-            return None
+        last_exc = None
+        for idx, secret_key in enumerate(_secret_keys()):
+            f = _legacy_v1_fernet() if idx == 0 else _legacy_v1_fernet_for(secret_key)
+            if f is None:
+                continue
+            try:
+                return f.decrypt(raw.encode()).decode()  # type: ignore[attr-defined]
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+        if last_exc is not None:
+            logger.warning("decrypt_legacy_failed error=%s", last_exc)
+        return None
     # Legacy plaintext rows pre-dating encryption-at-rest stay readable.
     # Dual-read only: new writes always go through encrypt_secret, and
     # legacy values are re-encrypted on next write (model validator).

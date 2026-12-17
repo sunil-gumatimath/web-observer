@@ -120,16 +120,22 @@ def deliver_outbox_message(outbox_id: str) -> None:
         # Reload the claimed fields (ORM copy is stale after the bulk UPDATE).
         db.refresh(outbox)
 
-        def _finish_outbox(**values: object) -> bool:
-            # Fence every post-claim transition on (status == PROCESSING and
-            # attempts == claimed_attempts) so a resumed worker can never
-            # overwrite a row already reaped/retried/completed by another worker.
+        def _finish_outbox(*, allow_reaped_pending: bool = False, **values: object) -> bool:
+            # Fence every post-claim transition on attempts == claimed_attempts
+            # (and status == PROCESSING, or PENDING only when recording a
+            # confirmed delivery receipt after a reaper reset without a newer
+            # claim) so a resumed worker can never overwrite another attempt.
+            allowed_statuses = (
+                (OutboxStatus.PROCESSING.value, OutboxStatus.PENDING.value)
+                if allow_reaped_pending
+                else (OutboxStatus.PROCESSING.value,)
+            )
             # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
             res = db.execute(
                 sa_update(NotificationOutbox)
                 .where(
                     NotificationOutbox.id == outbox.id,
-                    NotificationOutbox.status == OutboxStatus.PROCESSING.value,
+                    NotificationOutbox.status.in_(allowed_statuses),
                     NotificationOutbox.attempts == claimed_attempts,
                 )
                 .values(updated_at=datetime.now(UTC), **values)
@@ -247,7 +253,11 @@ def deliver_outbox_message(outbox_id: str) -> None:
                     from_addr_override=ws_from,
                 )
 
-            if not _finish_outbox(status=OutboxStatus.SENT.value, last_error=None):
+            if not _finish_outbox(
+                allow_reaped_pending=True,
+                status=OutboxStatus.SENT.value,
+                last_error=None,
+            ):
                 db.rollback()
                 logger.warning(
                     "notification_sent_fence_lost outbox_id=%s claimed_attempts=%d",

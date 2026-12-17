@@ -306,9 +306,14 @@ Staging/production are not configured (hosting config removed).
 ## 9. Release basics
 
 - Migrations via Alembic (`alembic upgrade head`), the schema's only source of truth
-  (head revision: `028_quota_reserved_and_ai_claim`); container startup applies
+  (head revision: `029_notification_channel_unique`); container startup applies
   pending migrations automatically under a Postgres advisory lock unless
   `WEB_OBSERVER_SKIP_MIGRATIONS=true` is set
+- Outside development (`APP_ENV` != `development`/`dev`/`local`/`test`/`testing`),
+  `SECRET_KEY` must be at least `32` characters. When rotating an existing shorter
+  `SECRET_KEY`, set the previous key in `PREVIOUS_SECRET_KEY` while rolling out the
+  new key so existing encrypted BYO credentials, API keys, and invite/share links
+  continue verifying until re-encrypted/re-issued.
 - Health/readiness probes (`/health`, `/ready` — checks DB connectivity and,
   outside dev/test, verifies `alembic_version` is at head)
 - Prometheus metrics (`/metrics`, rate limited to 30/minute, cached for 30s):

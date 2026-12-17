@@ -85,7 +85,11 @@ def _get_pre_auth_limiter() -> FixedWindowRateLimiter:
             return _pre_auth_memory_limiter
         if _pre_auth_redis_limiter is None or _pre_auth_redis_uri != uri:
             try:
-                _pre_auth_redis_limiter = FixedWindowRateLimiter(storage_from_string(uri))
+                opts: dict[str, float] = {}
+                if uri.lower().startswith(("redis://", "rediss://", "redis+unix://")):
+                    opts["socket_connect_timeout"] = 0.5
+                    opts["socket_timeout"] = 0.5
+                _pre_auth_redis_limiter = FixedWindowRateLimiter(storage_from_string(uri, **opts))
                 _pre_auth_redis_uri = uri
             except Exception as exc:  # noqa: BLE001
                 logger.debug("pre_auth_redis_init_failed error=%s", exc)

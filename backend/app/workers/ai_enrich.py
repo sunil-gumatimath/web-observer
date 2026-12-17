@@ -9,6 +9,7 @@ ChangeEvent in-place and then queues notifications (respecting is_noise).
 
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 import uuid
@@ -59,24 +60,58 @@ AI_ENRICHMENT_RECOVERY_BATCH_SIZE = 100
 AI_ENRICHMENT_CLAIM_TTL = timedelta(minutes=5)
 
 
+def _as_utc(dt: datetime | None) -> datetime | None:
+    if dt is None:
+        return None
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _defer_enrichment(
+    change_event_id: str,
+    diff_text: str | None,
+    *,
+    delay_ms: int,
+) -> None:
+    """Re-enqueue enrichment after an active lease expires without burning retries."""
+    try:
+        enrich_change_event.send_with_options(
+            args=(change_event_id, diff_text),
+            delay=delay_ms,
+        )
+    except Exception as exc:  # noqa: BLE001 - recovery sweep catches broker failures
+        logger.debug(
+            "ai_enrich_defer_failed change_id=%s delay_ms=%d error=%s",
+            change_event_id,
+            delay_ms,
+            exc,
+        )
+
+
 def _recover_pending_enrichment(
     db,
     change_event_id: uuid.UUID,
     diff_text: str | None = None,
     *,
     require_pending: bool = False,
+    claim_stale_before: datetime | None = None,
 ) -> tuple[list[uuid.UUID], list[uuid.UUID]] | None:
     change = db.scalar(
         select(ChangeEvent).where(ChangeEvent.id == change_event_id).with_for_update()
     )
     if change is None or (require_pending and not change.ai_enrichment_pending):
         return None
+    if claim_stale_before is not None:
+        active_claim = _as_utc(getattr(change, "ai_enrichment_claimed_at", None))
+        if active_claim is not None and active_claim > claim_stale_before:
+            return None
     monitor = db.get(Monitor, change.monitor_id)
     if monitor is None:
         return None
     if change.is_noise:
         if getattr(change, "ai_enrichment_pending", False):
             change.ai_enrichment_pending = False
+            if hasattr(change, "ai_enrichment_claimed_at"):
+                change.ai_enrichment_claimed_at = None
             return [], []
         return None
 
@@ -90,6 +125,8 @@ def _recover_pending_enrichment(
     if existing is not None:
         if getattr(change, "ai_enrichment_pending", False):
             change.ai_enrichment_pending = False
+            if hasattr(change, "ai_enrichment_claimed_at"):
+                change.ai_enrichment_claimed_at = None
             return [], []
         return None
 
@@ -164,11 +201,23 @@ def recover_stale_ai_enrichments(db, now: datetime | None = None) -> int:
         .limit(AI_ENRICHMENT_RECOVERY_BATCH_SIZE)
     ).all()
 
+    supports_claim_check = (
+        "claim_stale_before" in inspect.signature(_recover_pending_enrichment).parameters
+    )
     recovered = 0
     for change_id in stale_change_ids:
         try:
             with db.begin_nested():
-                notifications = _recover_pending_enrichment(db, change_id, require_pending=True)
+                notifications = (
+                    _recover_pending_enrichment(
+                        db,
+                        change_id,
+                        require_pending=True,
+                        claim_stale_before=claim_stale_before,
+                    )
+                    if supports_claim_check
+                    else _recover_pending_enrichment(db, change_id, require_pending=True)
+                )
             if notifications is None:
                 continue
             db.commit()
@@ -281,8 +330,38 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
         )
         db.commit()
         if getattr(claim_res, "rowcount", 0) != 1:
+            state_row = (
+                db.execute(
+                    select(
+                        ChangeEvent.ai_enrichment_pending,
+                        ChangeEvent.is_noise,
+                        ChangeEvent.ai_enrichment_claimed_at,
+                    ).where(ChangeEvent.id == change.id)
+                ).first()
+                if hasattr(db, "get_bind")
+                else (
+                    getattr(change, "ai_enrichment_pending", False),
+                    getattr(change, "is_noise", False),
+                    getattr(change, "ai_enrichment_claimed_at", None),
+                )
+            )
+            if state_row is not None:
+                still_pending, is_noise_now, active_claim = state_row
+                claimed_utc = _as_utc(active_claim)
+                if still_pending and not is_noise_now and claimed_utc is not None:
+                    remaining_ms = int(
+                        (
+                            (claimed_utc + AI_ENRICHMENT_CLAIM_TTL) - datetime.now(UTC)
+                        ).total_seconds()
+                        * 1000
+                    )
+                    max_delay_ms = int(AI_ENRICHMENT_CLAIM_TTL.total_seconds() * 1000) + 5_000
+                    delay_ms = max(1_000, min(remaining_ms + 1_000, max_delay_ms))
+                    _defer_enrichment(change_event_id, diff_text, delay_ms=delay_ms)
             logger.info("ai_enrich_claim_skipped change_id=%s", change_event_id)
             return
+
+        change_id_val = change.id
 
         def _release_claim_on_error() -> None:
             try:
@@ -290,7 +369,7 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
                 db.execute(
                     sa_update(ChangeEvent)
                     .where(
-                        ChangeEvent.id == change.id,
+                        ChangeEvent.id == change_id_val,
                         ChangeEvent.ai_enrichment_pending.is_(True),
                         ChangeEvent.ai_enrichment_claimed_at == claim_ts,
                     )
@@ -395,6 +474,22 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
                 semantic_trigger=getattr(monitor, "semantic_trigger", None),
             )
 
+            if hasattr(db, "get_bind"):
+                locked = db.scalar(
+                    select(ChangeEvent).where(ChangeEvent.id == change.id).with_for_update()
+                )
+                if (
+                    locked is None
+                    or not getattr(locked, "ai_enrichment_pending", False)
+                    or getattr(locked, "is_noise", False)
+                    or _as_utc(getattr(locked, "ai_enrichment_claimed_at", None))
+                    != _as_utc(claim_ts)
+                ):
+                    db.rollback()
+                    logger.warning("ai_enrich_commit_fence_lost change_id=%s", change_event_id)
+                    return
+                change = locked
+
             # Update ChangeEvent
             change.ai_summary = enrichment.summary
             change.ai_enrichment_pending = False
@@ -471,10 +566,13 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
             )
             outbox_ids, webhook_ids = _queue_notifications(db, monitor, change, ctx)
             db.commit()
-        except Exception:  # noqa: BLE001
+        except BaseException as exc:  # noqa: BLE001 - also catch TimeLimitExceeded (BaseException)
             db.rollback()
             _release_claim_on_error()
-            logger.exception("ai_enrich_failed change_id=%s", change_event_id)
+            if isinstance(exc, Exception):
+                logger.exception("ai_enrich_failed change_id=%s", change_event_id)
+            else:
+                logger.warning("ai_enrich_interrupted change_id=%s exc=%r", change_event_id, exc)
             raise
 
         logger.info(
