@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urljoin, urlparse
@@ -256,8 +257,17 @@ def _stream_pinned_with_redirects(
     custom_keys: set[str] | None = None,
     auto_content_type: bool = False,
     reject_binary_content_type: bool = False,
+    redirect_validator: Callable[[str], bool] | None = None,
 ) -> tuple[str, int, dict[str, str], str, str | None, bytes, int]:
-    """Stream *current* through ``_pinned_stream`` with SSRF-validated redirects."""
+    """Stream *current* through ``_pinned_stream`` with SSRF-validated redirects.
+
+    ``redirect_validator``, when given, is consulted with each redirect
+    target *before* that hop is requested; returning False blocks the hop.
+    Callers with a stricter policy than SSRF validation (e.g. standard
+    ports only for cross-origin visual assets) use it so an intermediate
+    hop cannot smuggle the fetch somewhere the final-URL check would
+    only catch after the request was already made.
+    """
     redirects = 0
     connect_cap = (
         float(timeout.connect or 10.0)
@@ -304,6 +314,12 @@ def _stream_pinned_with_redirects(
                         current = validate_url_for_fetch(next_url, resolve_dns=True).url
                     except SSRFError as exc:
                         raise FetchError(exc.code, str(exc)) from exc
+                    if redirect_validator is not None and not redirect_validator(current):
+                        raise FetchError(
+                            "redirect_blocked",
+                            f"Redirect target blocked by caller policy: {current}",
+                            http_status=response.status_code,
+                        )
                     if response.status_code in (301, 302, 303) and active_method == "POST":
                         active_method = "GET"
                         active_body = None
@@ -378,6 +394,7 @@ def fetch_binary(
     timeout_seconds: int,
     max_response_bytes: int,
     extra_headers: dict[str, str] | None = None,
+    redirect_validator: Callable[[str], bool] | None = None,
 ) -> FetchResult:
     """Fetch arbitrary bytes (images etc.) with the same SSRF protection as ``fetch_url``."""
     try:
@@ -397,6 +414,7 @@ def fetch_binary(
             max_response_bytes=max_response_bytes,
             started=started,
             deadline=started + timeout_seconds,
+            redirect_validator=redirect_validator,
         )
     )
     return FetchResult(

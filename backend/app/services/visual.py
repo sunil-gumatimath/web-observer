@@ -245,6 +245,17 @@ def _is_standard_web_asset_port(url: str) -> bool:
         return False
 
 
+def _is_allowed_public_asset_url(url: str, pinned_url: str) -> bool:
+    """Cross-origin assets must use standard ports; the monitored origin may not.
+
+    A page served from a non-standard port (e.g. :8443) may load its own
+    assets directly, so a CDN redirect back to that exact origin is fine.
+    Every other origin is held to 80/443 — including each redirect hop,
+    not just the first request and the final URL.
+    """
+    return is_same_browser_origin(url, pinned_url) or _is_standard_web_asset_port(url)
+
+
 def _mask_ignore_selectors(page, ignore_selectors: list[str] | None) -> None:
     """Hide volatile DOM regions before taking a visual screenshot."""
     safe: list[str] = []
@@ -382,10 +393,13 @@ def _capture_screenshot_inline(
                                 req_url,
                                 timeout_seconds=4,
                                 max_response_bytes=2_000_000,
+                                redirect_validator=lambda hop_url: (
+                                    _is_allowed_public_asset_url(hop_url, validated.url)
+                                ),
                             )
                             ctype = res.content_type or "application/octet-stream"
                             final_res_url = res.final_url or req_url
-                            if not _is_standard_web_asset_port(final_res_url):
+                            if not _is_allowed_public_asset_url(final_res_url, validated.url):
                                 return route.abort()
                             asset_cache[final_res_url] = (res.status_code, res.content, ctype)
                             if (

@@ -186,6 +186,93 @@ def test_share_link_note_is_persisted_and_listed() -> None:
 
 
 # ---------------------------------------------------------------------------
+# #171: Alembic 030 backfills legacy NULL-expiry share links as expired
+# ---------------------------------------------------------------------------
+
+
+def test_migration_030_backfills_legacy_share_link_expiry() -> None:
+    mig_030 = _load_migration("030_expire_legacy_share_links.py")
+    eng = create_engine("sqlite://")
+    with eng.begin() as conn:
+        conn.execute(
+            text(
+                "CREATE TABLE share_links ("
+                "id TEXT PRIMARY KEY, created_at TIMESTAMP, expires_at TIMESTAMP)"
+            )
+        )
+        # Legacy permanent link: known creation time, NULL expiry.
+        conn.execute(
+            text(
+                "INSERT INTO share_links (id, created_at, expires_at) "
+                "VALUES ('legacy', '2026-01-01 00:00:00', NULL)"
+            )
+        )
+        # Legacy link with no creation time either.
+        conn.execute(
+            text("INSERT INTO share_links (id, created_at, expires_at) VALUES ('no-ts', NULL, NULL)")
+        )
+        # A live link must be left untouched.
+        conn.execute(
+            text(
+                "INSERT INTO share_links (id, created_at, expires_at) "
+                "VALUES ('live', '2026-01-01 00:00:00', '2999-01-01 00:00:00')"
+            )
+        )
+
+        orig_execute = mig_030.op.execute
+        orig_batch = mig_030.op.batch_alter_table
+        mig_030.op.execute = lambda stmt: conn.execute(stmt)  # type: ignore[assignment]
+        mig_030.op.batch_alter_table = lambda *a, **k: _null_batch_op()  # type: ignore[assignment]
+        try:
+            mig_030.upgrade()
+        finally:
+            mig_030.op.execute = orig_execute  # type: ignore[assignment]
+            mig_030.op.batch_alter_table = orig_batch  # type: ignore[assignment]
+
+        rows = {
+            row[0]: row[1]
+            for row in conn.execute(text("SELECT id, expires_at FROM share_links")).all()
+        }
+
+    eng.dispose()
+
+    def _as_dt(value: object) -> datetime:
+        assert value is not None, "backfilled expires_at must not be NULL"
+        if isinstance(value, datetime):
+            return value if value.tzinfo else value.replace(tzinfo=UTC)
+        return datetime.fromisoformat(str(value)).replace(tzinfo=UTC)
+
+    now = datetime.now(UTC)
+    # Backfilled from created_at: exactly the creation time, hence expired.
+    assert _as_dt(rows["legacy"]) == datetime(2026, 1, 1, tzinfo=UTC)
+    assert _as_dt(rows["legacy"]) <= now
+    # No created_at: backfilled to migration time, not the future.
+    assert _as_dt(rows["no-ts"]) <= now
+    # Live link untouched.
+    assert _as_dt(rows["live"]) == datetime(2999, 1, 1, tzinfo=UTC)
+
+    # The public share route treats the backfilled value as expired.
+    from app.routers.sharing import _is_expired
+
+    assert _is_expired(_as_dt(rows["legacy"]), now) is True
+    assert _is_expired(_as_dt(rows["no-ts"]), now) is True
+    assert _is_expired(_as_dt(rows["live"]), now) is False
+
+
+class _null_batch_op:
+    """Stand-in for alembic batch_alter_table (column nullability only)."""
+
+    def __enter__(self) -> _null_batch_op:
+        return self
+
+    def __exit__(self, *args: object) -> bool:
+        return False
+
+    def alter_column(self, *args: object, **kwargs: object) -> None:
+        return None
+
+
+# ---------------------------------------------------------------------------
 # #66, #67, #68: Populated PostgreSQL upgrade + downgrade round-trip
 # ---------------------------------------------------------------------------
 
@@ -298,6 +385,18 @@ def test_populated_database_upgrade_and_downgrade_round_trip() -> None:
             cfg.attributes["connection"] = conn
             command.upgrade(cfg, "head")
             conn.commit()
+
+        # #171: the legacy share link seeded with NULL expiry must have been
+        # backfilled by migration 030 to a non-NULL, already-expired value.
+        with mig_engine.connect() as conn:
+            backfilled = conn.execute(
+                sa.text("SELECT expires_at FROM share_links WHERE id = :id"),
+                {"id": sl_id},
+            ).scalar_one()
+            assert backfilled is not None
+            if backfilled.tzinfo is None:
+                backfilled = backfilled.replace(tzinfo=UTC)
+            assert backfilled <= datetime.now(UTC)
 
         # 3. Simulate retention purging run1 -> ce1 becomes detached (run_id IS NULL).
         # Also simulate an encrypted webhook secret (> 128 chars) for #68 guard check.

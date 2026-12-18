@@ -391,7 +391,7 @@ def test_visual_public_assets_fetches_cdn_and_blocks_private_ip(
 
     fetched_cdn: list[str] = []
 
-    def fake_fetch_binary(url: str, *, timeout_seconds: int, max_response_bytes: int):
+    def fake_fetch_binary(url: str, *, timeout_seconds: int, max_response_bytes: int, **kwargs):
         if "169.254.169.254" in url:
             raise FetchError("blocked_address", "metadata blocked")
         fetched_cdn.append(url)
@@ -437,7 +437,7 @@ def test_visual_public_asset_blocks_non_standard_port(
 
     fetched_cdn: list[str] = []
 
-    def fake_fetch_binary(url: str, *, timeout_seconds: int, max_response_bytes: int):
+    def fake_fetch_binary(url: str, *, timeout_seconds: int, max_response_bytes: int, **kwargs):
         fetched_cdn.append(url)
         return FetchResult(
             final_url=url,
@@ -458,6 +458,74 @@ def test_visual_public_asset_blocks_non_standard_port(
 
     assert fetched_cdn == []
     assert routes[0]["action"] == "abort"
+
+
+def _visual_redirect_setup(monkeypatch, *, page_url, hop_url, final_url):
+    """Fake fetch_binary honouring the redirect_validator contract."""
+    monkeypatch.setattr(
+        visual,
+        "validate_url_for_fetch",
+        lambda url, resolve_dns=True: SimpleNamespace(
+            url=url, hostname="example.com", resolved_ips=["93.184.216.34"]
+        ),
+    )
+    from app.services import fetcher
+
+    seen_hops: list[str] = []
+
+    def fake_fetch_binary(url, *, timeout_seconds, max_response_bytes, redirect_validator=None):
+        # Simulate a CDN redirect chain: the validator must be consulted
+        # on the hop before it is requested.
+        seen_hops.append(hop_url)
+        if redirect_validator is not None and not redirect_validator(hop_url):
+            raise FetchError("redirect_blocked", f"Redirect target blocked: {hop_url}")
+        return FetchResult(
+            final_url=final_url,
+            status_code=200,
+            content=b"body{color:red}",
+            text="",
+            content_type="text/css",
+            latency_ms=5,
+        )
+
+    monkeypatch.setattr(fetcher, "fetch_binary", fake_fetch_binary)
+    routes = _install_fake_playwright(
+        monkeypatch,
+        route_urls=[("https://cdn.example.net/app.css", "stylesheet", "GET")],
+    )
+    visual._capture_screenshot_inline(page_url, allow_public_assets=True)
+    return routes, seen_hops
+
+
+def test_visual_public_asset_redirect_hop_to_non_standard_port_blocked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 443 -> :8443 cross-origin redirect must not bypass the port policy,
+    # even though the initial CDN request itself is on a standard port.
+    routes, seen_hops = _visual_redirect_setup(
+        monkeypatch,
+        page_url="https://example.com/",
+        hop_url="https://cdn.example.net:8443/app.css",
+        final_url="https://cdn.example.net:8443/app.css",
+    )
+    assert seen_hops == ["https://cdn.example.net:8443/app.css"]
+    assert routes[0]["action"] == "abort"
+
+
+def test_visual_public_asset_redirect_back_to_monitored_origin_allowed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Page on :8443, CDN stylesheet redirects back to the monitored origin:
+    # same-origin assets on a non-standard port already pass directly, so
+    # the redirect hop back to that origin must pass too.
+    routes, seen_hops = _visual_redirect_setup(
+        monkeypatch,
+        page_url="https://example.com:8443/",
+        hop_url="https://example.com:8443/app.css",
+        final_url="https://example.com:8443/app.css",
+    )
+    assert seen_hops == ["https://example.com:8443/app.css"]
+    assert routes[0]["action"] == "fulfill"
 
 
 def test_browser_checks_enable_public_assets_for_visual_and_alert_screenshots(
