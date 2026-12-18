@@ -253,11 +253,98 @@ def test_migration_030_backfills_legacy_share_link_expiry() -> None:
     assert _as_dt(rows["live"]) == datetime(2999, 1, 1, tzinfo=UTC)
 
     # The public share route treats the backfilled value as expired.
-    from app.routers.sharing import _is_expired
+    from fastapi.testclient import TestClient
 
-    assert _is_expired(_as_dt(rows["legacy"]), now) is True
-    assert _is_expired(_as_dt(rows["no-ts"]), now) is True
-    assert _is_expired(_as_dt(rows["live"]), now) is False
+    from app import main as main_module
+    from app.db import get_db
+    from app.routers.sharing import _is_expired
+    from app.services.tokens import new_token
+
+    legacy_dt = _as_dt(rows["legacy"])
+    no_ts_dt = _as_dt(rows["no-ts"])
+    live_dt = _as_dt(rows["live"])
+
+    assert _is_expired(legacy_dt, now) is True
+    assert _is_expired(no_ts_dt, now) is True
+    assert _is_expired(live_dt, now) is False
+
+    # Request the migrated links through the public share route.
+    api_engine = create_engine(
+        "sqlite://",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+    )
+    Base.metadata.create_all(api_engine)
+    factory = sessionmaker(bind=api_engine, expire_on_commit=False)
+    legacy_token, legacy_hash, legacy_prefix = new_token()
+    no_ts_token, no_ts_hash, no_ts_prefix = new_token()
+    live_token, live_hash, live_prefix = new_token()
+    try:
+        with factory() as db:
+            ws = Workspace(name="Mig 030 Share WS")
+            db.add(ws)
+            db.flush()
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="Docs",
+                url="https://example.com/",
+                mode="page_content",
+                schedule_interval_minutes=60,
+                timezone="UTC",
+                next_run_at=now,
+                enabled=True,
+                config_version=1,
+            )
+            db.add(mon)
+            db.flush()
+            db.add_all(
+                [
+                    ShareLink(
+                        workspace_id=ws.id,
+                        monitor_id=mon.id,
+                        token_hash=legacy_hash,
+                        token_prefix=legacy_prefix,
+                        enabled=True,
+                        expires_at=legacy_dt,
+                    ),
+                    ShareLink(
+                        workspace_id=ws.id,
+                        monitor_id=mon.id,
+                        token_hash=no_ts_hash,
+                        token_prefix=no_ts_prefix,
+                        enabled=True,
+                        expires_at=no_ts_dt,
+                    ),
+                    ShareLink(
+                        workspace_id=ws.id,
+                        monitor_id=mon.id,
+                        token_hash=live_hash,
+                        token_prefix=live_prefix,
+                        enabled=True,
+                        expires_at=live_dt,
+                    ),
+                ]
+            )
+            db.commit()
+
+        def _override_db():
+            with factory() as session:
+                yield session
+
+        prev_override = main_module.app.dependency_overrides.get(get_db)
+        main_module.app.dependency_overrides[get_db] = _override_db
+        try:
+            with TestClient(main_module.app) as client:
+                assert client.get(f"/api/v1/public/share/{legacy_token}").status_code == 404
+                assert client.get(f"/api/v1/public/share/{no_ts_token}").status_code == 404
+                assert client.get(f"/api/v1/public/share/{live_token}").status_code == 200
+        finally:
+            if prev_override is None:
+                main_module.app.dependency_overrides.pop(get_db, None)
+            else:
+                main_module.app.dependency_overrides[get_db] = prev_override
+    finally:
+        api_engine.dispose()
 
 
 class _null_batch_op:
@@ -313,6 +400,9 @@ def test_populated_database_upgrade_and_downgrade_round_trip() -> None:
         ce1_id = uuid.uuid4()
         ep_id = uuid.uuid4()
         sl_id = uuid.uuid4()
+        from app.services.tokens import new_token
+
+        sl_token, sl_hash, sl_prefix = new_token()
 
         with mig_engine.begin() as conn:
             conn.execute(
@@ -376,9 +466,15 @@ def test_populated_database_upgrade_and_downgrade_round_trip() -> None:
             conn.execute(
                 sa.text(
                     "INSERT INTO share_links (id, workspace_id, monitor_id, token_hash, token_prefix) "
-                    "VALUES (:id, :ws_id, :mon_id, :th, 'mtw_')"
+                    "VALUES (:id, :ws_id, :mon_id, :th, :tp)"
                 ),
-                {"id": sl_id, "ws_id": ws_id, "mon_id": mon_id, "th": f"hash:{sl_id}"},
+                {
+                    "id": sl_id,
+                    "ws_id": ws_id,
+                    "mon_id": mon_id,
+                    "th": sl_hash,
+                    "tp": sl_prefix,
+                },
             )
 
         # 2. Upgrade populated DB from 013 to head (016).
@@ -388,7 +484,8 @@ def test_populated_database_upgrade_and_downgrade_round_trip() -> None:
             conn.commit()
 
         # #171: the legacy share link seeded with NULL expiry must have been
-        # backfilled by migration 030 to a non-NULL, already-expired value.
+        # backfilled by migration 030 to a non-NULL, already-expired value
+        # and rejected by the public share route.
         with mig_engine.connect() as conn:
             backfilled = conn.execute(
                 sa.text("SELECT expires_at FROM share_links WHERE id = :id"),
@@ -398,6 +495,29 @@ def test_populated_database_upgrade_and_downgrade_round_trip() -> None:
             if backfilled.tzinfo is None:
                 backfilled = backfilled.replace(tzinfo=UTC)
             assert backfilled <= datetime.now(UTC)
+
+        from fastapi.testclient import TestClient
+
+        from app import main as main_module
+        from app.db import get_db
+
+        mig_factory = sessionmaker(bind=mig_engine, expire_on_commit=False)
+
+        def _override_mig_db():
+            with mig_factory() as session:
+                yield session
+
+        prev_override = main_module.app.dependency_overrides.get(get_db)
+        main_module.app.dependency_overrides[get_db] = _override_mig_db
+        try:
+            with TestClient(main_module.app) as client:
+                resp = client.get(f"/api/v1/public/share/{sl_token}")
+                assert resp.status_code == 404
+        finally:
+            if prev_override is None:
+                main_module.app.dependency_overrides.pop(get_db, None)
+            else:
+                main_module.app.dependency_overrides[get_db] = prev_override
 
         # 3. Simulate retention purging run1 -> ce1 becomes detached (run_id IS NULL).
         # Also simulate an encrypted webhook secret (> 128 chars) for #68 guard check.
