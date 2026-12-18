@@ -294,6 +294,9 @@ describe("NewMonitorPage and EditMonitorPage parity (#118)", () => {
 		});
 		expect(screen.getByText(/Only workspace admins can add alert email/)).toBeTruthy();
 
+		fireEvent.change(screen.getByLabelText("Name"), {
+			target: { value: "Acme Pricing" },
+		});
 		fireEvent.change(screen.getByLabelText("URL"), {
 			target: { value: "acme.com/pricing" },
 		});
