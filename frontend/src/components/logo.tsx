@@ -5,11 +5,11 @@ type LogoIconProps = {
   className?: string;
 };
 
-function LogoIcon({ size = 32, className = "" }: LogoIconProps) {
+function LogoIcon({ size = 28, className = "" }: LogoIconProps) {
   return (
     <span
       aria-hidden
-      className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-[8px] bg-[var(--surface-1)] border border-[var(--hairline-strong)] shadow-[inset_0_1px_0_rgba(255,255,255,0.06)] ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center ${className}`}
       style={{ width: size, height: size }}
     >
       <svg
@@ -20,23 +20,23 @@ function LogoIcon({ size = 32, className = "" }: LogoIconProps) {
         fill="none"
         role="img"
         aria-label="Web Observer"
-        className="h-full w-full p-0.5"
+        className="h-full w-full"
       >
-        {/* Terminal Prompt Chevron ❯ */}
-        <path
-          d="M9.5 10 L16 16 L9.5 22"
-          stroke="#828fff"
-          strokeWidth="2.75"
-          strokeLinecap="round"
-          strokeLinejoin="round"
+        {/* Top-left: baseline cell */}
+        <rect x="4" y="4" width="10.5" height="10.5" fill="var(--fg)" />
+        {/* Top-right: changed cell in Linear Indigo */}
+        <rect x="17.5" y="4" width="10.5" height="10.5" fill="var(--primary-hover, #828fff)" />
+        {/* Bottom-left: outlined cell */}
+        <rect
+          x="5.125"
+          y="18.625"
+          width="8.25"
+          height="8.25"
+          stroke="var(--fg)"
+          strokeWidth="2.25"
         />
-        {/* Glowing Cursor _ */}
-        <path
-          d="M18.5 21.5 H23.5"
-          stroke="#34d399"
-          strokeWidth="2.75"
-          strokeLinecap="round"
-        />
+        {/* Bottom-right: subtle history cell */}
+        <rect x="17.5" y="17.5" width="10.5" height="10.5" fill="var(--fg)" fillOpacity="0.25" />
       </svg>
     </span>
   );

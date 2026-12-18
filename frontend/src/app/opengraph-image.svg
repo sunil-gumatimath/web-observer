@@ -6,12 +6,12 @@
     <line x1="150" y1="0" x2="150" y2="630"/><line x1="300" y1="0" x2="300" y2="630"/><line x1="600" y1="0" x2="600" y2="630"/><line x1="900" y1="0" x2="900" y2="630"/><line x1="1050" y1="0" x2="1050" y2="630"/>
   </g>
   <circle cx="200" cy="280" r="280" fill="#5e6ad2" opacity="0.08"/>
-  <!-- mark at 100, 240 -->
-  <g transform="translate(100 240) scale(1.8)">
-    <rect x="2" y="2" width="60" height="60" rx="16" fill="#0f1011" stroke="#23252a" stroke-width="1.5"/>
-    <rect x="2.5" y="2.5" width="59" height="59" rx="15.5" stroke="#ffffff" stroke-opacity="0.08"/>
-    <path d="M19 20 L31 32 L19 44" stroke="#828fff" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M36 43 H47" stroke="#34d399" stroke-width="5" stroke-linecap="round"/>
+  <!-- Quadrant Stamp mark centered at 104..212, 244..352 -->
+  <g transform="translate(104 244) scale(2.25)">
+    <rect x="0" y="0" width="21" height="21" fill="#f7f8f8"/>
+    <rect x="27" y="0" width="21" height="21" fill="#828fff"/>
+    <rect x="2.25" y="29.25" width="16.5" height="16.5" stroke="#f7f8f8" stroke-width="4.5"/>
+    <rect x="27" y="27" width="21" height="21" fill="#f7f8f8" fill-opacity="0.25"/>
   </g>
   <text x="250" y="318" style="font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: 64px; font-weight: 700; letter-spacing: -0.04em; fill: #f7f8f8;">web <tspan style="font-family: ui-monospace, monospace; fill: #62666d;">/</tspan> <tspan style="font-weight: 400; fill: #8a8f98;">observer</tspan></text>
   <text x="252" y="362" style="font-family: Inter, ui-sans-serif, system-ui, sans-serif; font-size: 24px; font-weight: 400; letter-spacing: -0.02em; fill: #8a8f98;">Know the moment web pages change. High-signal diff alerting.</text>
