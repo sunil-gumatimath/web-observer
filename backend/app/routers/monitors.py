@@ -2420,6 +2420,6 @@ def get_snapshot_raw(
 def get_usage(
     workspace_id: UUID,
     db: Db,
-    _workspace: AnyWs,
+    workspace: AnyWs,
 ) -> dict:
-    return usage_snapshot(db, workspace_id)
+    return usage_snapshot(db, workspace_id, workspace=workspace)

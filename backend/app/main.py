@@ -83,9 +83,17 @@ async def _security_headers_middleware(request: Request, call_next):
     return response
 
 
+_SKIP_RL_PRINCIPAL_PATHS = frozenset({"/health", "/ready", "/api/v1/auth/status"})
+
+
 @app.middleware("http")
 async def _rate_limit_principal_middleware(request: Request, call_next):
     """Populate verified request.state.auth_principal before SlowAPIMiddleware."""
+    path = request.url.path
+    if request.method in ("GET", "HEAD", "OPTIONS") and (
+        path in _SKIP_RL_PRINCIPAL_PATHS or path.startswith("/api/v1/public/assets/")
+    ):
+        return await call_next(request)
     if getattr(request.state, "auth_principal", None) is None:
         from starlette.concurrency import run_in_threadpool
 

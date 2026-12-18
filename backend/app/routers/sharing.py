@@ -642,7 +642,6 @@ def _put_cached_brand_asset(
 def get_public_brand_asset(
     request: Request,
     object_key: str,
-    db: Session = Depends(get_db),
 ) -> Response:
     is_brand = brand_asset_allowed(object_key)
     is_screenshot = is_screenshot_asset_key(object_key)
@@ -653,9 +652,18 @@ def get_public_brand_asset(
         exp = request.query_params.get("exp")
         sig = request.query_params.get("sig")
         share_token = request.query_params.get("share_token")
-        authorized = verify_screenshot_signature(object_key, exp=exp, sig=sig) or (
-            _share_token_allows_screenshot(db, object_key, share_token)
-        )
+        authorized = verify_screenshot_signature(object_key, exp=exp, sig=sig)
+        if not authorized and share_token:
+            dep = request.app.dependency_overrides.get(get_db, get_db)
+            gen = dep()
+            db = next(gen)
+            try:
+                authorized = _share_token_allows_screenshot(db, object_key, share_token)
+            finally:
+                try:
+                    next(gen)
+                except StopIteration:
+                    pass
         if not authorized:
             return Response(status_code=403)
 

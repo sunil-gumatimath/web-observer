@@ -22,7 +22,11 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.db import get_db
 from app.models import ApiKey, User, Workspace, WorkspaceMember
-from app.services.sessions import lookup_session
+from app.services.sessions import (
+    cache_rate_limit_user_id,
+    get_cached_rate_limit_user_id,
+    lookup_session,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +47,9 @@ class AuthPrincipal:
     api_key_user_id: uuid.UUID | None = None
     session_user_id: uuid.UUID | None = None
     auth_method: str | None = None  # "session" | "api_key" | "internal"
+    # True when resolved solely from the short-TTL rate-limit cache; authorization
+    # dependencies must NEVER trust this flag and always re-verify against the DB.
+    rl_only: bool = False
 
     @property
     def user_id(self) -> uuid.UUID | None:
@@ -382,6 +389,7 @@ def get_current_principal(
         if (
             cached_principal is not None
             and not cached_principal.is_internal
+            and not getattr(cached_principal, "rl_only", False)
             and cached_principal.auth_method == "session"
             and cached_principal.session_user_id is not None
         ):
@@ -398,6 +406,7 @@ def get_current_principal(
         if found_session is not None:
             _sess, user = found_session
             verify_csrf_origin(request, settings)
+            cache_rate_limit_user_id(session_cookie, user.id)
             principal = _principal_from_session_user(user, include_user=True)
             request.state.auth_principal = principal
             return principal
@@ -584,6 +593,15 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
 
     session_cookie = request.cookies.get(settings.session_cookie_name)
     if session_cookie:
+        cached_uid = get_cached_rate_limit_user_id(session_cookie)
+        if cached_uid is not None:
+            return AuthPrincipal(
+                user=None,
+                is_internal=False,
+                session_user_id=cached_uid,
+                auth_method="session",
+                rl_only=True,
+            )
         try:
             from app.db import SessionLocal
 
@@ -595,6 +613,7 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
             if found_session is None:
                 return None
             _sess, user = found_session
+            cache_rate_limit_user_id(session_cookie, user.id)
             return _principal_from_session_user(user, include_user=False)
         except Exception:  # noqa: BLE001
             return None

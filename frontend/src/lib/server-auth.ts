@@ -1,5 +1,6 @@
 import { cookies } from "next/headers";
 import { redirect } from "next/navigation";
+import type { MeResponse } from "@/lib/api";
 import { config } from "@/lib/config";
 
 type AuthStatusPayload = {
@@ -31,14 +32,14 @@ async function fetchBackendAuthStatus(): Promise<boolean> {
  *   not yet configured on the backend; once GitHub credentials are added,
  *   sessions are enforced automatically.
  */
-export async function requireSession(): Promise<void> {
+export async function getServerSession(): Promise<MeResponse | null> {
   const cookieStore = await cookies();
   const sessionCookie = cookieStore.get(config.sessionCookieName)?.value;
 
   if (!sessionCookie) {
     if (config.devModeEnabled) {
       const githubEnabled = await fetchBackendAuthStatus();
-      if (!githubEnabled) return;
+      if (!githubEnabled) return null;
     }
     redirect("/sign-in");
   }
@@ -55,15 +56,25 @@ export async function requireSession(): Promise<void> {
       cache: "no-store",
     });
   } catch {
-    if (config.devModeEnabled) return;
+    if (config.devModeEnabled) return null;
     redirect("/sign-in");
   }
 
   if (!res.ok) {
     if (config.devModeEnabled) {
       const githubEnabled = await fetchBackendAuthStatus();
-      if (!githubEnabled) return;
+      if (!githubEnabled) return null;
     }
     redirect("/sign-in");
   }
+
+  try {
+    return (await res.json()) as MeResponse;
+  } catch {
+    return null;
+  }
+}
+
+export async function requireSession(): Promise<void> {
+  await getServerSession();
 }
