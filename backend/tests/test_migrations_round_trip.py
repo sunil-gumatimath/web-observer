@@ -209,7 +209,10 @@ def test_migration_030_backfills_legacy_share_link_expiry() -> None:
         )
         # Legacy link with no creation time either.
         conn.execute(
-            text("INSERT INTO share_links (id, created_at, expires_at) VALUES ('no-ts', NULL, NULL)")
+            text(
+                "INSERT INTO share_links (id, created_at, expires_at) "
+                "VALUES ('no-ts', NULL, NULL)"
+            )
         )
         # A live link must be left untouched.
         conn.execute(
@@ -229,10 +232,9 @@ def test_migration_030_backfills_legacy_share_link_expiry() -> None:
             mig_030.op.execute = orig_execute  # type: ignore[assignment]
             mig_030.op.batch_alter_table = orig_batch  # type: ignore[assignment]
 
-        rows = {
-            row[0]: row[1]
-            for row in conn.execute(text("SELECT id, expires_at FROM share_links")).all()
-        }
+        rows = {}
+        for row in conn.execute(text("SELECT id, expires_at FROM share_links")).all():
+            rows[row[0]] = row[1]
 
     eng.dispose()
 
