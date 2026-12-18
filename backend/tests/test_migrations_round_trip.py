@@ -334,10 +334,12 @@ def test_migration_030_backfills_legacy_share_link_expiry() -> None:
         prev_override = main_module.app.dependency_overrides.get(get_db)
         main_module.app.dependency_overrides[get_db] = _override_db
         try:
-            with TestClient(main_module.app) as client:
-                assert client.get(f"/api/v1/public/share/{legacy_token}").status_code == 404
-                assert client.get(f"/api/v1/public/share/{no_ts_token}").status_code == 404
-                assert client.get(f"/api/v1/public/share/{live_token}").status_code == 200
+            # Skip lifespan so FastAPI does not call create_all() against the
+            # default database URL (CI only provisions TEST_DATABASE_URL).
+            client = TestClient(main_module.app)
+            assert client.get(f"/api/v1/public/share/{legacy_token}").status_code == 404
+            assert client.get(f"/api/v1/public/share/{no_ts_token}").status_code == 404
+            assert client.get(f"/api/v1/public/share/{live_token}").status_code == 200
         finally:
             if prev_override is None:
                 main_module.app.dependency_overrides.pop(get_db, None)
@@ -510,9 +512,11 @@ def test_populated_database_upgrade_and_downgrade_round_trip() -> None:
         prev_override = main_module.app.dependency_overrides.get(get_db)
         main_module.app.dependency_overrides[get_db] = _override_mig_db
         try:
-            with TestClient(main_module.app) as client:
-                resp = client.get(f"/api/v1/public/share/{sl_token}")
-                assert resp.status_code == 404
+            # Skip lifespan so FastAPI does not call create_all() against the
+            # default database URL (CI only provisions TEST_DATABASE_URL).
+            client = TestClient(main_module.app)
+            resp = client.get(f"/api/v1/public/share/{sl_token}")
+            assert resp.status_code == 404
         finally:
             if prev_override is None:
                 main_module.app.dependency_overrides.pop(get_db, None)
