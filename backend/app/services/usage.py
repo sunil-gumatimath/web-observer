@@ -270,23 +270,32 @@ def assert_can_run_check(db: Session, workspace_id: uuid.UUID) -> None:
         )
 
 
-def usage_snapshot(db: Session, workspace_id: uuid.UUID) -> dict:
+def usage_snapshot(db: Session, workspace_id: uuid.UUID, *, workspace=None) -> dict:
     from app.models import Workspace
     from app.services.plans import get_plan
 
     settings = get_settings()
-    counter = get_or_create_counter(db, workspace_id)
-    workspace = db.get(Workspace, workspace_id)
+    start = period_start_utc()
+    # Read-only lookup: avoid INSERT ON CONFLICT + second SELECT on GET /usage
+    # when no billable activity has happened yet today.
+    counter = db.scalar(
+        select(UsageCounter).where(
+            UsageCounter.workspace_id == workspace_id,
+            UsageCounter.period_start == start,
+        )
+    )
+    if workspace is None:
+        workspace = db.get(Workspace, workspace_id)
     plan = get_plan(workspace) if workspace is not None else None
     return {
         "workspace_id": str(workspace_id),
-        "period_start": counter.period_start.isoformat(),
-        "checks_count": counter.checks_count,
+        "period_start": (counter.period_start if counter is not None else start).isoformat(),
+        "checks_count": counter.checks_count if counter is not None else 0,
         "checks_limit": plan.max_checks_per_day if plan else settings.max_checks_per_day,
-        "notifications_count": counter.notifications_count,
+        "notifications_count": counter.notifications_count if counter is not None else 0,
         "notifications_limit": notification_limit(workspace),
-        "storage_bytes": counter.storage_bytes,
-        "ai_tokens": getattr(counter, "ai_tokens", 0) or 0,
+        "storage_bytes": counter.storage_bytes if counter is not None else 0,
+        "ai_tokens": (getattr(counter, "ai_tokens", 0) or 0) if counter is not None else 0,
         "ai_tokens_limit": ai_token_limit(workspace),
         "max_monitors": plan.max_monitors if plan else settings.max_monitors_per_workspace,
         "min_check_interval_minutes": plan.min_interval_minutes

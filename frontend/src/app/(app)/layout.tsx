@@ -1,16 +1,19 @@
 import { AppShell } from "@/components/shell";
+import { AppSessionHydrator } from "@/components/providers";
 import { RequireAuth } from "@/components/require-auth";
-import { requireSession } from "@/lib/server-auth";
+import { getServerSession } from "@/lib/server-auth";
 
 // Authenticated, per-user pages gated at request time.
 export const dynamic = "force-dynamic";
 
 export default async function DashboardLayout({ children }: { children: React.ReactNode }) {
-  await requireSession();
+  const initialMe = await getServerSession();
 
   return (
-    <AppShell>
-      <RequireAuth>{children}</RequireAuth>
-    </AppShell>
+    <AppSessionHydrator initialMe={initialMe}>
+      <AppShell>
+        <RequireAuth>{children}</RequireAuth>
+      </AppShell>
+    </AppSessionHydrator>
   );
 }
