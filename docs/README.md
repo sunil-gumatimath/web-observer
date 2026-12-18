@@ -14,7 +14,7 @@ project overview and getting started.
 
 | Doc | Topic |
 | ----- | ------- |
-| [guides/clerk.md](./guides/clerk.md) | Clerk auth (dev setup + production hardening) |
+| [guides/github-oauth.md](./guides/github-oauth.md) | GitHub OAuth setup and security notes |
 | [guides/cloudflare-free-features.md](./guides/cloudflare-free-features.md) | Cloudflare free tier integrations (R2, screenshots CDN, Tunnel, URL Scanner, Workers, Web Analytics) |
 | [guides/monitoring-modes.md](./guides/monitoring-modes.md) | The 10 monitoring modes, their options and their limits |
 
@@ -23,12 +23,12 @@ project overview and getting started.
 | Doc | Topic |
 | ----- | ------- |
 | [architecture.md](./architecture.md) | Component, module, ERD, and sequence diagrams |
-| [auth-modes.md](./auth-modes.md) | Dev-token vs Clerk authentication |
+| [auth-modes.md](./auth-modes.md) | Dev-token vs GitHub OAuth vs API-key authentication |
 | [security/threat-model.md](./security/threat-model.md) | Security policy: SSRF, tenant isolation, out-of-scope rules |
 
 ## Operations
 
 | Doc | Topic |
 | ----- | ------- |
-| [../scripts/docker-up.sh](../scripts/docker-up.sh) | Bash wrapper around `docker compose` that exports `NEXT_PUBLIC_*` build args (excluding `NEXT_PUBLIC_INTERNAL_API_TOKEN`) from `frontend/.env.local`, warns if Clerk keys are unconfigured, and handles WSL `docker` group access |
+| [../scripts/docker-up.sh](../scripts/docker-up.sh) | Bash wrapper around `docker compose` that exports `NEXT_PUBLIC_*` build args (excluding `NEXT_PUBLIC_INTERNAL_API_TOKEN`) from `frontend/.env.local`, warns if GitHub OAuth credentials are unconfigured, and handles WSL `docker` group access |
 | [../workers/](../workers/) | Cloudflare Workers: share-page edge cache |

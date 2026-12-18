@@ -30,8 +30,17 @@ export default {
     if (
       request.headers.get("rsc") ||
       request.headers.get("next-router-state-tree") ||
-      request.headers.get("authorization")
+      request.headers.get("next-router-prefetch") ||
+      request.headers.get("next-router-segment-prefetch") ||
+      request.headers.get("next-action") ||
+      request.headers.get("authorization") ||
+      request.headers.get("cookie")
     ) {
+      return fetch(request);
+    }
+
+    // Do not cache responses keyed by arbitrary query strings on /share/ pages.
+    if (url.pathname.startsWith("/share/") && url.search) {
       return fetch(request);
     }
 
@@ -47,15 +56,30 @@ export default {
       if (
         originCc.includes("private") ||
         originCc.includes("no-store") ||
-        originCc.includes("no-cache")
+        originCc.includes("no-cache") ||
+        originCc.includes("must-revalidate")
       ) {
         return res;
       }
-      const cacheRes = new Response(res.clone().body, res);
+      const vary = (res.headers.get("vary") || "").toLowerCase();
+      if (vary.includes("*") || vary.includes("cookie") || vary.includes("rsc") || vary.includes("authorization")) {
+        return res;
+      }
       const isStatic = url.pathname.startsWith("/_next/static/");
+      const maxAgeMatch = /max-age=(\d+)/.exec(originCc);
+      const originMaxAge = maxAgeMatch ? Number(maxAgeMatch[1]) : null;
+      const defaultTtl = isStatic ? 31536000 : 300;
+      const effectiveTtl =
+        originMaxAge !== null && Number.isFinite(originMaxAge)
+          ? Math.min(originMaxAge, defaultTtl)
+          : defaultTtl;
+      if (effectiveTtl <= 0) return res;
+      const cacheRes = new Response(res.clone().body, res);
       cacheRes.headers.set(
         "Cache-Control",
-        isStatic ? "public, max-age=31536000, immutable" : "public, max-age=300",
+        isStatic
+          ? `public, max-age=${effectiveTtl}, immutable`
+          : `public, max-age=${effectiveTtl}`,
       );
       ctx.waitUntil(cache.put(request, cacheRes));
     }

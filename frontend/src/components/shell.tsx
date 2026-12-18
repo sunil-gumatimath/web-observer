@@ -1,10 +1,10 @@
 "use client";
 
-import { UserButton, useAuth } from "@clerk/nextjs";
 import Link from "next/link";
-import { usePathname } from "next/navigation";
-import { type ReactNode, useEffect, useState } from "react";
+import { usePathname, useRouter } from "next/navigation";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Logo } from "@/components/logo";
+import { useSession } from "@/components/providers";
 import { buttonClass, cn } from "@/components/ui";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { NavClock } from "@/components/nav-clock";
@@ -69,10 +69,37 @@ function HeaderLogo({ compact = false }: { compact?: boolean }) {
 	);
 }
 
-function ClerkAuthControls() {
-	if (!config.clerkEnabled) {
-		// Dev mode: no Clerk session. The app authenticates via the backend
-		// X-Internal-Token; show a static dev indicator instead of auth buttons.
+function AuthControls() {
+	const router = useRouter();
+	const { isLoaded, isSignedIn, githubOAuthEnabled, me, signOut } = useSession();
+	const [menuOpen, setMenuOpen] = useState(false);
+	const menuRef = useRef<HTMLDivElement | null>(null);
+
+	useEffect(() => {
+		if (!menuOpen) return;
+		function onDocClick(e: MouseEvent) {
+			if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+				setMenuOpen(false);
+			}
+		}
+		function onKey(e: KeyboardEvent) {
+			if (e.key === "Escape") setMenuOpen(false);
+		}
+		document.addEventListener("mousedown", onDocClick);
+		window.addEventListener("keydown", onKey);
+		return () => {
+			document.removeEventListener("mousedown", onDocClick);
+			window.removeEventListener("keydown", onKey);
+		};
+	}, [menuOpen]);
+
+	if (!isLoaded) {
+		return (
+			<span suppressHydrationWarning className="h-7 w-7 animate-pulse-soft rounded-full bg-[var(--surface-2)]" />
+		);
+	}
+
+	if (config.devModeEnabled && !githubOAuthEnabled) {
 		return (
 			<span
 				suppressHydrationWarning
@@ -83,58 +110,86 @@ function ClerkAuthControls() {
 			</span>
 		);
 	}
-	return <ClerkUserControls />;
-}
 
-function ClerkUserControls() {
-	const { isSignedIn, isLoaded } = useAuth();
-	if (!isLoaded) {
-		return (
-			<span suppressHydrationWarning className="h-7 w-7 animate-pulse-soft rounded-full bg-[var(--surface-2)]" />
-		);
-	}
-	if (!isSignedIn) {
+	if (!isSignedIn || !me) {
 		return (
 			<div className="flex items-center gap-2" suppressHydrationWarning>
 				<Link
 					href="/sign-in"
-					className={buttonClass({ variant: "secondary", size: "sm" })}
-				>
-					Sign in
-				</Link>
-				<Link
-					href="/sign-up"
 					className={buttonClass({ variant: "primary", size: "sm" })}
 				>
-					Sign up
+					Sign in
 				</Link>
 			</div>
 		);
 	}
+
+	const label = me.github_login ? `@${me.github_login}` : (me.email ?? "Account");
+	const initial = (me.github_login ?? me.email ?? "U").charAt(0).toUpperCase();
+
 	return (
-		<UserButton
-			appearance={{
-				elements: {
-					avatarBox: "h-7 w-7 ring-1 ring-[var(--hairline-strong)]",
-				},
-			}}
-		/>
+		<div className="relative" ref={menuRef}>
+			<button
+				type="button"
+				onClick={() => setMenuOpen((v) => !v)}
+				aria-label="Account menu"
+				aria-expanded={menuOpen}
+				aria-haspopup="menu"
+				className="inline-flex h-8 items-center gap-2 rounded-full border border-[var(--hairline)] bg-[var(--surface-1)] px-2 text-xs font-medium text-[var(--fg)] transition hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
+			>
+				{me.avatar_url ? (
+					// eslint-disable-next-line @next/next/no-img-element
+					<img
+						src={me.avatar_url}
+						alt=""
+						className="h-5 w-5 rounded-full object-cover"
+					/>
+				) : (
+					<span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[var(--surface-3)] text-[10px] font-semibold">
+						{initial}
+					</span>
+				)}
+				<span className="hidden max-w-[8rem] truncate sm:inline">{label}</span>
+			</button>
+
+			{menuOpen ? (
+				<div
+					role="menu"
+					className="absolute right-0 mt-2 w-56 rounded-[10px] border border-[var(--hairline)] bg-[var(--surface-1)] p-2 shadow-lg"
+				>
+					<div className="border-b border-[var(--hairline)] px-2 pb-2 pt-1">
+						<p className="truncate text-xs font-medium text-[var(--fg)]">{label}</p>
+						{me.email ? (
+							<p className="truncate text-[11px] text-[var(--ink-muted)]">{me.email}</p>
+						) : null}
+					</div>
+					<button
+						type="button"
+						role="menuitem"
+						onClick={async () => {
+							setMenuOpen(false);
+							await signOut();
+							router.push("/sign-in");
+						}}
+						className="mt-1 flex w-full items-center rounded-[6px] px-2 py-1.5 text-left text-xs text-[var(--fg)] transition hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--ring-focus)]"
+					>
+						Sign out
+					</button>
+				</div>
+			) : null}
+		</div>
 	);
 }
 
 /** Workspace switcher — switch between workspaces you belong to. */
 function WorkspaceSwitcher({ className }: { className?: string }) {
-	if (!config.clerkEnabled) return null;
-	return <ClerkWorkspaceSwitcher className={className} />;
-}
-
-function ClerkWorkspaceSwitcher({ className }: { className?: string }) {
 	const [workspaces, setWorkspaces] = useState<Array<{ id: string; name: string }> | null>(null);
 	const [current, setCurrent] = useState("");
-	const { isLoaded, isSignedIn } = useAuth();
+	const { isLoaded, isSignedIn, githubOAuthEnabled } = useSession();
 
 	useEffect(() => {
 		if (!isLoaded || !isSignedIn) return;
+		if (config.devModeEnabled && !githubOAuthEnabled) return;
 		getCachedMe()
 			.then((me) => {
 				setWorkspaces(me.workspaces);
@@ -146,7 +201,7 @@ function ClerkWorkspaceSwitcher({ className }: { className?: string }) {
 				setCurrent(me.workspaces.some((w) => w.id === preferred) ? String(preferred) : first);
 			})
 			.catch(() => setWorkspaces(null));
-	}, [isLoaded, isSignedIn]);
+	}, [isLoaded, isSignedIn, githubOAuthEnabled]);
 
 	if (!workspaces || workspaces.length <= 1) return null;
 
@@ -261,7 +316,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 						<NavClock className="hidden lg:inline-flex px-1" />
 						<ThemeToggle />
 						<div className="hidden items-center border-l border-[var(--hairline)] pl-2.5 sm:flex" suppressHydrationWarning>
-							<ClerkAuthControls />
+							<AuthControls />
 						</div>
 						<button
 							type="button"
@@ -333,7 +388,7 @@ export function AppShell({ children }: { children: ReactNode }) {
 						</nav>
 						<div className="mt-3 flex flex-col gap-2 border-t border-[var(--hairline)] pt-3 sm:hidden" suppressHydrationWarning>
 							<WorkspaceSwitcher className="block w-full max-w-none" />
-							<ClerkAuthControls />
+							<AuthControls />
 						</div>
 					</div>
 				) : null}

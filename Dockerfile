@@ -17,7 +17,7 @@
 # a managed Neon database.
 
 ########## 1. Frontend build #################################################
-FROM node:22-bookworm-slim AS frontend-build
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend-build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 
@@ -28,14 +28,14 @@ COPY frontend/ ./
 
 # NEXT_PUBLIC_* values are inlined into the client bundle at build time.
 # Never expose NEXT_PUBLIC_INTERNAL_API_TOKEN as a build arg — production builds
-# force Clerk auth and must never embed an owner-equivalent token.
-ARG NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8002
-ARG NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=
+# require GitHub OAuth session cookies and must never embed an owner-equivalent token.
+# Leave NEXT_PUBLIC_API_BASE_URL empty so browser requests stay same-origin via
+# the Next.js rewrite in next.config.ts (required for SameSite=Lax cookies).
+ARG NEXT_PUBLIC_API_BASE_URL=
 ARG NEXT_PUBLIC_CF_BEACON_TOKEN=
 ARG NEXT_PUBLIC_SCREENSHOT_CDN_URL=
 ARG NEXT_PUBLIC_DEV_WORKSPACE_ID=
 ENV NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL \
-    NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=$NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY \
     NEXT_PUBLIC_CF_BEACON_TOKEN=$NEXT_PUBLIC_CF_BEACON_TOKEN \
     NEXT_PUBLIC_SCREENSHOT_CDN_URL=$NEXT_PUBLIC_SCREENSHOT_CDN_URL \
     NEXT_PUBLIC_DEV_WORKSPACE_ID=$NEXT_PUBLIC_DEV_WORKSPACE_ID
@@ -43,13 +43,13 @@ ENV NEXT_PUBLIC_API_BASE_URL=$NEXT_PUBLIC_API_BASE_URL \
 RUN npm run build
 
 ########## 2. Frontend runtime dependencies ##################################
-FROM node:22-bookworm-slim AS frontend-deps
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 AS frontend-deps
 WORKDIR /app
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --omit=dev
 
 ########## 3. Runtime ########################################################
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 # Keep this block identical to the previous backend image so the expensive
 # pip + Chromium layers stay cached across rebuilds.
@@ -79,7 +79,7 @@ RUN python -m playwright install --with-deps chromium \
 
 # Node.js 22 runtime for the Next.js server. Copied from the official image so
 # the version matches the one that produced the build above.
-COPY --from=node:22-bookworm-slim /usr/local/bin/node /usr/local/bin/node
+COPY --from=node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 /usr/local/bin/node /usr/local/bin/node
 
 # Docker Desktop and default container runtimes forbid user namespaces for
 # Chromium's OS sandbox; override to "false" on runtimes that allow them.

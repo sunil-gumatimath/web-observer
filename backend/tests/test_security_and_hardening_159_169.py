@@ -3,14 +3,12 @@
 from __future__ import annotations
 
 import sys
-import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
-import jwt
 import pytest
 from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -23,8 +21,8 @@ from sqlalchemy.pool import StaticPool
 
 from app import main as main_module
 from app import rate_limit, scheduler
-from app.auth import AuthPrincipal, get_current_principal, verify_clerk_token
-from app.config import Settings, get_settings
+from app.auth import AuthPrincipal, get_current_principal
+from app.config import get_settings
 from app.db import get_db
 from app.models import (
     ApiKey,
@@ -261,7 +259,7 @@ def test_api_key_rejected_on_workspace_create_and_invite_redeem(monkeypatch) -> 
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
-            owner = User(clerk_user_id="u_owner", email="owner@example.com")
+            owner = User(github_user_id="u_owner", email="owner@example.com")
             ws = Workspace(name="WS A")
             db.add_all([owner, ws])
             db.flush()
@@ -312,8 +310,8 @@ def test_api_key_respects_creator_demotion_and_is_revoked_on_member_removal(
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
-            owner = User(clerk_user_id="u_own", email="own@example.com")
-            admin_user = User(clerk_user_id="u_adm", email="adm@example.com")
+            owner = User(github_user_id="u_own", email="own@example.com")
+            admin_user = User(github_user_id="u_adm", email="adm@example.com")
             ws = Workspace(name="Team WS")
             db.add_all([owner, admin_user, ws])
             db.flush()
@@ -547,9 +545,9 @@ def test_notification_channels_mask_webhooks_for_non_admins_and_require_admin_to
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
-            admin = User(clerk_user_id="nc_adm", email="adm@example.com")
-            member = User(clerk_user_id="nc_mem", email="mem@example.com")
-            viewer = User(clerk_user_id="nc_view", email="view@example.com")
+            admin = User(github_user_id="nc_adm", email="adm@example.com")
+            member = User(github_user_id="nc_mem", email="mem@example.com")
+            viewer = User(github_user_id="nc_view", email="view@example.com")
             ws = Workspace(name="Channel WS")
             db.add_all([admin, member, viewer, ws])
             db.flush()
@@ -976,40 +974,6 @@ def test_pre_auth_ip_limit_throttles_bogus_tokens_before_db_or_jwks(monkeypatch)
     assert lookup_calls == 20
 
 
-def test_verify_clerk_token_negative_caches_unknown_kid() -> None:
-    from cryptography.hazmat.primitives.asymmetric import rsa
-
-    from app import auth as auth_mod
-
-    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    bogus_kid = f"bogus-kid-{uuid.uuid4()}"
-    token = jwt.encode(
-        {"sub": "u1", "exp": int(time.time()) + 600},
-        private_key,
-        algorithm="RS256",
-        headers={"kid": bogus_kid},
-    )
-    jwks_calls = 0
-
-    class _FakeJWKClient:
-        def get_signing_key_from_jwt(self, _tok: str):
-            nonlocal jwks_calls
-            jwks_calls += 1
-            raise jwt.PyJWKClientError("kid not found")
-
-    settings = Settings(
-        clerk_jwks_url="https://clerk.example.test/.well-known/jwks.json",
-        clerk_issuer="https://clerk.example.test",
-    )
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(auth_mod, "_get_jwks_client", lambda _s: _FakeJWKClient())
-        for _ in range(5):
-            with pytest.raises(HTTPException) as exc:
-                verify_clerk_token(token, settings)
-            assert exc.value.status_code == 401
-    assert jwks_calls == 1
-
-
 # ---------------------------------------------------------------------------
 # #167: Bounded outbound response bodies, IP cap, and shared deadline
 # ---------------------------------------------------------------------------
@@ -1180,9 +1144,9 @@ def test_share_links_enforce_admin_create_expiry_cap_and_creator_revoke() -> Non
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
-            admin = User(clerk_user_id="sl_adm", email="adm@example.com")
-            member1 = User(clerk_user_id="sl_m1", email="m1@example.com")
-            member2 = User(clerk_user_id="sl_m2", email="m2@example.com")
+            admin = User(github_user_id="sl_adm", email="adm@example.com")
+            member1 = User(github_user_id="sl_m1", email="m1@example.com")
+            member2 = User(github_user_id="sl_m2", email="m2@example.com")
             ws = Workspace(name="Share Policy WS")
             db.add_all([admin, member1, member2, ws])
             db.flush()
@@ -1311,7 +1275,7 @@ def test_secret_key_empty_or_short_rejected_outside_dev(monkeypatch, tmp_path) -
     for bad_key in ("", "   ", "too-short-secret"):
         monkeypatch.delenv("APP_ENV", raising=False)
         monkeypatch.setenv("SECRET_KEY", bad_key)
-        monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token-valid-value")
+        monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token-valid-value-01")
         get_settings.cache_clear()
         try:
             with pytest.raises(RuntimeError, match="32 characters"):
@@ -1375,7 +1339,7 @@ def test_viewer_value_history_does_not_write_to_db() -> None:
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
-            viewer = User(clerk_user_id="vh_view", email="vh@example.com")
+            viewer = User(github_user_id="vh_view", email="vh@example.com")
             ws = Workspace(name="VH WS")
             db.add_all([viewer, ws])
             db.flush()
@@ -1437,7 +1401,7 @@ def test_redeem_invite_existing_member_reports_actual_membership_role() -> None:
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
-            user = User(clerk_user_id="inv_u", email="inv@example.com")
+            user = User(github_user_id="inv_u", email="inv@example.com")
             ws = Workspace(name="Invite WS")
             db.add_all([user, ws])
             db.flush()
@@ -1471,44 +1435,6 @@ def test_monitors_router_has_no_unused_import_regressions() -> None:
 # ---------------------------------------------------------------------------
 # CodeRabbit review hardening regressions
 # ---------------------------------------------------------------------------
-
-
-def test_verify_clerk_token_does_not_negative_cache_connection_errors() -> None:
-    from cryptography.hazmat.primitives.asymmetric import rsa
-
-    from app import auth as auth_mod
-
-    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    kid = f"transient-kid-{uuid.uuid4()}"
-    token = jwt.encode(
-        {"sub": "u1", "iss": "https://clerk.example.test", "exp": int(time.time()) + 600},
-        private_key,
-        algorithm="RS256",
-        headers={"kid": kid},
-    )
-    calls = 0
-
-    class _RecoveringJWKClient:
-        def get_signing_key_from_jwt(self, _tok: str):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                raise jwt.PyJWKClientConnectionError("transient network failure")
-            return SimpleNamespace(key=private_key.public_key())
-
-    settings = Settings(
-        clerk_jwks_url="https://clerk.example.test/.well-known/jwks.json",
-        clerk_issuer="https://clerk.example.test",
-        clerk_audience=None,
-    )
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(auth_mod, "_get_jwks_client", lambda _s: _RecoveringJWKClient())
-        with pytest.raises(HTTPException) as exc:
-            verify_clerk_token(token, settings)
-        assert exc.value.status_code == 401
-        payload = verify_clerk_token(token, settings)
-        assert payload["sub"] == "u1"
-    assert calls == 2
 
 
 def test_previous_secret_key_supports_rotation_across_crypto_api_keys_and_tokens(
@@ -1550,7 +1476,7 @@ def test_previous_secret_key_supports_rotation_across_crypto_api_keys_and_tokens
         monkeypatch.delenv("APP_ENV", raising=False)
         monkeypatch.setenv("SECRET_KEY", new_long_key)
         monkeypatch.setenv("PREVIOUS_SECRET_KEY", old_short_key)
-        monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token-valid-value")
+        monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token-valid-value-01")
         get_settings.cache_clear()
 
         rotated_settings = get_settings()
@@ -1648,8 +1574,8 @@ def test_create_api_key_rechecks_membership_under_workspace_lock() -> None:
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
-            owner = User(clerk_user_id="lock_own", email="lock_own@example.com")
-            admin = User(clerk_user_id="lock_adm", email="lock_adm@example.com")
+            owner = User(github_user_id="lock_own", email="lock_own@example.com")
+            admin = User(github_user_id="lock_adm", email="lock_adm@example.com")
             ws = Workspace(name="Lock WS")
             db.add_all([owner, admin, ws])
             db.flush()
@@ -1693,7 +1619,7 @@ def test_notification_channel_unique_constraint_enforces_409_on_patch_integrity_
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
-            admin = User(clerk_user_id="nc_own", email="nc_own@example.com")
+            admin = User(github_user_id="nc_own", email="nc_own@example.com")
             ws = Workspace(name="NC Unique WS")
             db.add_all([admin, ws])
             db.flush()

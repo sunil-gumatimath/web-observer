@@ -96,7 +96,7 @@ ACTIVE_PAID_PLAN_STATUSES: frozenset[str] = frozenset({"active", "trialing", "pa
 def get_plan(workspace: Workspace) -> PlanLimits:
     plan_name = workspace.plan or "free"
     if plan_name != "free":
-        status = (getattr(workspace, "plan_status", None) or "active").lower()
+        status = (getattr(workspace, "plan_status", None) or "").strip().lower()
         if status not in ACTIVE_PAID_PLAN_STATUSES:
             return PLANS["free"]
     return PLANS.get(plan_name, PLANS["free"])

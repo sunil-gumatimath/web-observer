@@ -511,7 +511,7 @@ def test_supervisord_config_runs_digest_and_retention() -> None:
 def test_retention_job_run_once_invokes_purge(monkeypatch: pytest.MonkeyPatch) -> None:
     from app import retention_job
 
-    called: list[bool] = []
+    called: list[str] = []
 
     class FakeDB:
         def __enter__(self):
@@ -525,12 +525,17 @@ def test_retention_job_run_once_invokes_purge(monkeypatch: pytest.MonkeyPatch) -
         retention_job,
         "purge_expired_snapshots",
         lambda db: (
-            called.append(True)
+            called.append("snapshots")
             or retention.RetentionResult(snapshots_deleted=0, runs_deleted=0, objects_deleted=0)
         ),
     )
+    monkeypatch.setattr(
+        retention_job,
+        "purge_expired_sessions",
+        lambda db: called.append("sessions") or 0,
+    )
     retention_job.run_once()
-    assert called == [True]
+    assert called == ["snapshots", "sessions"]
 
 
 # ---------------------------------------------------------------------------

@@ -120,8 +120,9 @@ def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) ->
     cutoff = now - timedelta(seconds=older_than_seconds)
     retry_cutoff = now - timedelta(seconds=max(older_than_seconds, _RETRY_STUCK_SECONDS))
     updated_expr = func.coalesce(WebhookDelivery.updated_at, WebhookDelivery.created_at)
-    stuck = db.scalars(
-        select(WebhookDelivery).where(
+    query = (
+        select(WebhookDelivery)
+        .where(
             or_(
                 and_(WebhookDelivery.status == "processing", updated_expr < cutoff),
                 and_(
@@ -136,22 +137,48 @@ def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) ->
                 ),
             )
         )
-    ).all()
+        .limit(100)
+    )
+    if db.get_bind().dialect.name == "postgresql":
+        query = query.with_for_update(skip_locked=True)
+    stuck = db.scalars(query).all()
     reenqueued: list[uuid.UUID] = []
     pending_ids: set[uuid.UUID] = set()
     state_dirty = False
     for d in stuck:
-        if d.attempts >= 5:
-            d.status = "failed"
-            if not d.last_error:
-                d.last_error = f"retries exhausted ({d.attempts} attempts)"
-            state_dirty = True
-            logger.warning(
-                "webhook_delivery_attempts_exhausted id=%s attempts=%d", d.id, d.attempts
+        prev_status = d.status
+        prev_attempts = d.attempts
+        if prev_attempts >= 5:
+            err = d.last_error or f"retries exhausted ({prev_attempts} attempts)"
+            res = db.execute(
+                sa_update(WebhookDelivery)
+                .where(
+                    WebhookDelivery.id == d.id,
+                    WebhookDelivery.status == prev_status,
+                    WebhookDelivery.attempts == prev_attempts,
+                )
+                .values(status="failed", last_error=err, updated_at=now)
             )
+            if getattr(res, "rowcount", 0) == 1:
+                state_dirty = True
+                logger.warning(
+                    "webhook_delivery_attempts_exhausted id=%s attempts=%d",
+                    d.id,
+                    prev_attempts,
+                )
             continue
-        if d.status != "pending":
-            d.status = "pending"
+        if prev_status != "pending":
+            res = db.execute(
+                sa_update(WebhookDelivery)
+                .where(
+                    WebhookDelivery.id == d.id,
+                    WebhookDelivery.status == prev_status,
+                    WebhookDelivery.attempts == prev_attempts,
+                )
+                .values(status="pending", updated_at=now)
+            )
+            if getattr(res, "rowcount", 0) != 1:
+                continue
             state_dirty = True
         else:
             pending_ids.add(d.id)
@@ -207,6 +234,7 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         .where(
             WebhookDelivery.id == delivery.id,
             WebhookDelivery.status == "pending",
+            WebhookDelivery.attempts < 5,
         )
         .values(
             status="processing",
@@ -249,9 +277,7 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
     # backend) — fail the delivery, never sign with the stored blob.
     secret = decrypt_secret(endpoint.secret)
     if secret is None:
-        delivery.status = "failed"
-        delivery.last_error = "webhook secret undecryptable"
-        db.commit()
+        _finish_delivery(status="failed", last_error="webhook secret undecryptable")
         logger.warning(
             "webhook_delivery_no_secret id=%s encrypted=%s",
             delivery_id,
@@ -265,9 +291,7 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
     try:
         validated = validate_url_for_fetch(endpoint.url, resolve_dns=True)
     except SSRFError as exc:
-        delivery.status = "failed"
-        delivery.last_error = f"blocked_address: {exc}"[:2000]
-        db.commit()
+        _finish_delivery(status="failed", last_error=f"blocked_address: {exc}"[:2000])
         logger.warning(
             "webhook_delivery_blocked id=%s url=%s error=%s",
             delivery_id,

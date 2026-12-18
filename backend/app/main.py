@@ -43,10 +43,14 @@ async def lifespan(_app: FastAPI):
     yield
 
 
+_is_dev = settings.is_development or settings.app_env in ("test", "testing")
 app = FastAPI(
     title="Web Observer API",
     version=__version__,
     lifespan=lifespan,
+    docs_url="/docs" if _is_dev else None,
+    redoc_url="/redoc" if _is_dev else None,
+    openapi_url="/openapi.json" if _is_dev else None,
 )
 
 # Rate limiting (slowapi): shared via Redis when available so multi-worker deploys agree.
@@ -63,6 +67,20 @@ app.add_exception_handler(
 # expensive endpoints (SSE streams, exports, imports, redeem) un-throttled.
 # Decorated routes keep their explicit (stricter) limits.
 app.add_middleware(SlowAPIMiddleware)
+
+
+@app.middleware("http")
+async def _security_headers_middleware(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    if not _is_dev:
+        response.headers.setdefault(
+            "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
+        )
+    return response
 
 
 @app.middleware("http")
@@ -105,7 +123,7 @@ def _cors_origins() -> list[str]:
 # Enumerated instead of "*": the wildcard is broader than the API needs, and it
 # is combined with allow_credentials=True. The origin list above is the real
 # security boundary; these lists just keep preflight responses honest.
-# X-Internal-Token is the dev/no-Clerk auth header sent by the frontend client.
+# X-Internal-Token is the dev/no-OAuth auth header sent by the frontend client.
 _ALLOWED_METHODS = ["GET", "POST", "PATCH", "DELETE", "OPTIONS"]
 _ALLOWED_HEADERS = [
     "Authorization",
@@ -265,6 +283,7 @@ app.add_middleware(
     allow_headers=_ALLOWED_HEADERS,
 )
 
+from app.routers.auth import router as auth_router  # noqa: E402
 from app.routers.enterprise import router as enterprise_router  # noqa: E402
 from app.routers.internal import router as internal_router  # noqa: E402
 from app.routers.monitors import router as monitors_router  # noqa: E402
@@ -272,6 +291,7 @@ from app.routers.notifications import router as notifications_router  # noqa: E4
 from app.routers.sharing import router as sharing_router  # noqa: E402
 from app.routers.workspaces import router as workspaces_router  # noqa: E402
 
+app.include_router(auth_router)
 app.include_router(enterprise_router)
 app.include_router(workspaces_router)
 app.include_router(monitors_router)
@@ -281,6 +301,7 @@ app.include_router(internal_router)
 
 
 @app.get("/health", response_model=HealthResponse)
+@limiter.exempt
 def health() -> HealthResponse:
     return HealthResponse(status="ok", version=__version__)
 
@@ -315,6 +336,7 @@ def _alembic_revision_info() -> tuple[frozenset[str], frozenset[str]]:
 
 
 @app.get("/ready", response_model=HealthResponse)
+@limiter.exempt
 def ready(db: Db) -> HealthResponse:
     """Liveness/readiness probe. Unauthenticated by design (load balancers /
     smoke checks call it without credentials) and cheap by design: a single

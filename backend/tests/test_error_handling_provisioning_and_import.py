@@ -74,12 +74,24 @@ def test_ensure_default_workspace_locks_user_row_on_postgres() -> None:
     assert any("FOR UPDATE" in sql and "users" in sql for sql in executed_sql)
 
 
-def test_sync_clerk_principal_is_idempotent_for_default_workspace() -> None:
+def test_sync_github_principal_is_idempotent_for_default_workspace() -> None:
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
-            u1 = auth.sync_clerk_principal(db, clerk_user_id="clerk_1", email="dup@example.com")
-            u2 = auth.sync_clerk_principal(db, clerk_user_id="clerk_1", email="dup@example.com")
+            u1 = auth.sync_github_principal(
+                db,
+                github_user_id="gh_1",
+                email="dup@example.com",
+                email_verified=True,
+                github_login="dup",
+            )
+            u2 = auth.sync_github_principal(
+                db,
+                github_user_id="gh_1",
+                email="dup@example.com",
+                email_verified=True,
+                github_login="dup",
+            )
             assert u1.id == u2.id
             users = db.scalars(select(User)).all()
             workspaces = db.scalars(select(Workspace)).all()

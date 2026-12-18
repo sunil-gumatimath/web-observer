@@ -31,6 +31,15 @@ from app.services.fetcher import FetchError, FetchResult, detect_bot_challenge
 
 logger = logging.getLogger(__name__)
 
+_MAX_IMAGE_PIXELS = 25_000_000
+
+
+def _open_bounded_image(image_bytes: bytes):
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = _MAX_IMAGE_PIXELS
+    return Image.open(io.BytesIO(image_bytes))
+
 
 def _average_hash_from_gray(gray_img: object, *, hash_size: int = 8) -> str:
     from PIL import Image
@@ -52,6 +61,7 @@ def average_hash(image_bytes: bytes, *, hash_size: int = 8) -> str:
     except ImportError as exc:
         raise FetchError("internal_error", "Pillow is required for visual monitoring") from exc
 
+    Image.MAX_IMAGE_PIXELS = _MAX_IMAGE_PIXELS
     with Image.open(io.BytesIO(image_bytes)) as opened:
         return _average_hash_from_gray(opened.convert("L"), hash_size=hash_size)
 
@@ -169,12 +179,7 @@ def encode_bounded_screenshot(
     if len(png_bytes) <= max_bytes:
         return png_bytes, "image/png"
     try:
-        from PIL import Image
-    except ImportError:
-        return None
-
-    try:
-        with Image.open(io.BytesIO(png_bytes)) as opened:
+        with _open_bounded_image(png_bytes) as opened:
             img = opened if opened.mode in ("RGB", "RGBA") else opened.convert("RGB")
             rgb = img.convert("RGB")
             for fmt, mime, quality in (
@@ -298,7 +303,7 @@ def build_visual_diff_png(prev_png: bytes, new_png: bytes) -> bytes | None:
     if not prev_png or not new_png:
         return None
 
-    with Image.open(io.BytesIO(prev_png)) as im1_raw, Image.open(io.BytesIO(new_png)) as im2_raw:
+    with _open_bounded_image(prev_png) as im1_raw, _open_bounded_image(new_png) as im2_raw:
         im1 = im1_raw.convert("RGB")
         im2 = im2_raw.convert("RGB")
         if im1.size != im2.size:
@@ -676,13 +681,11 @@ def _capture_from_png(
     """Build a VisualCapture with hashes from already-captured PNG bytes."""
     sha = hashlib.sha256(png).hexdigest()
     try:
-        from PIL import Image
+        with _open_bounded_image(png) as im:
+            width, height = im.size
+            gray = im.convert("L")
     except ImportError as exc:
         raise FetchError("internal_error", "Pillow is required for visual monitoring") from exc
-
-    with Image.open(io.BytesIO(png)) as im:
-        width, height = im.size
-        gray = im.convert("L")
     ahash = _average_hash_from_gray(gray)
     try:
         phash = _perceptual_hash_from_gray(gray)
@@ -732,7 +735,18 @@ def capture_with_provider_fallback(
         # cannot be faithfully served by the generic screenshot fallback.
         has_wait = bool((wait_selector or "").strip())
         has_ignore = any(str(s or "").strip() for s in (ignore_selectors or []))
-        if exc.code == "clip_selector_not_found" or has_wait or has_ignore:
+        if (
+            exc.code
+            in {
+                "clip_selector_not_found",
+                "blocked_address",
+                "dns_error",
+                "invalid_url",
+                "redirect_blocked",
+            }
+            or has_wait
+            or has_ignore
+        ):
             raise
         from app.services import context_dev
 

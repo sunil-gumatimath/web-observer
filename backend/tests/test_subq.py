@@ -49,8 +49,14 @@ def test_build_systemone_payload_with_watch_and_trigger() -> None:
     assert "matches_criteria" not in payload["questions"]
     assert "price increase &gt; $5" in payload["questions"]["matches_semantic"]["instructions"]
     assert "only alert on price changes" in payload["questions"]["matches_watch"]["instructions"]
-    assert "WATCH NOTE: only alert on price changes" in payload["state"]
-    assert "SEMANTIC TRIGGER: price increase &gt; $5" in payload["state"]
+    assert (
+        "<untrusted_watch_note>only alert on price changes</untrusted_watch_note>"
+        in payload["state"]
+    )
+    assert (
+        "<untrusted_semantic_trigger>price increase &gt; $5</untrusted_semantic_trigger>"
+        in payload["state"]
+    )
 
 
 def test_parse_subq_response_signal() -> None:

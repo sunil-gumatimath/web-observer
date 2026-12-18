@@ -129,6 +129,37 @@ def test_screenshot_asset_access_controls(monkeypatch):
             db.add_all([mon, other_mon])
             db.flush()
 
+            from app.models import ChangeEvent, MonitorRun, Snapshot
+
+            run = MonitorRun(
+                id=run_id,
+                workspace_id=ws.id,
+                monitor_id=mon_id,
+                config_version=1,
+                idempotency_key=f"shot-test:{run_id}",
+                scheduled_at=datetime.now(UTC),
+                status="succeeded",
+            )
+            snap = Snapshot(
+                workspace_id=ws.id,
+                monitor_id=mon_id,
+                run_id=run_id,
+                content_hash="a" * 64,
+                normalized_text="after",
+            )
+            db.add_all([run, snap])
+            db.flush()
+            db.add(
+                ChangeEvent(
+                    workspace_id=ws.id,
+                    monitor_id=mon_id,
+                    run_id=run_id,
+                    new_snapshot_id=snap.id,
+                    new_hash="a" * 64,
+                    is_noise=False,
+                    diff_summary="changed",
+                )
+            )
             valid_token = "share-valid-token"
             disabled_token = "share-disabled-token"
             expired_token = "share-expired-token"

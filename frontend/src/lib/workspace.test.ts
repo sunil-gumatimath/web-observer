@@ -1,16 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
-  getClerkUserIdMock,
-  setClerkUserIdMock,
+  getCurrentUserIdMock,
+  setCurrentUserIdMock,
   removeItemMock,
   getItemMock,
   setItemMock,
   meMock,
   createWorkspaceMock,
 } = vi.hoisted(() => ({
-  getClerkUserIdMock: vi.fn<() => string | null>(() => null),
-  setClerkUserIdMock: vi.fn(),
+  getCurrentUserIdMock: vi.fn<() => string | null>(() => null),
+  setCurrentUserIdMock: vi.fn(),
   removeItemMock: vi.fn(),
   getItemMock: vi.fn<() => string | null>(() => null),
   setItemMock: vi.fn(),
@@ -19,11 +19,12 @@ const {
 }));
 
 vi.mock("@/lib/auth-token", () => ({
-  getClerkUserId: getClerkUserIdMock,
-  setClerkUserId: setClerkUserIdMock,
+  getCurrentUserId: getCurrentUserIdMock,
+  setCurrentUserId: setCurrentUserIdMock,
 }));
 
 vi.mock("@/lib/api", () => ({
+  isGithubOAuthEnabled: vi.fn(async () => true),
   api: {
     me: meMock,
     createWorkspace: createWorkspaceMock,
@@ -33,7 +34,7 @@ vi.mock("@/lib/api", () => ({
 }));
 
 vi.mock("@/lib/config", () => ({
-  config: { clerkEnabled: true, devWorkspaceId: "" },
+  config: { devModeEnabled: false, devWorkspaceId: "" },
 }));
 
 import { ensureWorkspace, invalidateWorkspace, switchWorkspace } from "@/lib/workspace";
@@ -51,8 +52,8 @@ describe("workspace cache invalidation", () => {
       localStorage: storage,
       addEventListener: vi.fn(),
     });
-    getClerkUserIdMock.mockReturnValue(null);
-    setClerkUserIdMock.mockClear();
+    getCurrentUserIdMock.mockReturnValue(null);
+    setCurrentUserIdMock.mockClear();
     removeItemMock.mockClear();
     meMock.mockReset();
     createWorkspaceMock.mockReset();
@@ -62,28 +63,28 @@ describe("workspace cache invalidation", () => {
     vi.unstubAllGlobals();
   });
 
-  it("clears the tracked Clerk user id and the stored workspace id", () => {
+  it("clears the tracked user id and the stored workspace id", () => {
     invalidateWorkspace();
 
-    expect(setClerkUserIdMock).toHaveBeenCalledWith(null);
+    expect(setCurrentUserIdMock).toHaveBeenCalledWith(null);
     expect(removeItemMock).toHaveBeenCalledWith("web_observer_workspace_id");
   });
 
   it("re-resolves the workspace for the new user after invalidation", async () => {
-    getClerkUserIdMock.mockReturnValue("user-a");
+    getCurrentUserIdMock.mockReturnValue("user-a");
     meMock.mockResolvedValueOnce({
-      clerk_user_id: "user-a",
+      github_user_id: "user-a",
       workspaces: [{ id: "ws-a", name: "A", created_at: "" }],
     });
     await expect(ensureWorkspace()).resolves.toBe("ws-a");
 
     // Sign-out invalidates the cache and clears the tracked identity.
-    getClerkUserIdMock.mockReturnValue(null);
+    getCurrentUserIdMock.mockReturnValue(null);
     invalidateWorkspace();
 
-    getClerkUserIdMock.mockReturnValue("user-b");
+    getCurrentUserIdMock.mockReturnValue("user-b");
     meMock.mockResolvedValueOnce({
-      clerk_user_id: "user-b",
+      github_user_id: "user-b",
       workspaces: [{ id: "ws-b", name: "B", created_at: "" }],
     });
     await expect(ensureWorkspace()).resolves.toBe("ws-b");
@@ -102,7 +103,7 @@ describe("workspace cache invalidation", () => {
     const oldPromise = ensureWorkspace();
     invalidateWorkspace();
 
-    getClerkUserIdMock.mockReturnValue("user-b");
+    getCurrentUserIdMock.mockReturnValue("user-b");
     let resolveNewMe!: (v: unknown) => void;
     meMock.mockImplementationOnce(
       () =>
@@ -112,26 +113,24 @@ describe("workspace cache invalidation", () => {
     );
 
     const newPromise = ensureWorkspace();
-    // Stale failure must not clear the newer resolution's promise.
     rejectOldMe(new Error("aborted"));
     await expect(oldPromise).rejects.toThrow("aborted");
 
-    // A concurrent caller must still reuse the newer in-flight promise (no extra /me call).
     const concurrentPromise = ensureWorkspace();
     expect(meMock).toHaveBeenCalledTimes(2);
 
     resolveNewMe({
-      clerk_user_id: "user-b",
+      github_user_id: "user-b",
       workspaces: [{ id: "ws-b", name: "B", created_at: "" }],
     });
     await expect(Promise.all([newPromise, concurrentPromise])).resolves.toEqual(["ws-b", "ws-b"]);
     expect(readCache<string>("activeWorkspaceId")?.data).toBe("ws-b");
   });
 
-  it("preserves the Clerk identity marker across switchWorkspace so user switches are still detected (#71)", async () => {
-    getClerkUserIdMock.mockReturnValue("user-a");
+  it("preserves the identity marker across switchWorkspace so user switches are still detected (#71)", async () => {
+    getCurrentUserIdMock.mockReturnValue("user-a");
     meMock.mockResolvedValueOnce({
-      clerk_user_id: "user-a",
+      github_user_id: "user-a",
       workspaces: [
         { id: "ws-a1", name: "A1", created_at: "" },
         { id: "ws-a2", name: "A2", created_at: "" },
@@ -139,20 +138,17 @@ describe("workspace cache invalidation", () => {
     });
     await expect(ensureWorkspace()).resolves.toBe("ws-a1");
 
-    // Switching workspaces must keep the tracked Clerk identity as "user-a".
-    setClerkUserIdMock.mockClear();
+    setCurrentUserIdMock.mockClear();
     switchWorkspace("ws-a2");
-    expect(setClerkUserIdMock).toHaveBeenLastCalledWith("user-a");
+    expect(setCurrentUserIdMock).toHaveBeenLastCalledWith("user-a");
     expect(readCache<string>("activeWorkspaceUid")?.data).toBe("user-a");
 
-    // Same user re-uses the switched workspace without re-calling /me.
     await expect(ensureWorkspace()).resolves.toBe("ws-a2");
     expect(meMock).toHaveBeenCalledTimes(1);
 
-    // If Clerk later changes to "user-b", ensureWorkspace detects the mismatch and invalidates ws-a2.
-    getClerkUserIdMock.mockReturnValue("user-b");
+    getCurrentUserIdMock.mockReturnValue("user-b");
     meMock.mockResolvedValueOnce({
-      clerk_user_id: "user-b",
+      github_user_id: "user-b",
       workspaces: [{ id: "ws-b1", name: "B1", created_at: "" }],
     });
     await expect(ensureWorkspace()).resolves.toBe("ws-b1");
@@ -172,7 +168,7 @@ describe("workspace cache invalidation", () => {
     invalidateWorkspace();
 
     resolveOldMe({
-      clerk_user_id: "user-a",
+      github_user_id: "user-a",
       workspaces: [{ id: "ws-old", name: "Old", created_at: "" }],
     });
     await expect(oldPromise).rejects.toThrow(/stale|unavailable/i);
@@ -190,15 +186,15 @@ describe("workspace cache invalidation", () => {
     const oldPromise = ensureWorkspace();
     invalidateWorkspace();
 
-    getClerkUserIdMock.mockReturnValue("user-b");
+    getCurrentUserIdMock.mockReturnValue("user-b");
     meMock.mockResolvedValueOnce({
-      clerk_user_id: "user-b",
+      github_user_id: "user-b",
       workspaces: [{ id: "ws-new", name: "New", created_at: "" }],
     });
     const newPromise = ensureWorkspace();
 
     resolveOldMe({
-      clerk_user_id: "user-a",
+      github_user_id: "user-a",
       workspaces: [{ id: "ws-old", name: "Old", created_at: "" }],
     });
     await expect(oldPromise).resolves.toBe("ws-new");

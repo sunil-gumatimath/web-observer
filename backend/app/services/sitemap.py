@@ -98,6 +98,9 @@ def _read_sitemap_document(
 
 
 def _parse_sitemap_xml_with_root(text: str) -> tuple[str | None, list[str]]:
+    lowered_head = (text or "")[:16384].lower()
+    if "<!doctype" in lowered_head or "<!entity" in lowered_head:
+        raise SitemapError("invalid_xml", "Sitemap XML DTD/entity declarations are not allowed")
     try:
         root = ET.fromstring(text)
     except ET.ParseError as exc:
@@ -174,6 +177,18 @@ def _robots_sitemap_urls(url: str, *, timeout_seconds: int, max_bytes: int) -> l
 # Bound discovery on scheduled/manual monitor checks so a large sitemapindex
 # finishes well within run_http_check's 120s time_limit.
 _MONITOR_TOTAL_TIMEOUT_SECONDS = 75.0
+_MAX_CHILD_SITEMAPS = 20
+
+
+def _same_origin(candidate: str, base_url: str) -> bool:
+    c = urlparse(candidate)
+    b = urlparse(base_url)
+    return (
+        c.scheme.lower() in ("http", "https")
+        and (c.hostname or "").lower().rstrip(".") == (b.hostname or "").lower().rstrip(".")
+        and (c.port or (443 if c.scheme.lower() == "https" else 80))
+        == (b.port or (443 if b.scheme.lower() == "https" else 80))
+    )
 
 
 def discover_sitemap_urls(
@@ -183,7 +198,7 @@ def discover_sitemap_urls(
     max_response_bytes: int | None = None,
     max_urls: int = 500,
     max_depth: int = 3,
-    total_timeout_seconds: float | None = None,
+    total_timeout_seconds: float | None = 60.0,
     _depth: int = 0,
     _seen: set[str] | None = None,
 ) -> list[str]:
@@ -307,7 +322,9 @@ def discover_sitemap_urls(
             if robots_timeout is not None
             else []
         )
-        for sm in robots_locs:
+        for sm in robots_locs[:_MAX_CHILD_SITEMAPS]:
+            if not _same_origin(sm, base_url):
+                continue
             req_timeout = _remaining_timeout()
             if req_timeout is None:
                 break
@@ -326,7 +343,12 @@ def discover_sitemap_urls(
 
     # 3) Recurse into child sitemaps (sitemapindex), bounded by depth and budget.
     if child_sitemaps:
+        fetched_children = 0
         for child, child_depth in child_sitemaps:
+            if not _same_origin(child, base_url):
+                continue
+            if fetched_children >= _MAX_CHILD_SITEMAPS:
+                break
             if child_depth > limits.max_depth:
                 failed_child_sitemaps += 1
                 continue
@@ -339,6 +361,7 @@ def discover_sitemap_urls(
             if child in seen:
                 continue
             seen.add(child)
+            fetched_children += 1
             doc = _read_sitemap_document(
                 child,
                 timeout_seconds=req_timeout,

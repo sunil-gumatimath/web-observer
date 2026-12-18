@@ -25,8 +25,7 @@ import { api } from "@/lib/api";
 import { relativeTime } from "@/lib/format";
 import type { AlertInboxItem, AlertsSummary, ChangeEventDetail, Monitor } from "@/lib/types";
 import { usePageTitle } from "@/lib/use-page-title";
-import { getClerkUserId } from "@/lib/auth-token";
-import { config } from "@/lib/config";
+import { getCurrentUserId } from "@/lib/auth-token";
 import { ensureWorkspace, invalidateWorkspace } from "@/lib/workspace";
 import { fetchCached, invalidateCachePrefix, readCache } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
@@ -96,12 +95,11 @@ async function fetchAlertsTabData(ws: string, f: Filter, lim: number, force = fa
 
 export default function AlertsPage() {
 	usePageTitle("Alerts");
-	const currentAuthUid = config.clerkEnabled ? getClerkUserId() : null;
+	const currentAuthUid = getCurrentUserId();
 	const rawInitialWs = readCache<string>("activeWorkspaceId")?.data ?? null;
 	const cachedWsUid = readCache<string | null>("activeWorkspaceUid")?.data ?? null;
 	const identityChanged = Boolean(
-		config.clerkEnabled &&
-			rawInitialWs &&
+		rawInitialWs &&
 			currentAuthUid !== null &&
 			cachedWsUid !== currentAuthUid,
 	);

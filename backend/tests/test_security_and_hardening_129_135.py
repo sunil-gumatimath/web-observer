@@ -448,13 +448,14 @@ def test_domain_from_url_returns_unknown_for_schemeless_paths() -> None:
 
 
 def test_s3_credentials_default_to_none_and_fail_closed_for_minioadmin(monkeypatch) -> None:
+    monkeypatch.setitem(Settings.model_config, "env_file", None)
     s = Settings(app_env="development")
     assert s.s3_access_key is None
     assert s.s3_secret_key is None
 
     monkeypatch.delenv("APP_ENV", raising=False)
     monkeypatch.setenv("SECRET_KEY", "test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token")
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token-aaaaaaaaaaaaaaaa")
     monkeypatch.setenv("STORAGE_BACKEND", "s3")
     monkeypatch.setenv("S3_ENDPOINT_URL", "https://r2.example.com")
     monkeypatch.setenv("S3_ACCESS_KEY", "minioadmin")

@@ -132,6 +132,12 @@ def fetch_product_price_with_provider(monitor: Monitor, *, fallback_fetch) -> Fe
         and not track_stock
         and not uses_custom_request
     ):
+        from app.security.ssrf import SSRFError, validate_url_for_fetch
+
+        try:
+            validate_url_for_fetch(monitor.url, resolve_dns=True)
+        except SSRFError as exc:
+            raise FetchError(exc.code, str(exc)) from exc
         started = time.perf_counter()
         try:
             price = context_dev.scrape_product_price(

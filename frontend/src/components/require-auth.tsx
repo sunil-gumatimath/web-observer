@@ -1,87 +1,51 @@
 "use client";
 
-import { useAuth } from "@clerk/nextjs";
 import Link from "next/link";
-import { type ReactNode, useEffect, useState } from "react";
-import { Button, buttonClass, Card, Spinner } from "@/components/ui";
+import { type ReactNode } from "react";
+import { useSession } from "@/components/providers";
+import { buttonClass, Card, Spinner } from "@/components/ui";
 import { config } from "@/lib/config";
 
 /**
- * Prevents app pages from spinning forever when Clerk never finishes or the
- * user is signed out. Data loaders only mount after a session is ready.
+ * Prevents app pages from firing unauthenticated API requests before the
+ * session cookie check finishes or when the visitor is signed out.
  */
 export function RequireAuth({ children }: { children: ReactNode }) {
-  // Dev mode without Clerk: pages use X-Internal-Token, no session gate.
-  // Only active when devModeEnabled — production always requires a Clerk session.
-  if (config.devModeEnabled && !config.clerkEnabled) {
+  const { isLoaded, isSignedIn, githubOAuthEnabled } = useSession();
+
+  if (!isLoaded) {
+    return <Spinner label="Checking session…" />;
+  }
+
+  // Dev mode without GitHub OAuth configured: pages use X-Internal-Token.
+  if (config.devModeEnabled && !githubOAuthEnabled) {
     return <>{children}</>;
   }
-  // Production build without NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY: ClerkProvider
-  // is not mounted in layout.tsx, so fail closed without calling useAuth().
-  if (!config.clerkEnabled) {
-    return <SignInRequiredCard />;
+
+  if (!isSignedIn) {
+    return <SignInRequiredCard githubOAuthEnabled={githubOAuthEnabled} />;
   }
-  return <ClerkRequireAuth>{children}</ClerkRequireAuth>;
+
+  return <>{children}</>;
 }
 
-function SignInRequiredCard() {
+function SignInRequiredCard({ githubOAuthEnabled }: { githubOAuthEnabled: boolean }) {
   return (
     <Card className="mx-auto max-w-lg p-6">
       <h1 className="text-lg font-semibold text-[var(--fg)]">Sign in required</h1>
       <p className="mt-2 text-sm text-[var(--ink-muted)]">
-        You need a Clerk session to load workspaces and monitors. API calls cannot use the
-        internal token while Clerk is enabled.
+        {githubOAuthEnabled
+          ? "Sign in with your GitHub account to load workspaces and monitors."
+          : "GitHub OAuth is not configured on the server yet. Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET to enable sign-in."}
       </p>
       <div className="mt-4 flex flex-wrap gap-2">
         <Link href="/sign-in" className={buttonClass()}>
-          Sign in
+          Sign in with GitHub
         </Link>
-        <Link href="/sign-up" className={buttonClass({ variant: "secondary" })}>
-          Create account
+        <Link href="/" className={buttonClass({ variant: "secondary" })}>
+          Back home
         </Link>
       </div>
     </Card>
   );
-}
-
-function ClerkRequireAuth({ children }: { children: ReactNode }) {
-  const { isLoaded, isSignedIn } = useAuth();
-  const [waitedTooLong, setWaitedTooLong] = useState(false);
-
-  useEffect(() => {
-    if (isLoaded) return;
-    const t = setTimeout(() => setWaitedTooLong(true), 12_000);
-    return () => clearTimeout(t);
-  }, [isLoaded]);
-
-  if (!isLoaded) {
-    if (waitedTooLong) {
-      return (
-        <Card className="mx-auto max-w-lg p-6">
-          <h1 className="text-lg font-semibold text-[var(--fg)]">
-            Sign-in is taking too long
-          </h1>
-          <p className="mt-2 text-sm text-[var(--ink-muted)]">
-            Clerk did not finish loading a session. Check your network, disable blockers for{" "}
-            <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)]">clerk.accounts.dev</code>, then retry.
-          </p>
-          <div className="mt-4 flex flex-wrap gap-2">
-            <Link href="/sign-in" className={buttonClass()}>
-              Go to sign in
-            </Link>
-            <Button type="button" variant="secondary" onClick={() => window.location.reload()}>
-              Reload page
-            </Button>
-          </div>
-        </Card>
-      );
-    }
-    return <Spinner label="Checking session…" />;
-  }
-
-  if (!isSignedIn) {
-    return <SignInRequiredCard />;
-  }
-
-  return <>{children}</>;
 }

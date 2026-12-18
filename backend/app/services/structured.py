@@ -52,12 +52,12 @@ def parse_json_body(text: str) -> Any:
     """Parse JSON body, rejecting NaN/Infinity and unwrapping Playwright ``<pre>`` shells."""
     try:
         return json.loads(text, parse_constant=_reject_non_finite)
-    except (json.JSONDecodeError, ValueError) as exc:
+    except (json.JSONDecodeError, ValueError, RecursionError) as exc:
         unwrapped = _unwrap_playwright_json_pre(text)
         if unwrapped is not None:
             try:
                 return json.loads(unwrapped, parse_constant=_reject_non_finite)
-            except (json.JSONDecodeError, ValueError):
+            except (json.JSONDecodeError, ValueError, RecursionError):
                 pass
         raise ExtractionError("extraction_failed", f"Response is not valid JSON: {exc}") from exc
 
@@ -183,13 +183,18 @@ def extract_html_list(
                 n.decompose()
         except Exception as exc:  # noqa: BLE001
             raise ExtractionError("extraction_failed", f"Invalid ignore selector: {sel}") from exc
-    nodes = tree.css(css_selector)
+    try:
+        nodes = tree.css(css_selector)
+    except Exception as exc:  # noqa: BLE001
+        raise ExtractionError(
+            "extraction_failed", f"Invalid list selector: {css_selector}"
+        ) from exc
     if not nodes:
         raise ExtractionError(
             "selector_not_found", f"List selector matched nothing: {css_selector}"
         )
     items: list[str] = []
-    for node in nodes:
+    for node in nodes[:2000]:
         t = re.sub(r"\s+", " ", normalize_text(node.text(separator=" ", strip=True))).strip()
         if not t:
             continue

@@ -66,10 +66,12 @@ def _inject_base(html: str, base_url: str) -> str:
     ``<base>`` is replaced, otherwise one is injected right after ``<head>``
     (or prepended when the document has no head).
     """
-    safe = base_url.replace('"', "%22")
+    from html import escape as _html_escape
+
+    safe = _html_escape(base_url, quote=True)
     tag = f'<base href="{safe}">'
     if re.search(r"<base\b", html, re.IGNORECASE):
-        return re.sub(r"<base\b[^>]*>", tag, html, count=1, flags=re.IGNORECASE)
+        return re.sub(r"<base\b[^>]*>", lambda _m: tag, html, count=1, flags=re.IGNORECASE)
     match = re.search(r"<head\b[^>]*>", html, re.IGNORECASE)
     if match:
         pos = match.end()

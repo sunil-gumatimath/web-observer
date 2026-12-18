@@ -367,6 +367,7 @@ def pinned_post(
                 transport=transport,
                 timeout=attempt_timeout,
                 follow_redirects=False,
+                trust_env=False,
             ) as client:
                 req_kwargs: dict[str, object] = {"headers": headers}
                 if content is not None:

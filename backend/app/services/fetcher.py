@@ -455,8 +455,32 @@ def fetch_url(
         headers["Accept"] = accept_header
     custom_keys: set[str] = set()
     auto_content_type = False
+    _FORBIDDEN_HEADERS = frozenset(
+        {
+            "host",
+            "content-length",
+            "transfer-encoding",
+            "connection",
+            "upgrade",
+            "te",
+            "trailer",
+            "keep-alive",
+            "proxy-authorization",
+            "proxy-connection",
+        }
+    )
+
+    def _validate_extra_header(name: str, val: str) -> None:
+        if any(ch in name for ch in ("\r", "\n", "\x00")) or any(
+            ch in val for ch in ("\r", "\n", "\x00")
+        ):
+            raise FetchError("invalid_request", f"Invalid control character in header {name!r}")
+        if name.strip().lower() in _FORBIDDEN_HEADERS:
+            raise FetchError("invalid_request", f"Forbidden request header: {name}")
+
     if request_headers:
         for k, v in request_headers.items():
+            _validate_extra_header(k, v)
             lower_k = k.lower()
             for existing_k in [ek for ek in headers if ek.lower() == lower_k]:
                 if existing_k != k:

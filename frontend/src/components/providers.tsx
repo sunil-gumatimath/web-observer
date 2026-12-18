@@ -1,77 +1,148 @@
 "use client";
 
+import {
+  createContext,
+  Fragment,
+  useCallback,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { ToastProvider } from "@/components/toasts";
-import { useAuth } from "@clerk/nextjs";
-import { Fragment, useEffect, useRef, useState, type ReactNode } from "react";
-import { getClerkUserId, setAuthTokenGetter, setClerkUserId } from "@/lib/auth-token";
+import {
+  api,
+  ApiError,
+  isGithubOAuthEnabled,
+  resetAuthStatusCache,
+  type MeResponse,
+} from "@/lib/api";
+import { getCurrentUserId, setCurrentUserId } from "@/lib/auth-token";
 import { config } from "@/lib/config";
 import { invalidateWorkspace } from "@/lib/workspace";
 
+type SessionContextValue = {
+  isLoaded: boolean;
+  isSignedIn: boolean;
+  githubOAuthEnabled: boolean;
+  me: MeResponse | null;
+  refresh: () => Promise<void>;
+  signOut: () => Promise<void>;
+};
+
+const SessionContext = createContext<SessionContextValue>({
+  isLoaded: false,
+  isSignedIn: false,
+  githubOAuthEnabled: !config.devModeEnabled,
+  me: null,
+  refresh: async () => undefined,
+  signOut: async () => undefined,
+});
+
+export function useSession(): SessionContextValue {
+  return useContext(SessionContext);
+}
+
 /**
- * Bridges Clerk session tokens to the FastAPI client.
- * ClerkProvider is provided by root layout (clerk init).
- *
- * Important: do not return a different tree based on `isLoaded` during render.
- * That causes React hydration mismatches (and browser extensions often make
- * them worse by injecting attributes on the temporary Loading DOM node).
- * API calls already wait for a token in `lib/api.ts`.
+ * Resolves the active session from the backend `/api/v1/me` endpoint (backed
+ * by the HttpOnly GitHub OAuth session cookie, or dev `X-Internal-Token` when
+ * GitHub OAuth is not configured) and clears workspace caches on user switches
+ * or sign-out.
  */
-function ClerkTokenBridge({ children }: { children: ReactNode }) {
-  const { getToken, isLoaded, isSignedIn, userId } = useAuth();
-  const prevUserIdRef = useRef<string | null>(null);
+function SessionProvider({ children }: { children: ReactNode }) {
+  const [isLoaded, setIsLoaded] = useState(false);
+  const [githubOAuthEnabled, setGithubOAuthEnabled] = useState(!config.devModeEnabled);
+  const [me, setMe] = useState<MeResponse | null>(null);
   const [sessionGeneration, setSessionGeneration] = useState(0);
+  const prevUserIdRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    if (!isLoaded) return;
-    // getAuthToken() also races a timeout; keep this thin.
-    setAuthTokenGetter(async () => {
-      try {
-        return (await getToken()) ?? null;
-      } catch {
-        return null;
-      }
-    });
-    return () => setAuthTokenGetter(null);
-  }, [getToken, isLoaded]);
+  const loadSession = useCallback(async () => {
+    const oauthEnabled = await isGithubOAuthEnabled();
+    setGithubOAuthEnabled(oauthEnabled);
 
-  useEffect(() => {
-    if (!isLoaded) return;
-    if (!isSignedIn || !userId) {
-      const hadUser = prevUserIdRef.current !== null || getClerkUserId() !== null;
-      prevUserIdRef.current = null;
-      invalidateWorkspace();
-      // invalidateWorkspace() already clears it, but make the sign-out path
-      // explicit here so a future change to that helper cannot regress it.
-      setClerkUserId(null);
-      if (hadUser) {
-        setSessionGeneration((g) => g + 1);
-      }
+    // In dev mode without GitHub OAuth configured, don't gate public pages on /me.
+    if (config.devModeEnabled && !oauthEnabled) {
+      setMe(null);
+      setIsLoaded(true);
       return;
     }
 
-    const tracked = getClerkUserId();
-    const switchedUser =
-      (prevUserIdRef.current !== null && prevUserIdRef.current !== userId) ||
-      (tracked !== null && tracked !== userId);
-    prevUserIdRef.current = userId;
-    if (switchedUser) {
-      invalidateWorkspace();
-      setClerkUserId(userId);
-      setSessionGeneration((g) => g + 1);
-    } else {
-      setClerkUserId(userId);
+    try {
+      const nextMe = await api.me();
+      const nextUid = nextMe.github_user_id ?? nextMe.id ?? null;
+      const tracked = getCurrentUserId();
+      const switchedUser =
+        (prevUserIdRef.current !== null && prevUserIdRef.current !== nextUid) ||
+        (tracked !== null && nextUid !== null && tracked !== nextUid);
+      prevUserIdRef.current = nextUid;
+      if (switchedUser) {
+        invalidateWorkspace();
+        setCurrentUserId(nextUid);
+        setSessionGeneration((g) => g + 1);
+      } else {
+        setCurrentUserId(nextUid);
+      }
+      setMe(nextMe);
+    } catch (err) {
+      const hadUser = prevUserIdRef.current !== null || getCurrentUserId() !== null;
+      prevUserIdRef.current = null;
+      if (err instanceof ApiError && err.status === 401) {
+        invalidateWorkspace();
+        setCurrentUserId(null);
+        setMe(null);
+        if (hadUser) {
+          setSessionGeneration((g) => g + 1);
+        }
+      } else {
+        setMe(null);
+      }
+    } finally {
+      setIsLoaded(true);
     }
-  }, [isLoaded, isSignedIn, userId]);
+  }, []);
 
-  return <Fragment key={sessionGeneration}>{children}</Fragment>;
+  useEffect(() => {
+    void loadSession();
+  }, [loadSession]);
+
+  const signOut = useCallback(async () => {
+    try {
+      await api.logout();
+    } catch {
+      // Clear local state even if the API request fails.
+    } finally {
+      resetAuthStatusCache();
+      prevUserIdRef.current = null;
+      invalidateWorkspace();
+      setCurrentUserId(null);
+      setMe(null);
+      setSessionGeneration((g) => g + 1);
+    }
+  }, []);
+
+  const isSignedIn = Boolean(me && !me.is_internal);
+
+  return (
+    <SessionContext.Provider
+      value={{
+        isLoaded,
+        isSignedIn,
+        githubOAuthEnabled,
+        me,
+        refresh: loadSession,
+        signOut,
+      }}
+    >
+      <Fragment key={sessionGeneration}>{children}</Fragment>
+    </SessionContext.Provider>
+  );
 }
 
 export function Providers({ children }: { children: ReactNode }) {
-  const inner = config.clerkEnabled ? (
-    <ClerkTokenBridge>{children}</ClerkTokenBridge>
-  ) : (
-    <>{children}</>
+  return (
+    <ToastProvider>
+      <SessionProvider>{children}</SessionProvider>
+    </ToastProvider>
   );
-  // Toasts are global — mounted once so any page can call useToast().
-  return <ToastProvider>{inner}</ToastProvider>;
 }

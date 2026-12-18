@@ -111,12 +111,12 @@ export function brandHostname(url: string | null | undefined): string {
   }
 }
 
-/** Which kind of image `brandPreviewUrl` resolves to (live > hero). */
+/** Which kind of image `brandPreviewUrl` resolves to (hero > live). */
 export function brandPreviewKind(
   brand: MonitorBrand | null | undefined,
 ): BrandPreviewKind | null {
-  if (livePreviewUrl(brand)) return "live";
   if (brandHeroUrl(brand)) return "hero";
+  if (livePreviewUrl(brand)) return "live";
   return null;
 }
 
@@ -132,16 +132,16 @@ export function isLivePreviewStale(
 }
 
 /**
- * Best available image for a monitor's hero banner (WebDog-style precedence).
+ * Best available image for a monitor's hero banner.
  *
- * Prefers a live web screenshot of the page (`preview_path`), then falls back
- * to the site's own og:image (`hero_path` / `hero_url`). A logo is never used
+ * Prefers the site's own og:image (`hero_path` / `hero_url`), then falls back
+ * to a live web screenshot of the page (`preview_path`). A logo is never used
  * as the banner; sites with neither get a gradient brand card instead.
  */
 export function brandPreviewUrl(brand: MonitorBrand | null | undefined): string | null {
-  const live = livePreviewUrl(brand);
-  if (live) return live;
   const hero = brandHeroUrl(brand);
   if (hero) return hero;
+  const live = livePreviewUrl(brand);
+  if (live) return live;
   return null;
 }

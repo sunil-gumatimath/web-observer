@@ -20,7 +20,7 @@ def unified_diff(
         after_lines[-1] += "\n"
     return "".join(
         difflib.unified_diff(
-            before_lines, after_lines, fromfile=fromfile, tofile=tofile, lineterm=""
+            before_lines, after_lines, fromfile=fromfile, tofile=tofile, lineterm="\n"
         )
     )
 

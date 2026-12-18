@@ -25,6 +25,6 @@ export function triggerBlobDownload(blob: Blob, filename: string): void {
   document.body.appendChild(anchor);
   anchor.click();
   anchor.remove();
-  // Give the browser a tick to start the download before releasing the blob.
-  setTimeout(() => URL.revokeObjectURL(url), 0);
+  // Give browsers enough time (esp. Firefox/Safari) to initiate the download.
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }

@@ -1,38 +1,49 @@
 // @vitest-environment jsdom
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi, beforeEach } from "vitest";
+import { cleanup, render, screen } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const configState = vi.hoisted(() => ({
   devModeEnabled: false,
-  clerkEnabled: false,
-  useClerkAuth: true,
   devWorkspaceId: "",
-  apiBaseUrl: "http://127.0.0.1:8002",
+  apiBaseUrl: "",
+  serverApiBaseUrl: "http://127.0.0.1:8002",
+  sessionCookieName: "wo_session",
   internalToken: "",
-  clerkPublishableKey: "",
   cfBeaconToken: "",
+}));
+
+const sessionState = vi.hoisted(() => ({
+  isLoaded: true,
+  isSignedIn: false,
+  githubOAuthEnabled: true,
+  me: null,
+  refresh: vi.fn(),
+  signOut: vi.fn(),
 }));
 
 vi.mock("@/lib/config", () => ({
   config: configState,
 }));
 
-vi.mock("@clerk/nextjs", () => ({
-  useAuth: () => {
-    throw new Error("You must wrap your application in a <ClerkProvider> component.");
-  },
-  UserButton: () => null,
+vi.mock("@/components/providers", () => ({
+  useSession: () => sessionState,
 }));
 
 import { RequireAuth } from "./require-auth";
 
-describe("RequireAuth (#31)", () => {
+describe("RequireAuth", () => {
   beforeEach(() => {
     configState.devModeEnabled = false;
-    configState.clerkEnabled = false;
+    sessionState.isLoaded = true;
+    sessionState.isSignedIn = false;
+    sessionState.githubOAuthEnabled = true;
   });
 
-  it("renders Sign in required card instead of crashing when prod has no Clerk key", () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it("renders Sign in required card when signed out in production", () => {
     render(
       <RequireAuth>
         <div>Secret dashboard</div>
@@ -42,9 +53,19 @@ describe("RequireAuth (#31)", () => {
     expect(screen.queryByText("Secret dashboard")).toBeNull();
   });
 
-  it("renders children in dev mode without Clerk", () => {
+  it("renders children when signed in with GitHub OAuth", () => {
+    sessionState.isSignedIn = true;
+    render(
+      <RequireAuth>
+        <div>Authenticated dashboard</div>
+      </RequireAuth>,
+    );
+    expect(screen.getByText("Authenticated dashboard")).toBeTruthy();
+  });
+
+  it("renders children in dev mode when GitHub OAuth is not configured", () => {
     configState.devModeEnabled = true;
-    configState.clerkEnabled = false;
+    sessionState.githubOAuthEnabled = false;
     render(
       <RequireAuth>
         <div>Dev dashboard</div>

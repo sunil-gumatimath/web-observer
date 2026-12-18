@@ -82,12 +82,14 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
     # Ephemeral per-process defaults are fine for local dev; production
     # MUST pin SECRET_KEY / INTERNAL_API_TOKEN via environment.
-    secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(32))
-    previous_secret_key: str | None = None
-    internal_api_token: str = Field(default_factory=lambda: secrets.token_urlsafe(24))
+    secret_key: str = Field(default_factory=lambda: secrets.token_urlsafe(32), repr=False)
+    previous_secret_key: str | None = Field(default=None, repr=False)
+    internal_api_token: str = Field(default_factory=lambda: secrets.token_urlsafe(24), repr=False)
 
-    database_url: str = "postgresql+psycopg://monitor:monitor@localhost:5432/web_observer"
-    redis_url: str = "redis://localhost:6379/0"
+    database_url: str = Field(
+        default="postgresql+psycopg://monitor:monitor@localhost:5432/web_observer", repr=False
+    )
+    redis_url: str = Field(default="redis://localhost:6379/0", repr=False)
 
     default_timeout_seconds: int = 30
     default_max_response_bytes: int = 2_000_000
@@ -140,8 +142,8 @@ class Settings(BaseSettings):
     storage_backend: str = "local"
     local_storage_path: str = "./data/snapshots"
     s3_endpoint_url: str | None = None
-    s3_access_key: str | None = None
-    s3_secret_key: str | None = None
+    s3_access_key: str | None = Field(default=None, repr=False)
+    s3_secret_key: str | None = Field(default=None, repr=False)
     s3_bucket: str = "monitor-snapshots"
     # Optional dedicated bucket for screenshot objects (public CDN via an R2
     # custom domain — see docs/guides/cloudflare-free-features.md §2). None =
@@ -150,21 +152,25 @@ class Settings(BaseSettings):
     s3_screenshot_bucket: str | None = None
     s3_region: str = "auto"
 
-    resend_api_key: str | None = None
+    resend_api_key: str | None = Field(default=None, repr=False)
     # Use onboarding@resend.dev for testing; switch to your domain after Resend verifies it
     email_from: str = "onboarding@resend.dev"
 
-    clerk_jwks_url: str | None = None
-    clerk_issuer: str | None = None
-    # Expected `aud` for Clerk session tokens. Optional: Clerk session tokens
-    # often omit `aud`, so verification is enforced only when this is set (or
-    # when the token itself carries an `aud` claim). See verify_clerk_token.
-    clerk_audience: str | None = None
-    sentry_dsn: str | None = None
+    github_client_id: str | None = None
+    github_client_secret: str | None = Field(default=None, repr=False)
+    # Explicit callback URL registered in the GitHub OAuth App. When unset,
+    # defaults to ``{FRONTEND_URL or first CORS origin}/api/v1/auth/github/callback``.
+    github_redirect_uri: str | None = None
+    session_cookie_name: str = "wo_session"
+    session_ttl_days: int = 14
+    session_cookie_domain: str | None = None
+    # None = auto: Secure outside development, non-Secure in local HTTP dev.
+    session_cookie_secure: bool | None = None
+    sentry_dsn: str | None = Field(default=None, repr=False)
 
     # AI summaries (optional OpenAI-compatible API)
     ai_summaries_enabled: bool = True
-    llm_api_key: str | None = None
+    llm_api_key: str | None = Field(default=None, repr=False)
     llm_api_base: str = "https://api.kilo.ai/api/gateway"
     # Best live app-probed free Kilo model (2026-12-07); see model_catalog.py.
     llm_model: str = "kilo-auto/free"
@@ -181,14 +187,14 @@ class Settings(BaseSettings):
 
     # SubQ Decisions API (System 1 fast decision model)
     subq_enabled: bool = False
-    subq_api_key: str | None = None
+    subq_api_key: str | None = Field(default=None, repr=False)
     subq_api_base: str = "https://api.subq.ai/v1"
     subq_model: str = "subq-snap-preview"
     subq_noise_threshold: float = 0.70
 
     # Optional Context.dev provider: fetch failover + structured enrichment.
     # Empty string keeps every existing mode on its current fetch path.
-    context_dev_api_key: str = ""
+    context_dev_api_key: str = Field(default="", repr=False)
 
     scheduler_poll_seconds: float = 5.0
     scheduler_batch_size: int = 50
@@ -200,7 +206,7 @@ class Settings(BaseSettings):
     # (My Profile -> API Tokens) unlocks the mode; empty = mode errors
     # cleanly at check time instead of failing at import.
     cloudflare_account_id: str | None = None
-    cloudflare_urlscanner_token: str | None = None
+    cloudflare_urlscanner_token: str | None = Field(default=None, repr=False)
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -233,6 +239,36 @@ class Settings(BaseSettings):
         if "app_env" not in self.model_fields_set:
             return False
         return self.app_env.strip().lower() in _DEV_ENV_NAMES
+
+    @property
+    def github_oauth_configured(self) -> bool:
+        """True when both GitHub OAuth credentials are configured."""
+        return bool(
+            (self.github_client_id or "").strip() and (self.github_client_secret or "").strip()
+        )
+
+    @property
+    def resolved_session_cookie_secure(self) -> bool:
+        """Mark session cookies Secure outside development unless explicitly overridden."""
+        if self.session_cookie_secure is not None:
+            return bool(self.session_cookie_secure)
+        return not self.is_development
+
+    @property
+    def resolved_frontend_url(self) -> str:
+        """Canonical frontend base URL (no trailing slash) for OAuth redirects."""
+        frontend = (self.frontend_url or "").strip().rstrip("/")
+        if frontend:
+            return frontend
+        return self.cors_origin_list[0].rstrip("/")
+
+    @property
+    def resolved_github_redirect_uri(self) -> str:
+        """GitHub OAuth callback URL sent during authorize & token exchange."""
+        configured = (self.github_redirect_uri or "").strip()
+        if configured:
+            return configured
+        return f"{self.resolved_frontend_url}/api/v1/auth/github/callback"
 
     @property
     def secret_is_ephemeral(self) -> bool:
@@ -323,9 +359,15 @@ def get_settings() -> Settings:
             "every workspace, so an empty value disables authentication entirely. "
             "Set it to a real secret."
         )
-    if settings.internal_api_token == _DEV_INTERNAL_TOKEN:
+    if settings.internal_api_token.strip() == _DEV_INTERNAL_TOKEN:
         raise RuntimeError(
             "INTERNAL_API_TOKEN must be set to a non-default value outside development"
+        )
+    if len(settings.internal_api_token.strip()) < 32:
+        raise RuntimeError("INTERNAL_API_TOKEN must be at least 32 characters outside development")
+    if "*" in settings.cors_origin_list:
+        raise RuntimeError(
+            "CORS_ORIGINS must not contain '*' when credentials are allowed outside development"
         )
     backend = (settings.storage_backend or "local").lower()
     # Match storage._use_local(): any non-"local" backend routes to S3 when an

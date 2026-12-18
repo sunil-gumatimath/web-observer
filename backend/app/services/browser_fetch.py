@@ -339,29 +339,89 @@ def run_playwright_job(
 ) -> tuple[bytes, dict]:
     """Run ``app.services.playwright_job`` in an isolated Python subprocess."""
     cmd = [sys.executable, "-m", "app.services.playwright_job", subcommand, *args]
-    env = os.environ.copy()
+    allow_env = (
+        "PATH",
+        "HOME",
+        "USER",
+        "TMPDIR",
+        "TEMP",
+        "TMP",
+        "LANG",
+        "LC_ALL",
+        "TZ",
+        "SYSTEMROOT",
+        "WINDIR",
+        "LOCALAPPDATA",
+        "APPDATA",
+        "PLAYWRIGHT_BROWSERS_PATH",
+        "WEB_OBSERVER_CHROMIUM_NO_SANDBOX",
+        "SSL_CERT_FILE",
+        "SSL_CERT_DIR",
+    )
+    env = {k: os.environ[k] for k in allow_env if k in os.environ}
     env["WEB_OBSERVER_PLAYWRIGHT_CHILD"] = "1"
     backend_root = str(Path(__file__).resolve().parents[2])
-    prev_pp = env.get("PYTHONPATH", "")
+    prev_pp = os.environ.get("PYTHONPATH", "")
     env["PYTHONPATH"] = backend_root if not prev_pp else f"{backend_root}{os.pathsep}{prev_pp}"
 
     run_fn = runner or subprocess.run
-    try:
-        proc = run_fn(
+    if runner is not None:
+        try:
+            proc = run_fn(
+                cmd,
+                capture_output=True,
+                timeout=max(60, timeout_seconds + 30),
+                env=env,
+                cwd=backend_root,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise FetchError("read_timeout", f"{error_prefix} subprocess timed out") from exc
+    else:
+        timeout_limit = max(60, timeout_seconds + 30)
+        popen_kwargs: dict[str, Any] = {}
+        if os.name != "nt":
+            popen_kwargs["start_new_session"] = True
+        proc_obj = subprocess.Popen(
             cmd,
-            capture_output=True,
-            timeout=max(60, timeout_seconds + 30),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             env=env,
             cwd=backend_root,
-            check=False,
+            **popen_kwargs,
         )
-    except subprocess.TimeoutExpired as exc:
-        raise FetchError("read_timeout", f"{error_prefix} subprocess timed out") from exc
+        try:
+            stdout_b, stderr_b = proc_obj.communicate(timeout=timeout_limit)
+        except subprocess.TimeoutExpired as exc:
+            if os.name != "nt":
+                import signal
+
+                try:
+                    os.killpg(proc_obj.pid, signal.SIGKILL)
+                except OSError:
+                    proc_obj.kill()
+            else:
+                proc_obj.kill()
+            proc_obj.communicate()
+            raise FetchError("read_timeout", f"{error_prefix} subprocess timed out") from exc
+        proc = subprocess.CompletedProcess(
+            cmd, proc_obj.returncode, stdout=stdout_b, stderr=stderr_b
+        )
 
     if proc.returncode != 0:
         err_payload: dict = {}
-        stderr = (proc.stderr or b"").decode("utf-8", errors="replace").strip()
-        stdout = (proc.stdout or b"").decode("utf-8", errors="replace").strip()
+        raw_stderr: bytes | str | None = proc.stderr
+        raw_stdout: bytes | str | None = proc.stdout
+        stderr = (
+            raw_stderr.decode("utf-8", errors="replace")
+            if isinstance(raw_stderr, (bytes, bytearray))
+            else (raw_stderr or "")
+        ).strip()
+        stdout = (
+            raw_stdout.decode("utf-8", errors="replace")
+            if isinstance(raw_stdout, (bytes, bytearray))
+            else (raw_stdout or "")
+        ).strip()
         for blob in (stderr, stdout):
             if not blob:
                 continue

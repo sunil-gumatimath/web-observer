@@ -382,8 +382,12 @@ def _parse_feed_brand_meta(xml_text: str, final_url: str) -> tuple[BrandMeta, st
 
     meta = BrandMeta()
     site_url: str | None = None
+    raw_xml = (xml_text or "").strip()
+    head_lower = raw_xml[:16384].lower()
+    if "<!doctype" in head_lower or "<!entity" in head_lower:
+        return meta, None
     try:
-        root = ET.fromstring((xml_text or "").strip())
+        root = ET.fromstring(raw_xml)
     except ET.ParseError:
         return meta, None
 
@@ -571,12 +575,19 @@ _UNSAFE_SVG_RE = re.compile(
     r"|<\s*iframe\b"
     r"|<\s*object\b"
     r"|<\s*embed\b"
+    r"|<\s*animate\b"
+    r"|<\s*set\b"
+    r"|<\s*use\b"
+    r"|<\s*feImage\b"
     r"|<\s*handler\b"
     r"|<\s*listener\b"
     r"|<!\s*ENTITY\b"
     r"|<!\s*DOCTYPE\b"
     r"|<\?xml-stylesheet\b"
+    r"|@import\b"
     r"|javascript\s*:"
+    r"|data\s*:"
+    r"|&#x?[0-9a-f]+;"
     r"|\bon[a-z]+\s*=",
     re.IGNORECASE,
 )
@@ -584,7 +595,7 @@ _UNSAFE_SVG_RE = re.compile(
 
 def is_unsafe_svg(data: bytes) -> bool:
     """True for SVG bytes containing script-capable constructs."""
-    text = data[:65536].decode("utf-8", errors="replace")
+    text = data.decode("utf-8", errors="replace")
     looks_like_svg = sniff_image_type(data)[1] == "image/svg+xml" or re.search(
         r"<\s*svg\b", text, re.IGNORECASE
     )
@@ -645,11 +656,14 @@ def _is_usable_hero_image(data: bytes) -> bool:
 
         from PIL import Image
 
+        Image.MAX_IMAGE_PIXELS = 25_000_000
         with Image.open(io.BytesIO(data)) as im:
             w, h = im.size
         return w >= _MIN_HERO_WIDTH and h >= _MIN_HERO_HEIGHT
-    except Exception:  # noqa: BLE001
-        # If Pillow cannot inspect dimensions (or synthetic bytes in tests), allow.
+    except Exception as exc:  # noqa: BLE001
+        if exc.__class__.__name__ == "DecompressionBombError":
+            return False
+        # Synthetic non-image bytes in unit tests fall through here.
         return True
 
 
@@ -763,7 +777,7 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
         if not brand["logo_path"] and previous.get("logo_path"):
             brand["logo_path"] = previous["logo_path"]
             brand["logo_url"] = previous.get("logo_url")
-    for hero_src in meta.hero_candidates:
+    for hero_src in meta.hero_candidates[:10]:
         if (
             hero_src == brand.get("logo_url")
             and brand["logo_path"]
@@ -996,7 +1010,7 @@ def verify_screenshot_signature(
     if exp_int <= 0:
         return False
     expected = _screenshot_hmac(object_key, exp_int)
-    if not hmac.compare_digest(sig, expected):
+    if not hmac.compare_digest(sig.encode("utf-8"), expected.encode("utf-8")):
         return False
     current_ts = int(time.time()) if now is None else now
     return exp_int >= current_ts

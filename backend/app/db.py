@@ -26,9 +26,17 @@ def _connect_args(database_url: str) -> dict:
     """
     args: dict = {"connect_timeout": 10, "prepare_threshold": 0}
     lowered = (database_url or "").lower()
-    local_hosts = ("localhost", "127.0.0.1", "::1", "is_local")
+    host = ""
+    try:
+        from sqlalchemy.engine import make_url
 
-    if not any(h in lowered for h in local_hosts):
+        parsed = make_url(database_url or "")
+        host = (parsed.host or "").lower().strip("[]")
+    except Exception:  # noqa: BLE001
+        host = ""
+    local_hosts = ("localhost", "127.0.0.1", "::1")
+
+    if host not in local_hosts and "is_local" not in lowered:
         if "sslmode=" not in lowered:
             args["sslmode"] = "require"
         if lowered.startswith("postgresql"):

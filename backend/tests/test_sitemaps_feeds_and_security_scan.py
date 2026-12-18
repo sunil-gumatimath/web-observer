@@ -327,10 +327,12 @@ def test_scan_url_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
 
         def post(self, url: str, **kwargs: object) -> httpx.Response:
             assert url.endswith("/accounts/acct-1/urlscanner/v2/scan")
-            return httpx.Response(200, json={"uuid": "scan-123"})
+            return httpx.Response(200, json={"uuid": "12345678-1234-5678-1234-567812345678"})
 
         def get(self, url: str, **kwargs: object) -> httpx.Response:
-            assert url.endswith("/accounts/acct-1/urlscanner/v2/result/scan-123")
+            assert url.endswith(
+                "/accounts/acct-1/urlscanner/v2/result/12345678-1234-5678-1234-567812345678"
+            )
             return poll_responses.pop(0)
 
     monkeypatch.setattr(ss.httpx, "Client", FakeClient)
@@ -385,7 +387,7 @@ def test_scan_url_enforces_max_response_bytes(monkeypatch: pytest.MonkeyPatch) -
             return None
 
         def post(self, *_args: object, **_kwargs: object) -> httpx.Response:
-            return httpx.Response(200, json={"uuid": "scan-123"})
+            return httpx.Response(200, json={"uuid": "12345678-1234-5678-1234-567812345678"})
 
         def get(self, *_args: object, **_kwargs: object) -> httpx.Response:
             return httpx.Response(

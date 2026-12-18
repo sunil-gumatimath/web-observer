@@ -1,24 +1,20 @@
 """Authentication and workspace authorization.
 
 Modes:
-1. Clerk JWT (`Authorization: Bearer <token>`) when CLERK_JWKS_URL + CLERK_ISSUER set
-2. Internal token (`X-Internal-Token`) for local/dev and smoke tests
+1. GitHub OAuth session cookie (`wo_session` by default, DB-backed)
+2. Workspace-scoped API key (`Authorization: Bearer mtw_...`)
+3. Internal token (`X-Internal-Token`) for local/dev and smoke tests
 """
 
 from __future__ import annotations
 
 import hmac
 import logging
-import threading
-import time
 import uuid
-from collections import OrderedDict
 from dataclasses import dataclass
-from typing import Any
+from urllib.parse import urlsplit
 
-import jwt
 from fastapi import BackgroundTasks, Depends, Header, HTTPException, Request, status
-from jwt import PyJWKClient
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -26,16 +22,11 @@ from sqlalchemy.orm import Session
 from app.config import Settings, get_settings
 from app.db import get_db
 from app.models import ApiKey, User, Workspace, WorkspaceMember
+from app.services.sessions import lookup_session
 
 logger = logging.getLogger(__name__)
 
-_jwks_client: PyJWKClient | None = None
-_jwks_client_url: str | None = None
-_NEGATIVE_KID_CACHE_MAX = 256
-_NEGATIVE_KID_TTL_SECONDS = 30.0
-_negative_kid_lock = threading.Lock()
-_negative_kid_cache: OrderedDict[tuple[str, str | None], float] = OrderedDict()
-_MAX_BEARER_JWT_CHARS = 8192
+_SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
 
 
 @dataclass
@@ -44,194 +35,152 @@ class AuthPrincipal:
 
     user: User | None
     is_internal: bool
-    clerk_user_id: str | None = None
+    github_user_id: str | None = None
     email: str | None = None
     api_key_workspace_id: uuid.UUID | None = None
     role_hint: str | None = None  # from membership when scoped
     api_key_id: uuid.UUID | None = None
     api_key_user_id: uuid.UUID | None = None
+    session_user_id: uuid.UUID | None = None
+    auth_method: str | None = None  # "session" | "api_key" | "internal"
 
     @property
     def user_id(self) -> uuid.UUID | None:
-        return self.user.id if self.user else None
+        if self.user is not None:
+            return self.user.id
+        return self.session_user_id
 
 
-def clerk_configured(settings: Settings | None = None) -> bool:
+def github_oauth_configured(settings: Settings | None = None) -> bool:
     settings = settings or get_settings()
-    return bool(settings.clerk_jwks_url and settings.clerk_issuer)
+    return settings.github_oauth_configured
 
 
-def _get_jwks_client(settings: Settings) -> PyJWKClient:
-    global _jwks_client, _jwks_client_url
-    assert settings.clerk_jwks_url
-    if _jwks_client is None or _jwks_client_url != settings.clerk_jwks_url:
-        from app.security.ssl_context import get_ssl_context
+def _normalize_origin(raw: str | None) -> str | None:
+    if not raw:
+        return None
+    parts = urlsplit(raw.strip())
+    if parts.scheme not in ("http", "https") or not parts.netloc:
+        return None
+    return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
 
-        _jwks_client = PyJWKClient(
-            settings.clerk_jwks_url,
-            ssl_context=get_ssl_context(),
-            cache_keys=True,
-            max_cached_keys=32,
-            cache_jwk_set=True,
-            lifespan=300,
-            timeout=5.0,
-            cooldown_duration=30,
+
+def verify_csrf_origin(request: Request, settings: Settings) -> None:
+    """Fail closed on cookie-authenticated mutations from untrusted origins.
+
+    Cookies are attached automatically by browsers, so state-changing endpoints
+    must confirm the request originated from an explicitly allowed frontend origin.
+    """
+    if request.method.upper() in _SAFE_METHODS:
+        return
+    origin = _normalize_origin(request.headers.get("origin"))
+    if origin is None:
+        origin = _normalize_origin(request.headers.get("referer"))
+    allowed = {
+        norm
+        for candidate in settings.cors_origin_list
+        if (norm := _normalize_origin(candidate)) is not None
+    }
+    if origin is None or origin not in allowed:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Cross-origin request rejected",
         )
-        _jwks_client_url = settings.clerk_jwks_url
-    return _jwks_client
-
-
-def _is_negative_kid_cached(jwks_url: str, kid: str | None) -> bool:
-    key = (jwks_url, kid)
-    now = time.monotonic()
-    with _negative_kid_lock:
-        exp = _negative_kid_cache.get(key)
-        if exp is None:
-            return False
-        if now >= exp:
-            _negative_kid_cache.pop(key, None)
-            return False
-        _negative_kid_cache.move_to_end(key)
-        return True
-
-
-def _record_negative_kid(jwks_url: str, kid: str | None) -> None:
-    key = (jwks_url, kid)
-    exp = time.monotonic() + _NEGATIVE_KID_TTL_SECONDS
-    with _negative_kid_lock:
-        _negative_kid_cache[key] = exp
-        _negative_kid_cache.move_to_end(key)
-        while len(_negative_kid_cache) > _NEGATIVE_KID_CACHE_MAX:
-            _negative_kid_cache.popitem(last=False)
-
-
-def verify_clerk_token(token: str, settings: Settings) -> dict[str, Any]:
-    if not clerk_configured(settings):
-        raise HTTPException(status_code=401, detail="Clerk is not configured")
-    if len(token) > _MAX_BEARER_JWT_CHARS:
-        raise HTTPException(status_code=401, detail="Invalid or expired token")
-    assert settings.clerk_jwks_url
-    try:
-        header = jwt.get_unverified_header(token)
-        if header.get("alg") != "RS256":
-            raise HTTPException(status_code=401, detail="Invalid or expired token")
-        kid = header.get("kid")
-        if kid is not None and (not isinstance(kid, str) or not kid or len(kid) > 128):
-            raise HTTPException(status_code=401, detail="Invalid or expired token")
-        if _is_negative_kid_cached(settings.clerk_jwks_url, kid):
-            raise HTTPException(status_code=401, detail="Invalid or expired token")
-        client = _get_jwks_client(settings)
-        try:
-            signing_key = client.get_signing_key_from_jwt(token)
-        except jwt.PyJWKClientConnectionError:
-            # Never poison the negative-kid cache on transient JWKS fetch/network
-            # errors so retries can succeed immediately once the provider recovers.
-            raise
-        except jwt.PyJWKClientError as exc:
-            _record_negative_kid(settings.clerk_jwks_url, kid)
-            raise exc
-        # Enforce `aud` whenever we can. Clerk session tokens often omit `aud`,
-        # so requiring it unconditionally would break logins; disabling it
-        # entirely would accept a token minted for a different app on the same
-        # issuer. So: if CLERK_AUDIENCE is set, the token must present a
-        # matching `aud`; if it is unset, a token that nonetheless carries an
-        # `aud` is rejected (we cannot confirm it was minted for this app).
-        #
-        # Normalize an empty/blank CLERK_AUDIENCE to None: ``CLERK_AUDIENCE=`` in
-        # a .env loads as "" (not None), and audience="" would reject every login.
-        expected_audience = (settings.clerk_audience or "").strip() or None
-        payload = jwt.decode(
-            token,
-            signing_key.key,
-            algorithms=["RS256"],
-            issuer=settings.clerk_issuer,
-            audience=expected_audience,
-            options={"verify_aud": expected_audience is not None},
-            # 60s leeway to tolerate local clock skew/drift against Clerk servers
-            leeway=60,
-        )
-        # Inspect `aud` only after the signature is verified, and treat it as
-        # present if any listed audience is non-empty (PyJWT returns a list).
-        if expected_audience is None:
-            aud = payload.get("aud")
-            if isinstance(aud, (list, tuple, set)):
-                aud_items = aud
-            elif aud is None:
-                aud_items = []
-            else:
-                aud_items = [aud]
-            if any(str(a).strip() for a in aud_items):
-                raise HTTPException(
-                    status_code=401,
-                    detail="Token audience not allowed; set CLERK_AUDIENCE",
-                )
-        return payload
-    except jwt.PyJWTError as exc:
-        logger.info("clerk_jwt_invalid error=%s", exc)
-        raise HTTPException(status_code=401, detail="Invalid or expired token") from exc
 
 
 def _link_email_user(
     db: Session,
     email: str,
-    clerk_user_id: str,
+    github_user_id: str,
     *,
     require_unlinked: bool = False,
 ) -> User | None:
     by_email = db.scalar(select(User).where(User.email == email))
     if by_email is None:
         return None
-    if by_email.clerk_user_id:
-        if not require_unlinked or by_email.clerk_user_id != clerk_user_id:
+    if by_email.github_user_id:
+        if not require_unlinked or by_email.github_user_id != github_user_id:
             raise HTTPException(
                 status_code=401,
                 detail="This email is already linked to a different account.",
             )
         return by_email
-    by_email.clerk_user_id = clerk_user_id
+    by_email.github_user_id = github_user_id
     return by_email
 
 
-def upsert_clerk_user(db: Session, *, clerk_user_id: str, email: str) -> User:
-    user = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
+def upsert_github_user(
+    db: Session,
+    *,
+    github_user_id: str,
+    email: str,
+    email_verified: bool,
+    github_login: str | None = None,
+    avatar_url: str | None = None,
+) -> User:
+    """Create or update a user from a verified GitHub OAuth identity.
+
+    Existing user rows are linked by email *only* when GitHub confirms the
+    email address is verified, preventing account takeover via unverified emails.
+    """
+    user = db.scalar(select(User).where(User.github_user_id == github_user_id))
     if user is None:
-        # Never hijack an email already linked to another Clerk identity.
-        by_email = _link_email_user(db, email, clerk_user_id)
+        by_email = _link_email_user(db, email, github_user_id) if email_verified else None
         try:
             with db.begin_nested():
                 if by_email is not None:
                     user = by_email
+                    if github_login is not None:
+                        user.github_login = github_login
+                    if avatar_url is not None:
+                        user.avatar_url = avatar_url
                 else:
-                    user = User(clerk_user_id=clerk_user_id, email=email)
+                    user = User(
+                        github_user_id=github_user_id,
+                        github_login=github_login,
+                        avatar_url=avatar_url,
+                        email=email,
+                    )
                     db.add(user)
                 db.flush()
         except IntegrityError:
-            existing = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
+            existing = db.scalar(select(User).where(User.github_user_id == github_user_id))
             if existing is not None:
                 return existing
-            recovered = _link_email_user(db, email, clerk_user_id, require_unlinked=True)
-            if recovered is not None:
-                db.flush()
-                return recovered
+            if email_verified:
+                recovered = _link_email_user(db, email, github_user_id, require_unlinked=True)
+                if recovered is not None:
+                    if github_login is not None:
+                        recovered.github_login = github_login
+                    if avatar_url is not None:
+                        recovered.avatar_url = avatar_url
+                    db.flush()
+                    return recovered
             raise
-    elif user.email != email and email and not email.endswith("@users.clerk.local"):
+        return user
+
+    if github_login is not None and user.github_login != github_login:
+        user.github_login = github_login
+    if avatar_url is not None and user.avatar_url != avatar_url:
+        user.avatar_url = avatar_url
+    if email_verified and email and user.email != email:
         try:
             with db.begin_nested():
                 user.email = email
                 db.flush()
         except IntegrityError:
             logger.warning(
-                "clerk_email_update_conflict user_id=%s clerk_user_id=%s",
+                "github_email_update_conflict user_id=%s github_user_id=%s",
                 user.id,
-                clerk_user_id,
+                github_user_id,
             )
     return user
 
 
 def ensure_default_workspace(db: Session, user: User) -> Workspace:
     # Serialize concurrent first-login provisioning for the same user by locking
-    # their User row under PostgreSQL READ COMMITTED; otherwise two parallel /me
-    # calls can both observe zero memberships and each create a workspace.
+    # their User row under PostgreSQL READ COMMITTED; otherwise two parallel
+    # logins can both observe zero memberships and each create a workspace.
     if getattr(db, "get_bind", None) is not None and db.get_bind().dialect.name == "postgresql":
         db.execute(select(User.id).where(User.id == user.id).with_for_update()).first()
 
@@ -243,12 +192,37 @@ def ensure_default_workspace(db: Session, user: User) -> Workspace:
         assert workspace is not None
         return workspace
 
-    workspace = Workspace(name=f"{user.email.split('@')[0][:200]}'s workspace")
+    label = (user.github_login or user.email.split("@")[0])[:200]
+    workspace = Workspace(name=f"{label}'s workspace")
     db.add(workspace)
     db.flush()
     db.add(WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role="owner"))
     db.flush()
     return workspace
+
+
+def sync_github_principal(
+    db: Session,
+    *,
+    github_user_id: str,
+    email: str,
+    email_verified: bool,
+    github_login: str | None = None,
+    avatar_url: str | None = None,
+) -> User:
+    """Provision or update a GitHub OAuth user and default workspace. COMMITS."""
+    user = upsert_github_user(
+        db,
+        github_user_id=github_user_id,
+        email=email,
+        email_verified=email_verified,
+        github_login=github_login,
+        avatar_url=avatar_url,
+    )
+    ensure_default_workspace(db, user)
+    db.commit()
+    db.refresh(user)
+    return user
 
 
 def _touch_api_key_last_used(key_id: uuid.UUID) -> None:
@@ -280,39 +254,6 @@ def _touch_api_key_last_used(key_id: uuid.UUID) -> None:
         session.close()
 
 
-def sync_clerk_principal(db: Session, *, clerk_user_id: str, email: str) -> User:
-    """Explicit provisioning path for Clerk users. COMMITS.
-
-    :func:`get_current_principal` is read-only; first-login provisioning is
-    deferred to a background task. Endpoints that need the user row
-    immediately (e.g. workspace bootstrap) should call this explicitly
-    instead of relying on auth side effects.
-    """
-    user = upsert_clerk_user(db, clerk_user_id=clerk_user_id, email=email)
-    ensure_default_workspace(db, user)
-    db.commit()
-    db.refresh(user)
-    return user
-
-
-def _sync_clerk_user_background(clerk_user_id: str, email: str) -> None:
-    """Background provisioning for first-login Clerk users (own session)."""
-    try:
-        from app.db import SessionLocal
-
-        session = SessionLocal()
-    except Exception as exc:  # noqa: BLE001 - never fail the request path
-        logger.debug("clerk_sync_setup_failed error=%s", exc)
-        return
-    try:
-        sync_clerk_principal(session, clerk_user_id=clerk_user_id, email=email)
-    except Exception as exc:  # noqa: BLE001 - best-effort provisioning
-        session.rollback()
-        logger.debug("clerk_sync_failed error=%s", exc)
-    finally:
-        session.close()
-
-
 def _extract_bearer_token(authorization: str | None) -> tuple[bool, str | None]:
     if not authorization or not authorization.lower().startswith("bearer "):
         return False, None
@@ -334,20 +275,19 @@ def _principal_from_api_key(
         role_hint=_api_key_role(key),
         api_key_id=key.id,
         api_key_user_id=user.id if user else None,
+        auth_method="api_key",
     )
 
 
-def _clerk_identity_from_token(token: str, settings: Settings) -> tuple[str, str]:
-    payload = verify_clerk_token(token, settings)
-    clerk_user_id = str(payload.get("sub") or "")
-    if not clerk_user_id:
-        raise HTTPException(status_code=401, detail="Token missing subject")
-    email = (
-        payload.get("email") or payload.get("primary_email") or f"{clerk_user_id}@users.clerk.local"
+def _principal_from_session_user(user: User, *, include_user: bool) -> AuthPrincipal:
+    return AuthPrincipal(
+        user=user if include_user else None,
+        is_internal=False,
+        github_user_id=user.github_user_id,
+        email=user.email,
+        session_user_id=user.id,
+        auth_method="session",
     )
-    if isinstance(email, list):
-        email = email[0] if email else f"{clerk_user_id}@users.clerk.local"
-    return clerk_user_id, str(email)
 
 
 def is_valid_internal_token(x_internal_token: str | None, settings: Settings) -> bool:
@@ -368,13 +308,9 @@ def get_current_principal(
 ) -> AuthPrincipal:
     """Resolve the caller. READ-ONLY: never commits or flushes ``db``.
 
-    Writes that used to happen here moved out of the request path:
     API-key ``last_used_at`` touches run in :func:`_touch_api_key_last_used`
-    via BackgroundTasks, and Clerk user/workspace provisioning runs in
-    :func:`_sync_clerk_user_background` (or explicitly via
-    :func:`sync_clerk_principal`). The verified principal is stashed on
-    ``request.state.auth_principal`` for the rate limiter — which must only
-    ever trust this value, never a self-parsed JWT claim.
+    via BackgroundTasks. The verified principal is stashed on
+    ``request.state.auth_principal`` for the rate limiter.
     """
     cached_principal = getattr(request.state, "auth_principal", None)
     has_bearer, token = _extract_bearer_token(authorization)
@@ -411,6 +347,7 @@ def get_current_principal(
                     role_hint=cached_principal.role_hint,
                     api_key_id=cached_principal.api_key_id,
                     api_key_user_id=cached_principal.api_key_user_id,
+                    auth_method="api_key",
                 )
                 request.state.auth_principal = principal
                 return principal
@@ -435,53 +372,50 @@ def get_current_principal(
             request.state.auth_principal = principal
             return principal
 
+        raise HTTPException(
+            status_code=401,
+            detail="Bearer auth requires an mtw_ API key; sign in with GitHub for browser sessions",
+        )
+
+    session_cookie = request.cookies.get(settings.session_cookie_name)
+    if session_cookie:
         if (
             cached_principal is not None
             and not cached_principal.is_internal
-            and cached_principal.clerk_user_id
+            and cached_principal.auth_method == "session"
+            and cached_principal.session_user_id is not None
         ):
-            clerk_user_id = cached_principal.clerk_user_id
-            email = cached_principal.email or f"{clerk_user_id}@users.clerk.local"
-        else:
-            if not clerk_configured(settings):
-                raise HTTPException(
-                    status_code=401,
-                    detail="Bearer auth requires Clerk configuration or an mtw_ API key",
-                )
-            clerk_user_id, email = _clerk_identity_from_token(token, settings)
+            user = cached_principal.user
+            if user is None:
+                user = db.get(User, cached_principal.session_user_id)
+            if user is not None:
+                verify_csrf_origin(request, settings)
+                principal = _principal_from_session_user(user, include_user=True)
+                request.state.auth_principal = principal
+                return principal
 
-        user = db.scalar(select(User).where(User.clerk_user_id == clerk_user_id))
-        if user is None:
-            if background_tasks is not None:
-                background_tasks.add_task(_sync_clerk_user_background, clerk_user_id, email)
-            principal = AuthPrincipal(
-                user=None, is_internal=False, clerk_user_id=clerk_user_id, email=email
-            )
+        found_session = lookup_session(db, session_cookie)
+        if found_session is not None:
+            _sess, user = found_session
+            verify_csrf_origin(request, settings)
+            principal = _principal_from_session_user(user, include_user=True)
             request.state.auth_principal = principal
             return principal
-        if (
-            email
-            and not email.endswith("@users.clerk.local")
-            and user.email != email
-            and background_tasks is not None
-        ):
-            background_tasks.add_task(_sync_clerk_user_background, clerk_user_id, email)
-        principal = AuthPrincipal(
-            user=user, is_internal=False, clerk_user_id=clerk_user_id, email=user.email
-        )
-        request.state.auth_principal = principal
-        return principal
 
     if is_valid_internal_token(x_internal_token, settings):
         principal = AuthPrincipal(
-            user=None, is_internal=True, email="internal@local", role_hint="owner"
+            user=None,
+            is_internal=True,
+            email="internal@local",
+            role_hint="owner",
+            auth_method="internal",
         )
         request.state.auth_principal = principal
         return principal
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Missing authentication (Bearer token, API key, or X-Internal-Token)",
+        detail="Missing authentication (session cookie, API key, or X-Internal-Token)",
     )
 
 
@@ -541,16 +475,13 @@ def require_workspace_member(
         workspace = db.get(Workspace, workspace_id)
         if workspace is None:
             raise HTTPException(status_code=404, detail="Workspace not found")
-        # role_hint already reflects the key's stored role; default to the
-        # least-privileged role rather than admin so an unset role fails closed.
         principal.role_hint = principal.role_hint or "viewer"
         return workspace
 
     if principal.user is None:
         raise HTTPException(status_code=401, detail="Unauthenticated")
 
-    # Fetch Workspace + WorkspaceMember.role in a single round-trip instead of
-    # two sequential queries (cuts remote Postgres auth overhead in half).
+    # Fetch Workspace + WorkspaceMember.role in a single round-trip.
     row = db.execute(
         select(Workspace, WorkspaceMember.role)
         .join(
@@ -626,41 +557,60 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
     if has_bearer:
         if getattr(request.state, "_bearer_auth_rejected", False):
             raise HTTPException(status_code=401, detail="Invalid authentication credentials")
-        if not token:
-            request.state._bearer_auth_rejected = True
-            return None
-        if token.startswith("mtw_"):
-            try:
-                from app.db import SessionLocal
-                from app.services.api_keys import lookup_api_key
-
-                session = SessionLocal()
-            except Exception:  # noqa: BLE001
-                return None
-            try:
-                found = lookup_api_key(session, token)
-                if found is None:
-                    request.state._bearer_auth_rejected = True
-                    return None
-                return _principal_from_api_key(*found, include_user=False)
-            except Exception:  # noqa: BLE001
-                return None
-            finally:
-                try:
-                    session.rollback()
-                except Exception:  # noqa: BLE001
-                    pass
-                session.close()
-        if not clerk_configured(settings):
+        if not token or not token.startswith("mtw_"):
             request.state._bearer_auth_rejected = True
             return None
         try:
-            clerk_user_id, email = _clerk_identity_from_token(token, settings)
-        except HTTPException:
-            request.state._bearer_auth_rejected = True
+            from app.db import SessionLocal
+            from app.services.api_keys import lookup_api_key
+
+            session = SessionLocal()
+        except Exception:  # noqa: BLE001
             return None
-        return AuthPrincipal(user=None, is_internal=False, clerk_user_id=clerk_user_id, email=email)
+        try:
+            found = lookup_api_key(session, token)
+            if found is None:
+                request.state._bearer_auth_rejected = True
+                return None
+            return _principal_from_api_key(*found, include_user=False)
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            try:
+                session.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            session.close()
+
+    session_cookie = request.cookies.get(settings.session_cookie_name)
+    if session_cookie:
+        try:
+            from app.db import SessionLocal
+
+            session = SessionLocal()
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            found_session = lookup_session(session, session_cookie)
+            if found_session is None:
+                return None
+            _sess, user = found_session
+            return _principal_from_session_user(user, include_user=False)
+        except Exception:  # noqa: BLE001
+            return None
+        finally:
+            try:
+                session.rollback()
+            except Exception:  # noqa: BLE001
+                pass
+            session.close()
 
     if is_valid_internal_token(request.headers.get("x-internal-token"), settings):
-        return AuthPrincipal(user=None, is_internal=True, email="internal@local", role_hint="owner")
+        return AuthPrincipal(
+            user=None,
+            is_internal=True,
+            email="internal@local",
+            role_hint="owner",
+            auth_method="internal",
+        )
     return None

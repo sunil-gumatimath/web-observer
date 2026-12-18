@@ -26,7 +26,7 @@ decision is recorded as an ADR.
 
 ## Trust boundaries
 
-1. Browser / Clerk → API  
+1. Browser / GitHub OAuth session cookie → API  
 2. API → PostgreSQL / Redis / R2  
 3. Workers → **arbitrary public internet** (highest risk)  
 4. Workers → DB / R2 / Resend

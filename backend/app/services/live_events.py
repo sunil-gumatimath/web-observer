@@ -99,28 +99,28 @@ def reset_caches() -> None:
 def _get_sync_client() -> Any:
     """Lazily build the shared publisher client (thread-safe, pooled)."""
     global _sync_client, _sync_client_built
-    if _sync_client_built:
+    if _sync_client_built and _sync_client is not None:
         return _sync_client
     with _sync_lock:
-        if _sync_client_built:
+        if _sync_client_built and _sync_client is not None:
             return _sync_client
         import redis
 
         settings = get_settings()
         client = redis.Redis.from_url(
             settings.redis_url,
-            socket_connect_timeout=1,  # fail fast: this runs inside DB flushes
+            socket_connect_timeout=1,  # fail fast: this runs inside DB commits
             socket_timeout=1,
             health_check_interval=30,
             decode_responses=True,
         )
-        # A quick PING decides availability without blocking a flush on a cold
-        # connection; Redis being down is common in dev and flaky in prod.
+        # A quick PING decides availability without latching permanently on a
+        # cold-start outage; subsequent calls retry after the circuit deadline.
         try:
             client.ping()
         except Exception:  # noqa: BLE001
             client.close()
-            client = None
+            return None
         _sync_client = client
         _sync_client_built = True
         return client
@@ -162,25 +162,33 @@ def publish_monitor_event(monitor_id: uuid.UUID | str, kind: str = "run") -> boo
 
 
 def _install_after_flush_hook() -> None:
-    """Publish a wakeup whenever a run or change row is inserted/updated."""
+    """Record touched monitor IDs on flush and publish only after commit."""
 
     @event.listens_for(Session, "after_flush")
     def _after_flush(session: Session, flush_context: Any) -> None:  # noqa: ARG001
-        ids: set[str] = set()
         try:
+            pending = session.info.setdefault("_live_event_monitor_ids", set())
             for bucket in (session.new, session.dirty):
                 for obj in bucket:
                     if type(obj).__name__ not in _WATCHED:
                         continue
                     mid = getattr(obj, "monitor_id", None)
                     if mid is not None:
-                        ids.add(str(mid))
+                        pending.add(str(mid))
         except Exception:  # noqa: BLE001
             logger.debug("live-events: flush scan failed", exc_info=True)
-            return
 
+    @event.listens_for(Session, "after_commit")
+    def _after_commit(session: Session) -> None:
+        ids = session.info.pop("_live_event_monitor_ids", None)
+        if not ids:
+            return
         for mid in ids:
             publish_monitor_event(mid)
+
+    @event.listens_for(Session, "after_rollback")
+    def _after_rollback(session: Session) -> None:
+        session.info.pop("_live_event_monitor_ids", None)
 
 
 def install_orm_hooks() -> None:

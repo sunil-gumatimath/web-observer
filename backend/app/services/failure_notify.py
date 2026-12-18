@@ -84,43 +84,56 @@ def record_run_outcome(
         )
     ).all()
 
+    from sqlalchemy.dialects.postgresql import insert as pg_insert
+    from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+    dialect_name = getattr(getattr(db.get_bind(), "dialect", None), "name", None)
+    dialect_insert = sqlite_insert if dialect_name == "sqlite" else pg_insert
+
     for channel in channels:
         idem = f"failure:{monitor.id}:count:{monitor.consecutive_failures}:channel:{channel.id}"
-        existing = db.scalar(
-            select(NotificationOutbox).where(NotificationOutbox.idempotency_key == idem)
+        stmt = (
+            dialect_insert(NotificationOutbox)
+            .values(
+                id=uuid.uuid4(),
+                workspace_id=monitor.workspace_id,
+                change_event_id=None,
+                channel_id=channel.id,
+                payload={
+                    "kind": "monitor_failure",
+                    "monitor_id": str(monitor.id),
+                    "monitor_name": monitor.name,
+                    "url": monitor.url,
+                    "summary": (
+                        f"Monitor failed {monitor.consecutive_failures} times in a row"
+                        + (f" ({error_code})" if error_code else "")
+                    ),
+                    "diff": (error_message or "")[:500],
+                    "to": channel.address,
+                    "_quota_reserved": True,
+                },
+                status=OutboxStatus.PENDING.value,
+                idempotency_key=idem,
+            )
+            .on_conflict_do_nothing(index_elements=["idempotency_key"])
+            .returning(NotificationOutbox.id)
         )
-        if existing is not None:
-            continue
-        if not try_reserve_notification_slot(db, workspace or monitor.workspace_id):
+        try:
+            with db.begin_nested():
+                # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+                inserted_id = db.execute(stmt).scalar_one_or_none()
+                if inserted_id is None:
+                    continue
+                if not try_reserve_notification_slot(db, workspace or monitor.workspace_id):
+                    raise QuotaExceeded("Daily notification quota exceeded")
+        except QuotaExceeded:
             logger.warning(
                 "failure_notification_quota_exceeded monitor_id=%s channel_id=%s",
                 monitor.id,
                 channel.id,
             )
             break
-        outbox = NotificationOutbox(
-            workspace_id=monitor.workspace_id,
-            change_event_id=None,
-            channel_id=channel.id,
-            payload={
-                "kind": "monitor_failure",
-                "monitor_id": str(monitor.id),
-                "monitor_name": monitor.name,
-                "url": monitor.url,
-                "summary": (
-                    f"Monitor failed {monitor.consecutive_failures} times in a row"
-                    + (f" ({error_code})" if error_code else "")
-                ),
-                "diff": error_message or "",
-                "to": channel.address,
-                "_quota_reserved": True,
-            },
-            status=OutboxStatus.PENDING.value,
-            idempotency_key=idem,
-        )
-        db.add(outbox)
-        db.flush()
-        outbox_ids.append(outbox.id)
+        outbox_ids.append(inserted_id)
         logger.info(
             "failure_notification_enqueued monitor_id=%s channel=%s",
             monitor.id,
@@ -149,6 +162,7 @@ def _sent_within(db: Session, monitor: Monitor, *, minutes: int) -> bool:
         .where(
             NotificationOutbox.workspace_id == monitor.workspace_id,
             NotificationOutbox.idempotency_key.startswith(f"failure:{monitor.id}:count:"),
+            NotificationOutbox.status != OutboxStatus.FAILED.value,
         )
         .order_by(NotificationOutbox.created_at.desc())
         .limit(_COOLDOWN_PROBE_ROWS)

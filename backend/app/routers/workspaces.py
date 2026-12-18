@@ -13,7 +13,6 @@ from app.auth import (
     require_human_principal,
     require_role,
     require_workspace_member,
-    sync_clerk_principal,
 )
 from app.db import get_db
 from app.models import (
@@ -36,25 +35,16 @@ Db = Annotated[Session, Depends(get_db)]
 router = APIRouter(prefix="/api/v1", tags=["workspaces"])
 
 
-def _ensure_clerk_user(db: Session, principal: AuthPrincipal) -> None:
-    if principal.user is None and principal.clerk_user_id and not principal.is_internal:
-        email = principal.email or f"{principal.clerk_user_id}@users.clerk.local"
-        user = sync_clerk_principal(db, clerk_user_id=principal.clerk_user_id, email=email)
-        principal.user = user
-        principal.email = user.email
-
-
 @router.get("/me", response_model=MeOut)
 def me(principal: Principal, db: Db) -> MeOut:
-    # /me bootstraps the Clerk user & default workspace synchronously because
-    # the background auth provisioner runs after the response.
-    _ensure_clerk_user(db, principal)
     workspaces = list_user_workspaces(db, principal)
     return MeOut(
         id=principal.user_id,
         email=principal.email or (principal.user.email if principal.user else None),
-        clerk_user_id=principal.clerk_user_id
-        or (principal.user.clerk_user_id if principal.user else None),
+        github_user_id=principal.github_user_id
+        or (principal.user.github_user_id if principal.user else None),
+        github_login=principal.user.github_login if principal.user else None,
+        avatar_url=principal.user.avatar_url if principal.user else None,
         is_internal=principal.is_internal,
         workspaces=[WorkspaceOut.model_validate(w) for w in workspaces],
     )
@@ -79,8 +69,6 @@ def create_workspace(body: WorkspaceCreate, principal: HumanPrincipal, db: Db) -
         db.commit()
         db.refresh(workspace)
         return workspace
-
-    _ensure_clerk_user(db, principal)
 
     if principal.user is None:
         raise HTTPException(status_code=401, detail="Unauthenticated")
@@ -128,6 +116,7 @@ def update_workspace(
         "email_from",
     }
     data = body.model_dump(exclude_unset=True)
+    validated_base: str | None = None
     if "llm_api_key" in data and not str(data.get("llm_api_key") or "").strip():
         # Clearing a BYO key atomically clears its provider overrides and falls
         # back to the managed server configuration.
@@ -179,6 +168,8 @@ def update_workspace(
                 setattr(workspace, key, None)
             elif key in ("llm_api_key", "resend_api_key"):
                 setattr(workspace, key, encrypt_secret(str(value)))
+            elif key == "llm_api_base" and validated_base is not None:
+                setattr(workspace, key, validated_base)
             else:
                 setattr(workspace, key, value)
             continue

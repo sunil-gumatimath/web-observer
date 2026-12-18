@@ -18,13 +18,13 @@ Web Observer is a web change-detection and alerting platform. You create a monit
 - **Runs anywhere:** local processes against hosted Neon Postgres and local Redis, with opt-in $0 Cloudflare edge features for share-page caching, R2 snapshots, and URL Scanner security verdicts.
 - **Built for teams:** workspaces, RBAC, audit log, API keys, invite links, public share pages, and per-workspace BYO keys.
 
-> **Status:** Phases 0 through 7 complete. Post-roadmap work added the alerts inbox, conditional thresholds (including stock tracking and keyword filters), AI triage, Redis dedup caching, tags, run-log exports, brand enrichment, encrypted webhook secrets and HTTP request headers, JS selector previews, `wait_selector`, visual masks with `.diff.png` highlight overlays, and per-principal rate limits. Schema head: Alembic `029_notification_channel_unique`. Test counts change as fixes land, so [CI](.github/workflows/ci.yml) is the source of truth.
+> **Status:** Phases 0 through 7 complete. Post-roadmap work added the alerts inbox, conditional thresholds (including stock tracking and keyword filters), AI triage, Redis dedup caching, tags, run-log exports, brand enrichment, encrypted webhook secrets and HTTP request headers, JS selector previews, `wait_selector`, visual masks with `.diff.png` highlight overlays, and per-principal rate limits. Schema head: Alembic `032_defaults_and_indexes`. Test counts change as fixes land, so [CI](.github/workflows/ci.yml) is the source of truth.
 
 ## Architecture
 
 One idea: **you watch pages, workers do the checking, and you get told only when something matters.**
 
-Stack: **Next.js** (App Router, React 19, Clerk, Tailwind) → **FastAPI** → **Neon Postgres** + **Redis** (Dramatiq broker) → **Dramatiq workers** (HTTP / Playwright / notifications) → alert channels. Snapshots go to local disk or S3-compatible storage; Alembic owns the schema.
+Stack: **Next.js** (App Router, React 19, GitHub OAuth, Tailwind) → **FastAPI** → **Neon Postgres** + **Redis** (Dramatiq broker) → **Dramatiq workers** (HTTP / Playwright / notifications) → alert channels. Snapshots go to local disk or S3-compatible storage; Alembic owns the schema.
 
 ### At a glance (10-second view)
 
@@ -33,7 +33,7 @@ In brief: who talks to what. The component map below expands it.
 ```mermaid
 flowchart LR
     YOU["You / team"]
-    UI["Next.js UI<br/>:3000 · Clerk"]
+    UI["Next.js UI<br/>:3000 · GitHub OAuth"]
     API["FastAPI<br/>:8002 · REST + SSE"]
     PG[("Neon Postgres")]
     RD[("Redis queues")]
@@ -42,7 +42,7 @@ flowchart LR
     SRC["Monitored pages"]
     ST["Snapshots<br/>disk or S3/R2"]
     OUT["Resend · Slack · Discord<br/>signed webhooks · inbox"]
-    AUTH["Clerk · JWT + JWKS"]
+    AUTH["GitHub OAuth · Session Cookie"]
     EDGE["Cloudflare edge<br/>share cache · URL Scanner"]
 
     YOU --> UI
@@ -67,7 +67,7 @@ flowchart LR
 ```mermaid
 flowchart TB
     subgraph Browser["Browser"]
-        UI["Next.js UI · :3000<br/>Clerk auth · live SSE · visual diff viewer"]
+        UI["Next.js UI · :3000<br/>GitHub OAuth · live SSE · visual diff viewer"]
     end
 
     subgraph Procs["Local processes"]
@@ -92,10 +92,10 @@ flowchart TB
 
     TARGET["Monitored web pages"]
     CHANNELS["Resend · Slack · Discord"]
-    CLERK["Clerk (JWTs + JWKS)"]
+    GITHUB["GitHub OAuth 2.0"]
 
     UI -->|"REST + SSE"| API
-    API <--> CLERK
+    API <--> GITHUB
     API <--> PG
     API -->|"manual run / import"| RD
     SCHED <--> PG
@@ -179,7 +179,7 @@ flowchart LR
 
 - Workers are Python `dramatiq` on four queues via `RedisBroker`: `http_checks`, `browser_checks`, `notifications`, `ai_enrichment`. Alerts fan out from `NotificationOutbox` / `WebhookDelivery` rows with at-least-once sends (`max_retries=5`), atomic claiming, and stale-retry reapers.
 - Due-monitor claiming is Postgres-driven (`FOR UPDATE SKIP LOCKED`, 60s lease + jitter), so schedulers never double-claim. `run_reaper` recovers stuck runs, and terminal writes are fenced (`UPDATE ... WHERE status = 'running'`) so no reaper or late exception can overwrite a committed run state.
-- Snapshots store raw HTML + normalized text with a SHA256 `content_hash`; visual mode uses SHA512-based pHash (256 bits, threshold 8). Change rows carry `is_noise` / `is_read`; webhooks are HMAC-signed with encrypted secrets.
+- Snapshots store raw HTML + normalized text with a SHA256 `content_hash`; visual mode uses 2D DCT pHash (256 bits, threshold 8). Change rows carry `is_noise` / `is_read`; webhooks are HMAC-signed with encrypted secrets.
 - Rate limits use Redis counters per verified principal (or IP), failing open to in-memory counters when Redis is down; `domain_guard` likewise fails open on Redis outages so transient Redis errors cannot turn checks into terminal failures. Regex rules run under a 50 ms timeout; CSS selectors (300 chars) and URLs (2048 chars) are capped at the schema and bulk-import layers.
 - An external LLM is called only when `LLM_API_KEY` is set; otherwise summaries/triage use local heuristics. Committed succeeded browser runs queue advisory screenshot captures (`screenshots/{monitor_id}/{run_id}.png`) off the critical path, and `/metrics` is rate limited to 30/min.
 - The SSRF guard (`backend/app/security/ssrf.py`) blocks private/loopback/link-local/metadata IPs and credentialed URLs, re-validates redirects, and tries every validated IP so one dead CDN PoP can't fail a check.
@@ -195,8 +195,8 @@ Full diagrams: [docs/architecture.md](docs/architecture.md).
 | [docs/](docs/) | Documentation index |
 | [docs/local-dev.md](docs/local-dev.md) | Run locally + operations reference (processes, secrets, retention) |
 | [docs/architecture.md](docs/architecture.md) | Deep architecture: modules, ERD, manual-run + pipeline sequences |
-| [docs/auth-modes.md](docs/auth-modes.md) | Auth modes (dev token / Clerk) |
-| [docs/guides/clerk.md](docs/guides/clerk.md) | Clerk auth (dev setup + production hardening) |
+| [docs/auth-modes.md](docs/auth-modes.md) | Auth modes (dev token / GitHub OAuth / API keys) |
+| [docs/guides/github-oauth.md](docs/guides/github-oauth.md) | GitHub OAuth setup and security notes |
 | [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md) | Cloudflare free tier end-to-end |
 | [docs/guides/monitoring-modes.md](docs/guides/monitoring-modes.md) | The 10 monitoring modes, options, and limits |
 | [docs/security/threat-model.md](docs/security/threat-model.md) | Security policy: SSRF, tenant isolation, out of scope |
@@ -211,7 +211,7 @@ Alongside the Markdown docs, the app serves in-app documentation at `/docs` (sou
 | --- | --- |
 | Database | **Neon** Postgres (or local Postgres): `DATABASE_URL` in `backend/.env` |
 | Queue | **Redis** on `localhost:6379` |
-| Auth | **Clerk:** keys in `frontend/.env.local`, JWKS in `backend/.env` |
+| Auth | **GitHub OAuth:** `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` in `backend/.env` |
 | Email | **Resend**, optional for alerts |
 | Snapshots | Local disk (`STORAGE_BACKEND=local`) or S3-compatible storage |
 | Toolchain | Python 3.12+, Node.js 22, Playwright Chromium for JS rendering / screenshots |
@@ -229,9 +229,9 @@ REDIS_URL=redis://localhost:6379/0
 STORAGE_BACKEND=local
 INTERNAL_API_TOKEN=dev-internal-token
 SECRET_KEY=change-me-in-production
-CLERK_JWKS_URL=https://YOUR-INSTANCE.clerk.accounts.dev/.well-known/jwks.json
-CLERK_ISSUER=https://YOUR-INSTANCE.clerk.accounts.dev
-# Optional: CLERK_AUDIENCE=<your Clerk app's audience> (see docs/guides/clerk.md)
+GITHUB_CLIENT_ID=<your-github-oauth-client-id>
+GITHUB_CLIENT_SECRET=<your-github-oauth-client-secret>
+FRONTEND_URL=http://localhost:3000
 ```
 
 - `APP_ENV` is not optional: an unset value is treated as non-development, so the production guards stay active.
@@ -246,8 +246,8 @@ Full backend variable list: [.env.example](.env.example).
 ```env
 NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8002
 NEXT_PUBLIC_INTERNAL_API_TOKEN=dev-internal-token
-NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
-CLERK_SECRET_KEY=sk_test_...
+NEXT_PUBLIC_API_BASE_URL=
+API_PROXY_TARGET=http://127.0.0.1:8002
 # Optional: NEXT_PUBLIC_DEV_WORKSPACE_ID=
 # Optional: NEXT_PUBLIC_CF_BEACON_TOKEN=
 # Optional: NEXT_PUBLIC_SCREENSHOT_CDN_URL=https://screenshots.example.com
@@ -296,7 +296,7 @@ The browser worker is required for `js_required` monitors and opt-in screenshots
 
 Optional jobs for manual/non-Docker runs: `python -m app.digest_job --loop` (daily/weekly digests) and `python -m app.retention_job [--loop]` (purge old snapshots/runs).
 
-Docker alternative: one container with everything inside (includes `digest` and `retention` loops via `docker/supervisord.conf`). `./scripts/docker-up.sh` exports `NEXT_PUBLIC_*` build args from `frontend/.env.local` (excluding `NEXT_PUBLIC_INTERNAL_API_TOKEN`) and warns if `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` is unset, since the image builds Next.js with `NODE_ENV=production` and requires Clerk keys for signed-in routes:
+Docker alternative: one container with everything inside (includes `digest` and `retention` loops via `docker/supervisord.conf`). `./scripts/docker-up.sh` exports `NEXT_PUBLIC_*` build args from `frontend/.env.local` (excluding `NEXT_PUBLIC_INTERNAL_API_TOKEN`) and warns if `GITHUB_CLIENT_ID` is unset in `backend/.env`, since the image builds Next.js with `NODE_ENV=production` and requires GitHub OAuth for signed-in routes:
 
 ```bash
 ./scripts/docker-up.sh              # build + start (API :8002, frontend :3000, workers, scheduler, digest, retention, redis)
@@ -317,7 +317,7 @@ Docker alternative: one container with everything inside (includes `digest` and 
 
 ### 4. First check
 
-1. Open <http://127.0.0.1:3000> → **Sign up / Sign in** (Clerk).
+1. Open <http://127.0.0.1:3000> → **Sign in with GitHub**.
 2. **Settings → Alert channels** → add your email (optional).
 3. **New monitor** → e.g. `https://example.com/` (enable screenshots for image history).
 4. Open the monitor → **Run now**. The first success is the baseline, so no alert fires.

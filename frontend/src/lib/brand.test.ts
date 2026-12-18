@@ -41,23 +41,23 @@ describe("brandPreviewUrl", () => {
     expect(brandPreviewUrl(brand)).toBeNull();
   });
 
-  it("prefers a live web screenshot over og:image hero, versions it by capture time, and falls back to hero", () => {
+  it("prefers og:image hero over live web screenshot, and falls back to live web screenshot", () => {
     const brand: MonitorBrand = {
       preview_path: "brand-assets/a/preview.png",
       preview_at: "2026-01-01T00:00:00+00:00",
       hero_path: "brand-assets/a/hero.png",
       logo_path: "brand-assets/a/logo.svg",
     };
-    const url = brandPreviewUrl(brand);
-    expect(url).toContain("brand-assets/a/preview.png?v=");
-    expect(url).toContain(encodeURIComponent("2026-01-01T00:00:00+00:00"));
-    expect(brandPreviewKind(brand)).toBe("live");
+    expect(brandPreviewUrl(brand)).toContain("brand-assets/a/hero.png");
+    expect(brandPreviewKind(brand)).toBe("hero");
     expect(brandHeroUrl(brand)).toContain("brand-assets/a/hero.png");
 
-    // Without a live screenshot, the og:image hero wins.
-    const noLive = { ...brand, preview_path: null, preview_at: null };
-    expect(brandPreviewUrl(noLive)).toContain("brand-assets/a/hero.png");
-    expect(brandPreviewKind(noLive)).toBe("hero");
+    // Without a hero image, the live web screenshot wins and is versioned by capture time.
+    const noHero = { ...brand, hero_path: null, hero_url: null };
+    const url = brandPreviewUrl(noHero);
+    expect(url).toContain("brand-assets/a/preview.png?v=");
+    expect(url).toContain(encodeURIComponent("2026-01-01T00:00:00+00:00"));
+    expect(brandPreviewKind(noHero)).toBe("live");
   });
 
   it("extracts a clean hostname for brand display", () => {

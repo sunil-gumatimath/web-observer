@@ -81,6 +81,9 @@ def run_browser_check(run_id: str) -> None:
             redis.call('DECR', KEYS[1])
             return cur
         end
+        if cur == 1 or redis.call('TTL', KEYS[1]) < 0 then
+            redis.call('EXPIRE', KEYS[1], ARGV[1])
+        end
         redis.call('SET', KEYS[2], '1', 'EX', ARGV[1])
         return cur
         """

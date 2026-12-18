@@ -58,7 +58,7 @@ def create_api_key(
     workspace_id: uuid.UUID,
     name: str,
     created_by: uuid.UUID | None,
-    role: str = "admin",
+    role: str = "viewer",
 ) -> tuple[ApiKey, str]:
     raw = f"mtw_{secrets.token_urlsafe(32)}"
     prefix = raw[:12]
@@ -92,7 +92,6 @@ def lookup_api_key(db: Session, raw: str) -> tuple[ApiKey, Workspace, User | Non
     if ws is None:
         return None
     user = db.get(User, row.created_by_user_id) if row.created_by_user_id else None
-    row.last_used_at = datetime.now(UTC)
     return row, ws, user
 
 

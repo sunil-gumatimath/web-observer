@@ -12,6 +12,7 @@ from app.models.entities import (
     Snapshot,
     UsageCounter,
     User,
+    UserSession,
     WebhookDelivery,
     WebhookEndpoint,
     Workspace,
@@ -21,6 +22,7 @@ from app.models.entities import (
 
 __all__ = [
     "User",
+    "UserSession",
     "Workspace",
     "WorkspaceMember",
     "Monitor",

@@ -1,74 +1,44 @@
-<p align="center">
-  <img src="../assets/web-observer.svg" alt="Web Observer logo" width="320" />
-</p>
+# Auth Modes
 
-# Auth modes
+Web Observer supports three authentication mechanisms: two for the web UI
+depending on whether GitHub OAuth is configured; the third is for scripts and
+integrations.
 
-The API accepts **three** workspace credentials. The frontend uses the first two
-depending on whether Clerk is configured; the third is for scripts and
-integrations. Share and invite links use public token routes, not workspace
-credentials.
+## Modes
 
-| Mode | Credential | Header | Who uses it |
-|------|-----------|--------|-------------|
-| **Dev (internal token)** | `INTERNAL_API_TOKEN` | `X-Internal-Token: <token>` | Local development without Clerk. Grants **owner-equivalent** access. |
-| **Clerk** | Clerk session JWT | `Authorization: Bearer <jwt>` | The web UI when Clerk keys are configured. |
-| **API key** | `mtw_...` | `Authorization: Bearer mtw_...` | Scripts, n8n, Zapier, CI. Scoped to one workspace. |
+| Mode | Credential | Header / Cookie | Notes |
+|---|---|---|---|
+| **Dev (internal token)** | `INTERNAL_API_TOKEN` | `X-Internal-Token: <token>` | Local development without GitHub OAuth configured. Grants **owner-equivalent** access. |
+| **GitHub OAuth** | Opaque DB-backed session | `wo_session` (`HttpOnly; SameSite=Lax` cookie) | The web UI when `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` are set (and always in production). |
+| **API key** | Workspace-scoped `mtw_...` key | `Authorization: Bearer mtw_...` | Programmatic API access scoped to one workspace and role (`viewer` / `member` / `admin`). |
 
-The frontend picks its mode automatically:
+## How the frontend selects the mode
 
-| Mode | When | Frontend | Backend |
-|------|------|----------|---------|
-| **Dev** | `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` is empty | `X-Internal-Token` | Accepts internal token |
-| **Clerk** | Keys configured | `Authorization: Bearer <session JWT>` | Verifies JWT via JWKS; auto-provisions user + workspace |
+| Build / Env | Backend OAuth status | Frontend sends | Backend expects |
+|---|---|---|---|
+| **Dev** | `github_oauth_enabled: false` | `X-Internal-Token` | Accepts internal token |
+| **Dev** | `github_oauth_enabled: true` | `wo_session` cookie (`credentials: "include"`) | Verifies hashed DB session |
+| **Production** | Always enforced | `wo_session` cookie (`credentials: "include"`) | Verifies hashed DB session (never internal token) |
 
-`frontend/.env.example` ships a `NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` placeholder. Copying it into `frontend/.env.local` without clearing the value makes `config.clerkEnabled` and `config.useClerkAuth` true, so the frontend selects Clerk even in dev mode. To use the internal token, leave that variable empty.
+> **Docker:** Because the container builds Next.js with `NODE_ENV=production`,
+> `X-Internal-Token` browser fallback is disabled unconditionally. Configure
+> `GITHUB_CLIENT_ID` and `GITHUB_CLIENT_SECRET` in `backend/.env` for sign-in.
 
-With Clerk enabled, the UI **does not** fall back to the internal token (avoids wrong workspace / 404s). App routes are gated by `RequireAuth` (sign-in required).
+## GitHub OAuth environment
 
-Public share and invite links are separate token surfaces. Their tokens travel in the URL path and are checked against stored token hashes in `backend/app/routers/sharing.py`, with no workspace credential required. The UI pages are `frontend/src/app/share/[token]/page.tsx` and `frontend/src/app/invite/[token]/page.tsx`. Invite preview and share views are public; invite redemption requires a signed-in principal.
+See [docs/guides/github-oauth.md](guides/github-oauth.md) for OAuth App setup,
+environment variables, and security notes.
 
-> `NEXT_PUBLIC_INTERNAL_API_TOKEN` is bundled into the browser, so it is
-> visible to anyone who can load the page. It is a **development-only** shared
-> secret. In a production build (including the Docker image via
-> `scripts/docker-up.sh`) the frontend forces Clerk auth (`NODE_ENV=production`)
-> and omits `NEXT_PUBLIC_INTERNAL_API_TOKEN`. Never point a public deployment at
-> the internal-token mode.
+## Flow (GitHub OAuth)
 
-## Clerk environment
+1. User clicks **Continue with GitHub** on `/sign-in` → `GET /api/v1/auth/github/login?next=...`.
+2. Backend sets a signed `HttpOnly` state/PKCE cookie and redirects to GitHub (`read:user user:email`).
+3. GitHub redirects back to `/api/v1/auth/github/callback` (proxied through Next.js).
+4. Backend verifies `state`, exchanges the code with PKCE, selects a **verified** email (else `users.noreply.github.com`), upserts `users` + default workspace, inserts a hashed row in `user_sessions`, sets `wo_session`, and redirects to `next`.
+5. Cookie-authenticated mutating requests verify `Origin`/`Referer` against `CORS_ORIGINS` + `FRONTEND_URL`.
+6. Rate limiting keys on the verified principal (`user:<id>`, `apikey:<workspace_id>`, `internal:local`, or client IP).
 
-Clerk configuration (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY`, `CLERK_SECRET_KEY`, `CLERK_JWKS_URL`, `CLERK_ISSUER`, optional `CLERK_AUDIENCE`) is documented in [docs/guides/clerk.md](guides/clerk.md). The backend does not read `CLERK_SECRET_KEY`; when `CLERK_AUDIENCE` is set it enforces matching `aud` claims and rejects unexpected audiences.
+## Related docs
 
-## Flow (Clerk)
-
-1. User signs in via Clerk (`/sign-in`).  
-2. Client pages under `(app)/` wait for Clerk session (`RequireAuth`).  
-3. Browser calls API with Bearer session token (`api.ts` + token bridge).  
-4. FastAPI verifies RS256 JWT, upserts `users` by `clerk_user_id`, ensures a default workspace membership via `/api/v1/me`.  
-
-## Flow (API key)
-
-1. Create a key in **Settings → API keys**. The raw `mtw_...` value is shown
-   **once**; only a hash is stored.
-2. Send it as `Authorization: Bearer mtw_...` on every request.
-3. Each key acts with a workspace role (`viewer`/`member`/`admin` — never `owner`; legacy/invalid roles fail closed to `viewer`), enforced by the same `require_role` checks as signed-in users.
-4. Revoke it from the same panel; revocation is immediate.
-
-New keys are hashed with an HKDF-derived purpose key and a `v2$` scheme prefix. Previously issued API keys used an unprefixed HMAC digest keyed by `SECRET_KEY`, and those still verify. The `v1$` prefix and unsalted SHA-256 scheme belong to share and invite tokens, not API keys. See `backend/app/services/api_keys.py` and `backend/app/services/tokens.py`.
-
-## Rate limiting
-
-Every route is rate limited (default 60/min) against the **verified**
-principal: a Clerk user, an API key, the internal token, or the caller's IP
-when unauthenticated. Counter storage is Redis-backed and **fails open** to
-per-process memory if Redis is unreachable, so a Redis outage cannot turn
-traffic into 500s. See `backend/app/rate_limit.py`.
-
-## Timeouts (frontend)
-
-- Clerk `getToken()` is capped at 5s so the UI cannot hang forever.  
-- API `fetch` aborts after 30s (`Failed to fetch` / timeout if API is down).  
-
-## Related
-
-- [docs/guides/clerk.md](guides/clerk.md): dev setup and production hardening
+- [docs/guides/github-oauth.md](guides/github-oauth.md): GitHub OAuth App setup and security notes
+- [docs/local-dev.md](local-dev.md): running the stack locally

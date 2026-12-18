@@ -419,7 +419,7 @@ export default function DashboardPage() {
       ) : viewMode === "grid" ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {recentMonitors.map((m) => {
-            const coverSources = [livePreviewUrl(m.brand), brandHeroUrl(m.brand)];
+            const coverSources = [brandHeroUrl(m.brand), livePreviewUrl(m.brand)];
             const host = brandHostname(m.url);
             const summaryText = m.latest_change
               ? composeHeadline(
@@ -438,7 +438,7 @@ export default function DashboardPage() {
                 <div className="relative h-28 overflow-hidden bg-[var(--surface-2)]">
                   <BrandCoverImage
                     sources={coverSources}
-                    alt={`${m.name} web preview`}
+                    alt={`${m.name} preview`}
                     title={m.brand?.title || m.name}
                     hostname={host}
                     compact

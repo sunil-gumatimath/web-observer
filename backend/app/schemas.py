@@ -429,10 +429,7 @@ def _validate_alert_config(cfg: dict | None) -> dict | None:
                 raise ValueError(
                     f"alert_config.{key} longer than {_MAX_REGEX_PATTERN_LEN} characters"
                 )
-            try:
-                re.compile(pat)
-            except re.error as exc:
-                raise ValueError(f"alert_config.{key} is not a valid regex: {exc}") from exc
+            _validate_regex_patterns([pat])
     for key in _NUMERIC_ALERT_KEYS + _INT_ALERT_KEYS:
         if key not in cfg:
             continue
@@ -490,8 +487,22 @@ class WorkspaceUpdate(BaseModel):
     llm_api_key: str | None = Field(default=None, max_length=8192)
     llm_api_base: str | None = Field(default=None, max_length=2048)
     llm_model: str | None = Field(default=None, max_length=128)
-    resend_api_key: str | None = None
+    resend_api_key: str | None = Field(default=None, max_length=8192)
     email_from: str | None = Field(default=None, max_length=320)
+
+    @field_validator("email_from")
+    @classmethod
+    def validate_email_from(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        cleaned = v.strip()
+        if not cleaned:
+            return ""
+        if any(ch in cleaned for ch in ("\r", "\n", "\x00")):
+            raise ValueError("email_from must not contain control characters")
+        if "@" not in cleaned or " " in cleaned.strip("<>"):
+            raise ValueError("email_from must be a valid email address")
+        return cleaned
 
     @field_validator("digest_cadence")
     @classmethod
@@ -945,7 +956,9 @@ class SeedResponse(BaseModel):
 class MeOut(BaseModel):
     id: uuid.UUID | None
     email: str | None
-    clerk_user_id: str | None
+    github_user_id: str | None = None
+    github_login: str | None = None
+    avatar_url: str | None = None
     is_internal: bool
     workspaces: list[WorkspaceOut]
 

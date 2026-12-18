@@ -59,14 +59,17 @@ def _key_func(request: Request) -> str:
         ak_ws = getattr(principal, "api_key_workspace_id", None)
         if ak_ws:
             return f"apikey:{ak_ws}"
-        # AuthPrincipal.user_id or clerk_user_id
-        uid = getattr(principal, "clerk_user_id", None) or getattr(principal, "user_id", None)
+        # AuthPrincipal.user_id (or session_user_id set before route deps run)
+        uid = (
+            getattr(principal, "session_user_id", None)
+            or getattr(principal, "user_id", None)
+            or getattr(principal, "github_user_id", None)
+        )
         if uid:
             return f"user:{uid}"
         if getattr(principal, "is_internal", False):
             return "internal:local"
-        # Authenticated but no stable identity (e.g. first-login Clerk user
-        # whose row is still provisioning): share one bucket, never the IP
+        # Authenticated but no stable identity: share one bucket, never the IP
         # pool and never a caller-supplied claim.
         return "auth:unknown"
     return f"ip:{get_remote_address(request)}"
@@ -152,7 +155,7 @@ def rate_limit_exceeded_handler(_request: Request, exc: Exception) -> Response:
 
     slowapi funnels ANY exception raised during the limiting check here; a
     non-``RateLimitExceeded`` exception means the limiter itself failed
-    (e.g. backend outage), so fail open with a 500-shaped error instead of
+    (e.g. backend outage), so fail closed with a 500 JSON response instead of
     crashing the handler (``AttributeError: no attribute 'detail'``).
     """
     if not isinstance(exc, RateLimitExceeded):
@@ -163,4 +166,5 @@ def rate_limit_exceeded_handler(_request: Request, exc: Exception) -> Response:
     return JSONResponse(
         status_code=429,
         content={"detail": f"Rate limit exceeded: {detail}"},
+        headers={"Retry-After": "60"},
     )

@@ -6,7 +6,7 @@ import logging
 import os
 import uuid
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from app.config import get_settings
 
@@ -41,6 +41,23 @@ def _local_root() -> Path:
     return root
 
 
+def _is_safe_key(key: str) -> bool:
+    if not key or "\x00" in key or "\\" in key or key.startswith("/"):
+        return False
+    candidate = Path(key)
+    win_candidate = PureWindowsPath(key)
+    if (
+        candidate.is_absolute()
+        or candidate.drive
+        or win_candidate.drive
+        or ".." in candidate.parts
+        or ".." in win_candidate.parts
+        or key in (".", "")
+    ):
+        return False
+    return True
+
+
 def _resolve_local_path(key: str) -> Path | None:
     """Resolve ``key`` under the storage root, blocking path traversal.
 
@@ -49,16 +66,18 @@ def _resolve_local_path(key: str) -> Path | None:
     file.  Object keys are always relative paths (``workspaces/...``,
     ``brand-assets/...``), so absolute paths or ``..`` segments are invalid.
     """
-    root = _local_root().resolve()
-    candidate = Path(key)
-    if candidate.is_absolute() or ".." in candidate.parts or "\\" in key:
-        logger.warning("storage_path_rejected key=%s", key)
+    if not _is_safe_key(key):
+        logger.warning("storage_path_rejected key=%r", key[:200])
         return None
-    resolved = (root / candidate).resolve()
+    root = _local_root().resolve()
+    resolved = (root / Path(key)).resolve()
+    if resolved == root:
+        logger.warning("storage_path_rejected key=%r", key[:200])
+        return None
     try:
         resolved.relative_to(root)
     except ValueError:
-        logger.warning("storage_path_escape_rejected key=%s", key)
+        logger.warning("storage_path_escape_rejected key=%r", key[:200])
         return None
     return resolved
 
@@ -124,6 +143,9 @@ def put_bytes(
                     logger.debug("storage_tmp_cleanup_failed path=%s", tmp)
         return key
 
+    if not _is_safe_key(key):
+        raise StorageError("invalid_key", f"Unsafe storage key: {key[:200]}")
+
     from botocore.exceptions import BotoCoreError, ClientError
 
     try:
@@ -132,6 +154,10 @@ def put_bytes(
             Key=key,
             Body=data,
             ContentType=content_type,
+            ContentDisposition="attachment",
+            CacheControl="private, max-age=300"
+            if key.startswith("screenshots/")
+            else "private, no-store",
         )
     except (BotoCoreError, ClientError) as exc:
         logger.exception("storage_put_failed key=%s", key)
@@ -151,11 +177,19 @@ def get_bytes(key: str) -> bytes | None:
             logger.warning("storage_get_failed key=%s error=%s", key, exc)
         return None
 
+    if not _is_safe_key(key):
+        return None
+
     from botocore.exceptions import BotoCoreError, ClientError
 
     try:
         response = _client().get_object(Bucket=_bucket_for(key), Key=key)
-        return response["Body"].read()
+        max_bytes = 50 * 1024 * 1024
+        body = response["Body"].read(max_bytes + 1)
+        if len(body) > max_bytes:
+            logger.warning("storage_get_too_large key=%r", key[:200])
+            return None
+        return body
     except (BotoCoreError, ClientError) as exc:
         logger.warning("storage_get_failed key=%s error=%s", key, exc)
         return None
@@ -172,6 +206,9 @@ def object_exists(key: str) -> bool:
         if path is None:
             return False
         return path.is_file()
+
+    if not _is_safe_key(key):
+        return False
 
     from botocore.exceptions import BotoCoreError, ClientError
 
@@ -195,6 +232,9 @@ def delete_object(key: str) -> bool:
         except OSError as exc:
             logger.warning("storage_delete_failed key=%s error=%s", key, exc)
             return False
+
+    if not _is_safe_key(key):
+        return False
 
     from botocore.exceptions import BotoCoreError, ClientError
 
@@ -220,13 +260,16 @@ def presigned_get_url(key: str, *, expires_in: int = 3600) -> str:
             "Local storage serves objects via the API snapshot endpoint, not presigned URLs",
         )
 
+    if not _is_safe_key(key):
+        raise StorageError("invalid_key", f"Unsafe storage key: {key[:200]}")
+
     from botocore.exceptions import BotoCoreError, ClientError
 
     try:
         return _client().generate_presigned_url(
             "get_object",
             Params={"Bucket": _bucket_for(key), "Key": key},
-            ExpiresIn=expires_in,
+            ExpiresIn=max(60, min(int(expires_in), 86400)),
         )
     except (BotoCoreError, ClientError) as exc:
         raise StorageError("storage_failed", f"Failed to sign URL: {exc}") from exc

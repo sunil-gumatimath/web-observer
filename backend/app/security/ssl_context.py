@@ -21,16 +21,19 @@ def get_ssl_context() -> ssl.SSLContext:
         except Exception:
             ctx = ssl.create_default_context()
         if sys.platform == "win32" and hasattr(ssl, "enum_certificates"):
-            for store in ("ROOT", "CA", "MY"):
-                try:
-                    for cert, enc, _trust in ssl.enum_certificates(store):
-                        if enc == "x509_asn":
-                            try:
-                                ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(cert))
-                            except Exception:
-                                pass
-                except Exception:
-                    pass
+            try:
+                for cert, enc, trust in ssl.enum_certificates("ROOT"):
+                    if enc != "x509_asn":
+                        continue
+                    # Skip certs explicitly untrusted or restricted away from serverAuth.
+                    if isinstance(trust, set) and trust and "1.3.6.1.5.5.7.3.1" not in trust:
+                        continue
+                    try:
+                        ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(cert))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
 
         _cached_ssl_context = ctx
         return ctx

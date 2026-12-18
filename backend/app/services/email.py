@@ -43,11 +43,11 @@ def send_email(
 
     if not effective_key:
         logger.info(
-            "email_console from=%s to=%s subject=%s\n%s",
+            "email_console from=%s to_count=%d subject_len=%d body_len=%d",
             from_addr,
-            to_list,
-            subject,
-            text,
+            len(to_list),
+            len(subject or ""),
+            len(text or ""),
         )
         return "console"
 

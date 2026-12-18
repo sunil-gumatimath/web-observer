@@ -333,7 +333,9 @@ def test_key_only_byok_is_rejected() -> None:
 
 
 def test_ai_token_budget_uses_plan_and_is_enforced(monkeypatch: pytest.MonkeyPatch) -> None:
-    workspace = SimpleNamespace(id=uuid.uuid4(), plan="pro", ai_summaries_enabled=True)
+    workspace = SimpleNamespace(
+        id=uuid.uuid4(), plan="pro", plan_status="active", ai_summaries_enabled=True
+    )
     assert usage.ai_token_limit(workspace) == 500_000
 
     counter = SimpleNamespace(ai_tokens=500_000)
@@ -437,9 +439,8 @@ def test_failover_recovers_after_failed_model(monkeypatch: pytest.MonkeyPatch) -
     def fake_post(*_: object, **__: object) -> httpx.Response:
         calls.append(1)
         request = httpx.Request("POST", "https://api.example/v1/chat/completions")
-        # JSON mode and plain mode are both attempted on the first model
-        # before failover moves to the next candidate.
-        if len(calls) <= 2:
+        # Only non-400/422 errors fail over directly to the next candidate model.
+        if len(calls) <= 1:
             raise httpx.HTTPStatusError(
                 "broken", request=request, response=httpx.Response(500, request=request)
             )
@@ -465,7 +466,7 @@ def test_failover_recovers_after_failed_model(monkeypatch: pytest.MonkeyPatch) -
     )
     assert content == '{"summary":"recovered"}'
     assert model == "working"
-    assert len(calls) == 3
+    assert len(calls) == 2
 
 
 def test_legacy_key_only_byok_never_uses_server_base(

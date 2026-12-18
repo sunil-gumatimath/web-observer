@@ -86,6 +86,7 @@ function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[]
               height={24}
               className="inline-block max-h-6 max-w-24 w-auto rounded object-contain align-middle mr-1.5 border border-[var(--hairline)]"
               loading="lazy"
+              referrerPolicy="no-referrer"
             />
           );
         } else if (alt) {
@@ -331,7 +332,11 @@ export function ReadableContent({
   const [viewMode, setViewMode] = useState<"formatted" | "raw">("formatted");
 
   const rawText = text || "";
-  const prepared = useMemo(() => prepareReadableText(rawText), [rawText]);
+  const cappedForPrepare = useMemo(
+    () => (rawText.length > 200_000 ? rawText.slice(0, 200_000) : rawText),
+    [rawText],
+  );
+  const prepared = useMemo(() => prepareReadableText(cappedForPrepare), [cappedForPrepare]);
   const needsTruncate = prepared.length > maxChars;
   const displayText = expanded || !needsTruncate ? prepared : prepared.slice(0, maxChars).trimEnd();
   const rawDisplayText = expanded || rawText.length <= maxChars ? rawText : rawText.slice(0, maxChars).trimEnd();
@@ -536,6 +541,7 @@ export function ReadableContent({
                       width={800}
                       height={450}
                       loading="lazy"
+                      referrerPolicy="no-referrer"
                       className="mx-auto max-h-80 w-auto max-w-full rounded object-contain"
                     />
                     {block.alt ? (

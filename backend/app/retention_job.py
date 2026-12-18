@@ -14,7 +14,7 @@ import threading
 
 from app.config import get_settings
 from app.db import SessionLocal
-from app.services.retention import purge_expired_snapshots
+from app.services.retention import purge_expired_sessions, purge_expired_snapshots
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("retention_job")
@@ -30,12 +30,14 @@ def _handle_signal(signum: int, _frame: object) -> None:
 def run_once() -> None:
     with SessionLocal() as db:
         result = purge_expired_snapshots(db)
+        sessions_deleted = purge_expired_sessions(db)
     logger.info(
-        "done snapshots_deleted=%s runs_deleted=%s objects_deleted=%s events_deleted=%s",
+        "done snapshots_deleted=%s runs_deleted=%s objects_deleted=%s events_deleted=%s sessions_deleted=%s",
         result.snapshots_deleted,
         result.runs_deleted,
         result.objects_deleted,
         result.events_deleted,
+        sessions_deleted,
     )
 
 

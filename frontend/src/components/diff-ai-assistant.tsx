@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { Components } from "react-markdown";
 import { LazyMarkdown } from "@/components/lazy-markdown";
 import { Button } from "@/components/ui";
@@ -64,6 +64,25 @@ const AI_MARKDOWN_COMPONENTS: Components = {
       {children}
     </blockquote>
   ),
+  img: ({ alt }) => (
+    <span className="italic text-[var(--muted)]">
+      [image omitted{alt ? `: ${alt}` : ""}]
+    </span>
+  ),
+  a: ({ href, children }) => {
+    const safe = typeof href === "string" && /^https?:\/\//i.test(href.trim());
+    if (!safe) return <span>{children}</span>;
+    return (
+      <a
+        href={href}
+        target="_blank"
+        rel="noopener noreferrer"
+        className="underline text-[var(--primary-hover)]"
+      >
+        {children}
+      </a>
+    );
+  },
 };
 
 
@@ -88,27 +107,44 @@ export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps)
   const [completion, setCompletion] = useState("");
   const [isLoading, setIsLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const requestSeqRef = useRef(0);
+
+  useEffect(() => {
+    const seqRef = requestSeqRef;
+    return () => {
+      seqRef.current += 1;
+    };
+  }, [workspaceId, changeId]);
 
   const askAi = async (promptText: string) => {
     const prompt = promptText.trim();
     if (!prompt || isLoading) return;
 
+    const seq = ++requestSeqRef.current;
     setActivePrompt(prompt);
     setCompletion("");
     setError(null);
     setIsLoading(true);
     try {
       const response = await api.askChangeAi(workspaceId, changeId, prompt);
+      if (seq !== requestSeqRef.current) return;
       setCompletion(response.text);
     } catch (e) {
+      if (seq !== requestSeqRef.current) return;
       const message = e instanceof Error ? e.message : "AI analysis failed";
+      const isRateLimit =
+        (typeof e === "object" &&
+          e !== null &&
+          "status" in e &&
+          (e as { status?: unknown }).status === 429) ||
+        /too many requests/i.test(message);
       setError(
-        /429|too many requests/i.test(message)
+        isRateLimit
           ? "Rate limit reached — please wait a minute and try again."
           : message,
       );
     } finally {
-      setIsLoading(false);
+      if (seq === requestSeqRef.current) setIsLoading(false);
     }
   };
 

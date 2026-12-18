@@ -90,10 +90,10 @@ def test_non_ascii_public_variable_does_not_crash_the_guard(monkeypatch) -> None
 
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "stable-test-secret-key-1234567890")
-    monkeypatch.setenv("INTERNAL_API_TOKEN", "owner-secret-token-987654")
+    monkeypatch.setenv("INTERNAL_API_TOKEN", "owner-secret-token-9876543210abcdef")
     monkeypatch.setenv("NEXT_PUBLIC_SITE_NAME", "Café — Observateur")
     get_settings.cache_clear()
     try:
-        assert get_settings().internal_api_token == "owner-secret-token-987654"
+        assert get_settings().internal_api_token == "owner-secret-token-9876543210abcdef"
     finally:
         get_settings.cache_clear()

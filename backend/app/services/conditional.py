@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import difflib
 import logging
+import math
 import time
 from typing import Any
 
@@ -307,11 +308,21 @@ def _check_numeric_thresholds(
     label: str,
     stock_check: bool = False,
 ) -> tuple[bool, str | None] | None:
+    stock_flipped = False
+    if stock_check and cfg.get("track_stock") and prev_text:
+        prev_stock = prev_text.split(" · ", 1)[1].strip() if " · " in prev_text else ""
+        new_stock = new_text.split(" · ", 1)[1].strip() if " · " in new_text else ""
+        stock_flipped = prev_stock != new_stock
+    if stock_flipped:
+        return None
+
     new_val = parse_monitor_value(new_text, mode)
     if new_val is not None:
         if below_key in cfg:
             try:
                 thresh = float(cfg[below_key])
+                if not math.isfinite(thresh):
+                    raise ValueError(f"{below_key} must be finite")
                 if new_val >= thresh:
                     return False, f"{label} {new_val} not below {thresh}"
             except (ValueError, TypeError) as exc:
@@ -319,27 +330,25 @@ def _check_numeric_thresholds(
         if above_key in cfg:
             try:
                 thresh = float(cfg[above_key])
+                if not math.isfinite(thresh):
+                    raise ValueError(f"{above_key} must be finite")
                 if new_val <= thresh:
                     return False, f"{label} {new_val} not above {thresh}"
             except (ValueError, TypeError) as exc:
                 _warn_invalid_threshold(monitor, above_key, cfg, exc)
 
     if "percent_change" in cfg and (not stock_check or prev_text):
-        stock_flipped = False
-        if stock_check and cfg.get("track_stock"):
-            prev_stock = prev_text.split(" · ", 1)[1].strip() if " · " in prev_text else ""
-            new_stock = new_text.split(" · ", 1)[1].strip() if " · " in new_text else ""
-            stock_flipped = prev_stock != new_stock
-        if not stock_flipped:
-            try:
-                pct = float(cfg["percent_change"])
-                old_val = parse_monitor_value(prev_text, mode)
-                if new_val is not None and old_val is not None and old_val != 0:
-                    change_pct = abs(new_val - old_val) / abs(old_val) * 100
-                    if change_pct < pct:
-                        return False, f"{label} change {change_pct:.1f}% < {pct}%"
-            except (ValueError, TypeError, ZeroDivisionError) as exc:
-                _warn_invalid_threshold(monitor, "percent_change", cfg, exc)
+        try:
+            pct = float(cfg["percent_change"])
+            if not math.isfinite(pct):
+                raise ValueError("percent_change must be finite")
+            old_val = parse_monitor_value(prev_text, mode)
+            if new_val is not None and old_val is not None and old_val != 0:
+                change_pct = abs(new_val - old_val) / abs(old_val) * 100
+                if change_pct < pct:
+                    return False, f"{label} change {change_pct:.1f}% < {pct}%"
+        except (ValueError, TypeError, ZeroDivisionError) as exc:
+            _warn_invalid_threshold(monitor, "percent_change", cfg, exc)
     return None
 
 
@@ -351,7 +360,8 @@ def parse_monitor_value(text: str, mode: str) -> float | None:
     """
     if mode == "json_field":
         try:
-            return float((text or "").strip())
+            val = float((text or "").strip())
+            return val if math.isfinite(val) else None
         except (ValueError, TypeError):
             return None
     if mode != "product_price":
@@ -618,7 +628,7 @@ def _positive_float(v: Any) -> float | None:
         f = float(v)
     except (ValueError, TypeError):
         return None
-    return f if f > 0 else None
+    return f if math.isfinite(f) and f > 0 else None
 
 
 def _positive_int(v: Any) -> int | None:

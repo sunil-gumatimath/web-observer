@@ -318,6 +318,8 @@ def create_invite(
     except QuotaExceeded as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     token, token_hash, prefix = new_token()
+    if body.expires_days is None:
+        raise HTTPException(status_code=422, detail="expires_days is required for invites")
     row = WorkspaceInvite(
         workspace_id=workspace_id,
         token_hash=token_hash,
@@ -325,9 +327,7 @@ def create_invite(
         created_by_user_id=principal.user_id,
         role=body.role,
         max_uses=body.max_uses,
-        expires_at=(
-            datetime.now(UTC) + timedelta(days=body.expires_days) if body.expires_days else None
-        ),
+        expires_at=datetime.now(UTC) + timedelta(days=body.expires_days),
     )
     db.add(row)
     write_audit(
@@ -455,15 +455,6 @@ def redeem_invite(
             status_code=403,
             detail="API keys are scoped to a single workspace and cannot redeem invites",
         )
-    if principal.user is None and principal.clerk_user_id and not principal.is_internal:
-        from app.auth import upsert_clerk_user
-
-        principal.user = upsert_clerk_user(
-            db,
-            clerk_user_id=principal.clerk_user_id,
-            email=principal.email or f"{principal.clerk_user_id}@users.clerk.local",
-        )
-
     if principal.user is None:
         raise HTTPException(status_code=401, detail="Sign in to accept this invite")
 
@@ -572,7 +563,32 @@ def _share_token_allows_screenshot(
         return False
     if _is_expired(getattr(row, "expires_at", None), datetime.now(UTC)):
         return False
-    return getattr(row, "monitor_id", None) == monitor_id
+    if getattr(row, "monitor_id", None) != monitor_id:
+        return False
+    # Never expose .diff.png or noise/unrelated run screenshots via a share token.
+    if object_key.endswith(".diff.png"):
+        return False
+    if len(parts) >= 3 and parts[2].endswith(".png"):
+        run_stem = parts[2][:-4]
+        try:
+            run_id = uuid.UUID(run_stem)
+        except ValueError:
+            return False
+        workspace_id = getattr(row, "workspace_id", None)
+        if workspace_id is None:
+            return False
+        from app.models import ChangeEvent
+
+        has_public_event = scalar_fn(
+            select(ChangeEvent.id).where(
+                ChangeEvent.workspace_id == workspace_id,
+                ChangeEvent.monitor_id == monitor_id,
+                ChangeEvent.run_id == run_id,
+                ChangeEvent.is_noise.is_(False),
+            )
+        )
+        return has_public_event is not None
+    return False
 
 
 _BRAND_ASSET_CACHE_MAX_ITEMS = 128
@@ -643,7 +659,8 @@ def get_public_brand_asset(
         if not authorized:
             return Response(status_code=403)
 
-    version = request.query_params.get("v") or "" if is_brand else ""
+    # Do not let attacker-supplied arbitrary ?v= query strings multiply cache keys.
+    version = ""
     cached = _get_cached_brand_asset(object_key, version) if is_brand else None
     if cached is not None:
         data, media_type, etag = cached

@@ -161,7 +161,9 @@ class User(Base):
     __tablename__ = "users"
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
-    clerk_user_id: Mapped[str | None] = mapped_column(String(255), unique=True, nullable=True)
+    github_user_id: Mapped[str | None] = mapped_column(String(64), unique=True, nullable=True)
+    github_login: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    avatar_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     email: Mapped[str] = mapped_column(String(320), unique=True, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -169,6 +171,29 @@ class User(Base):
     )
 
     memberships: Mapped[list[WorkspaceMember]] = relationship(back_populates="user")
+    sessions: Mapped[list[UserSession]] = relationship(
+        back_populates="user", cascade="all, delete-orphan"
+    )
+
+
+class UserSession(Base):
+    __tablename__ = "user_sessions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    token_hash: Mapped[str] = mapped_column(String(128), unique=True, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, index=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="sessions")
 
 
 class Workspace(Base):
@@ -215,7 +240,7 @@ class WorkspaceMember(Base):
     user_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
     )
-    role: Mapped[str] = mapped_column(String(32), nullable=False, default="owner")
+    role: Mapped[str] = mapped_column(String(32), nullable=False, default="viewer")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     workspace: Mapped[Workspace] = relationship(back_populates="members")
@@ -224,7 +249,10 @@ class WorkspaceMember(Base):
 
 class Monitor(Base):
     __tablename__ = "monitors"
-    __table_args__ = (Index("ix_monitors_enabled_next_run", "enabled", "next_run_at"),)
+    __table_args__ = (
+        Index("ix_monitors_enabled_next_run", "enabled", "next_run_at"),
+        Index("ix_monitors_lease_expires_at", "lease_expires_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)
     workspace_id: Mapped[uuid.UUID] = mapped_column(
@@ -457,6 +485,13 @@ class ChangeEvent(Base):
         UniqueConstraint("run_id", name="uq_change_event_run"),
         Index("ix_change_events_monitor_created", "monitor_id", "created_at"),
         Index("ix_change_events_workspace_created", "workspace_id", "created_at"),
+        Index(
+            "ix_change_events_workspace_noise_read_created",
+            "workspace_id",
+            "is_noise",
+            "is_read",
+            "created_at",
+        ),
         Index("ix_change_events_created_at", "created_at"),
         Index("ix_change_events_previous_snapshot_id", "previous_snapshot_id"),
         Index("ix_change_events_new_snapshot_id", "new_snapshot_id"),
@@ -633,10 +668,12 @@ class ApiKey(Base):
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     key_prefix: Mapped[str] = mapped_column(String(24), nullable=False, index=True)
     key_hash: Mapped[str] = mapped_column(String(128), nullable=False, unique=True)
-    # Workspace RBAC role this key acts as. Defaults to "admin" so keys created
-    # before roles existed keep their historical power; new keys may opt into a
-    # least-privilege role (e.g. "viewer" for read-only integrations).
-    role: Mapped[str] = mapped_column(String(32), nullable=False, default="admin")
+    # Workspace RBAC role this key acts as. Defaults to least-privilege
+    # "viewer"; existing rows retain their stored role (new keys may opt into
+    # "member" or "admin").
+    role: Mapped[str] = mapped_column(
+        String(32), nullable=False, default="viewer", server_default="viewer"
+    )
     created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
@@ -766,6 +803,7 @@ class WebhookDelivery(Base):
     __table_args__ = (
         Index("ix_webhook_deliveries_status", "status"),
         Index("ix_webhook_deliveries_endpoint_id", "endpoint_id"),
+        Index("ix_webhook_deliveries_workspace_created", "workspace_id", "created_at"),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=_uuid)

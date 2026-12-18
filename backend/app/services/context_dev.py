@@ -7,6 +7,7 @@ Bearer token, and is never logged.
 
 from __future__ import annotations
 
+import json
 import logging
 from typing import Any
 
@@ -18,6 +19,7 @@ from app.services.fetcher import FetchError
 logger = logging.getLogger(__name__)
 
 API_BASE = "https://api.context.dev/v1"
+_MAX_RESPONSE_BYTES = 15 * 1024 * 1024  # 15 MiB (covers inline base64 PNG screenshots)
 
 
 class ContextDevError(FetchError):
@@ -48,11 +50,15 @@ def _request(
     active_client = (
         client
         if client is not None
-        else httpx.Client(timeout=max(5.0, min(float(timeout_seconds), 60.0)))
+        else httpx.Client(
+            timeout=max(5.0, min(float(timeout_seconds), 60.0)),
+            follow_redirects=False,
+            trust_env=False,
+        )
     )
     try:
         try:
-            response = active_client.request(
+            with active_client.stream(
                 method,
                 f"{API_BASE}{path}",
                 params=params,
@@ -61,13 +67,25 @@ def _request(
                     "Authorization": f"Bearer {configured_key()}",
                     "Content-Type": "application/json",
                 },
-            )
+            ) as response:
+                if response.status_code >= 400:
+                    raise ContextDevError(f"Context.dev returned HTTP {response.status_code}")
+                content_length = response.headers.get("content-length")
+                if (
+                    content_length
+                    and content_length.isdigit()
+                    and int(content_length) > _MAX_RESPONSE_BYTES
+                ):
+                    raise ContextDevError("Context.dev response exceeded size limit")
+                buf = bytearray()
+                for chunk in response.iter_bytes():
+                    buf.extend(chunk)
+                    if len(buf) > _MAX_RESPONSE_BYTES:
+                        raise ContextDevError("Context.dev response exceeded size limit")
         except httpx.HTTPError as exc:
             raise ContextDevError(f"Context.dev request failed: {exc}") from exc
-        if response.status_code >= 400:
-            raise ContextDevError(f"Context.dev returned HTTP {response.status_code}")
         try:
-            payload = response.json()
+            payload = json.loads(bytes(buf))
         except ValueError as exc:
             raise ContextDevError("Context.dev returned invalid JSON") from exc
         if not isinstance(payload, dict):

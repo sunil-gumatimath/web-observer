@@ -74,7 +74,12 @@ export function VisualDiff({
   }, []);
 
   const withAttempt = useCallback(
-    (url: string) => (attempt > 0 ? `${url}${url.includes("?") ? "&" : "?"}retry=${attempt}` : url),
+    (url: string) => {
+      if (attempt <= 0) return url;
+      // Never mutate AWS SigV4 / R2 presigned URLs — extra query params invalidate signatures.
+      if (/[?&](?:X-Amz-Signature|X-Amz-Algorithm|Signature)=/i.test(url)) return url;
+      return `${url}${url.includes("?") ? "&" : "?"}retry=${attempt}`;
+    },
     [attempt],
   );
 

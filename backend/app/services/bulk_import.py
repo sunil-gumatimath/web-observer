@@ -35,6 +35,9 @@ from app.services.plans import assert_can_create_monitor, get_plan
 
 MAX_IMPORT_ROWS = 2_000
 MAX_IMPORT_ERRORS = 100
+MAX_CSV_COLUMNS = 64
+MAX_CSV_CELL_CHARS = 65_536
+MAX_JSON_DEPTH = 32
 
 
 @dataclass
@@ -65,15 +68,40 @@ def _parse_bool(value: Any) -> bool:
     return str(value or "false").strip().lower() in ("1", "true", "yes")
 
 
+def _exceeds_json_depth(raw: str, max_depth: int = MAX_JSON_DEPTH) -> bool:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif ch in "}]":
+            depth = max(0, depth - 1)
+    return False
+
+
 def _parse_json_cell(raw: Any, expected_type: type, error_message: str) -> Any:
     """Coerce blank strings to None and parse JSON-serialized CSV cells."""
     if isinstance(raw, str):
         stripped = raw.strip()
         if not stripped:
             return None
+        if len(stripped) > MAX_CSV_CELL_CHARS or _exceeds_json_depth(stripped):
+            raise ValueError(error_message)
         try:
             parsed = json.loads(stripped)
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, RecursionError) as exc:
             raise ValueError(error_message) from exc
         raw = parsed
     if raw is not None and not isinstance(raw, expected_type):
@@ -140,11 +168,15 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def parse_csv(text: str, *, max_rows: int = MAX_IMPORT_ROWS) -> list[dict[str, Any]]:
     reader = csv.DictReader(io.StringIO(text))
+    if reader.fieldnames and len(reader.fieldnames) > MAX_CSV_COLUMNS:
+        raise ValueError(f"CSV import exceeds maximum of {MAX_CSV_COLUMNS} columns")
     rows = [dict(r) for r in itertools.islice(reader, max_rows + 1)]
     if len(rows) > max_rows:
         raise ValueError(f"CSV import exceeds maximum of {max_rows} rows")
     for r in rows:
         for key, val in list(r.items()):
+            if isinstance(val, str) and len(val) > MAX_CSV_CELL_CHARS:
+                raise ValueError(f"CSV cell exceeds maximum of {MAX_CSV_CELL_CHARS} characters")
             if key and key.strip().lower() == "request_body" and isinstance(val, str):
                 s = val.strip()
                 if s.startswith('"'):
@@ -152,7 +184,7 @@ def parse_csv(text: str, *, max_rows: int = MAX_IMPORT_ROWS) -> list[dict[str, A
                         decoded = json.loads(s)
                         if isinstance(decoded, str):
                             r[key] = decoded
-                    except json.JSONDecodeError:
+                    except (json.JSONDecodeError, RecursionError):
                         pass
     return rows
 
@@ -192,8 +224,11 @@ def import_monitors(
 
     url_validation_cache: dict[str, str | None] = {}
     quota_checked = False
-    if candidate_urls:
-        from concurrent.futures import ThreadPoolExecutor
+    max_monitors = getattr(plan, "max_monitors", None)
+    has_capacity = max_monitors is None or existing_count < max_monitors
+    if candidate_urls and has_capacity:
+        import time as _time
+        from concurrent.futures import ThreadPoolExecutor, as_completed
 
         def _check_url(u: str) -> tuple[str, str | None]:
             try:
@@ -202,9 +237,17 @@ def import_monitors(
             except SSRFError as exc:
                 return u, str(exc)
 
+        deadline = _time.monotonic() + 30.0
         with ThreadPoolExecutor(max_workers=min(16, len(candidate_urls))) as pool:
-            for u, err in pool.map(_check_url, candidate_urls):
-                url_validation_cache[u] = err
+            futures = {pool.submit(_check_url, u): u for u in candidate_urls}
+            for fut in as_completed(futures):
+                if _time.monotonic() > deadline:
+                    break
+                try:
+                    u, err = fut.result(timeout=max(0.1, deadline - _time.monotonic()))
+                    url_validation_cache[u] = err
+                except Exception:  # noqa: BLE001
+                    url_validation_cache[futures[fut]] = "dns_error: DNS validation timed out"
 
     pending_versions: list[MonitorConfigVersion] = []
     for idx, raw in enumerate(rows):

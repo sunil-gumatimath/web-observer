@@ -48,7 +48,7 @@ describe("NotificationChannelsPanel role gating", () => {
 		mocks.getCachedMe.mockResolvedValue({
 			id: "user-member",
 			email: "member@example.com",
-			clerk_user_id: "u_m",
+			github_user_id: "u_m",
 			is_internal: false,
 			workspaces: [],
 		});
@@ -81,7 +81,7 @@ describe("NotificationChannelsPanel role gating", () => {
 		mocks.getCachedMe.mockResolvedValue({
 			id: "user-admin",
 			email: "admin@example.com",
-			clerk_user_id: "u_a",
+			github_user_id: "u_a",
 			is_internal: false,
 			workspaces: [],
 		});
