@@ -36,6 +36,7 @@ import type {
 	SitemapDiscovery as SitemapDiscoveryResult,
 	SitemapImportResult,
 	Usage,
+	WorkspaceMemberRow,
 } from "@/lib/types";
 import {
 	needsJs,
@@ -55,7 +56,7 @@ import {
 	useMonitorBrandLookup,
 	useUnsavedChangesWarning,
 } from "@/lib/use-monitor-brand-lookup";
-import { ensureWorkspace } from "@/lib/workspace";
+import { ensureWorkspace, getCachedMe } from "@/lib/workspace";
 import { fetchCached, invalidateCachePrefix } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
@@ -95,6 +96,9 @@ export default function NewMonitorPage() {
 	const [intervalRaw, setIntervalRaw] = useState("60");
 	const [timeoutRaw, setTimeoutRaw] = useState(String(DEFAULT_TIMEOUT_SEC));
 	const [email, setEmail] = useState("");
+	// Adding an alert email creates a notification channel, which the API
+	// restricts to workspace admins/owners. null = role not loaded yet.
+	const [canManageAlertEmail, setCanManageAlertEmail] = useState<boolean | null>(null);
 	const [jsRequired, setJsRequired] = useState(false);
 	const [waitSelector, setWaitSelector] = useState("");
 	const [httpMethod, setHttpMethod] = useState<"GET" | "POST">("GET");
@@ -131,10 +135,31 @@ export default function NewMonitorPage() {
 		(async () => {
 			try {
 				const ws = await ensureWorkspace();
-				const u = await fetchCached(cacheKeys.usage(ws), () => api.getUsage(ws));
-				if (!cancelled) setUsage(u);
+				try {
+					const u = await fetchCached(cacheKeys.usage(ws), () => api.getUsage(ws));
+					if (!cancelled) setUsage(u);
+				} catch {
+					// Usage is advisory for the min interval hint; keep default fallback.
+				}
+				// Same role lookup as the notification-channels panel.
+				const [me, members] = await Promise.all([
+					getCachedMe({ maxAgeMs: 30_000 }),
+					fetchCached<WorkspaceMemberRow[]>(
+						cacheKeys.members(ws),
+						() => api.listMembers(ws),
+						{ maxAgeMs: 30_000 },
+					),
+				]);
+				if (!cancelled) {
+					const role = members.find((m) => m.user_id === me?.id)?.role;
+					setCanManageAlertEmail(
+						Boolean(me?.is_internal) || role === "owner" || role === "admin",
+					);
+				}
 			} catch {
-				// Usage is advisory for the min interval hint; keep default fallback.
+				// If the role lookup fails, leave the field disabled rather than
+				// letting a member submit an email the API will reject with 403.
+				if (!cancelled) setCanManageAlertEmail(false);
 			}
 		})();
 		return () => {
@@ -197,7 +222,7 @@ export default function NewMonitorPage() {
 				css_selector: cssSelector || null,
 				schedule_interval_minutes: interval,
 				timeout_seconds: timeout!,
-				notification_email: email || undefined,
+				notification_email: canManageAlertEmail ? email || undefined : undefined,
 				js_required: mode === "visual" ? true : needsJs(mode) ? jsRequired : false,
 				wait_selector:
 					mode === "visual" || (needsJs(mode) && jsRequired)
@@ -324,7 +349,17 @@ export default function NewMonitorPage() {
 								value={email}
 								onChange={(e) => setEmail(e.target.value)}
 								placeholder="you@company.com"
+								disabled={canManageAlertEmail !== true}
+								aria-describedby={
+									canManageAlertEmail === false ? "email-admin-note" : undefined
+								}
 							/>
+							{canManageAlertEmail === false ? (
+								<p id="email-admin-note" className="mt-1 text-xs text-[var(--ink-subtle)]">
+									Only workspace admins can add alert email channels. You can
+									still create this monitor; ask an admin to add alert emails.
+								</p>
+							) : null}
 						</div>
 						<MonitorJsOrNoticeField
 							mode={mode}

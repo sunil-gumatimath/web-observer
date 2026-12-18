@@ -363,4 +363,49 @@ describe("MonitorDetailPage (#117, #118)", () => {
 		expect(screen.queryByText("Never expires")).toBeNull();
 		expect(screen.getByRole("option", { name: "Expires in 30 days (default)" })).toBeTruthy();
 	});
+
+	it("lets non-admin link creators revoke only their own share links (#171)", async () => {
+		mocks.getMonitor.mockResolvedValue(BASE_MONITOR);
+		mocks.me.mockResolvedValue({ id: "u-mem", is_internal: false });
+		mocks.listMembers.mockResolvedValue([{ user_id: "u-mem", role: "member" }]);
+		mocks.listShareLinks.mockResolvedValue([
+			{
+				id: "link-own",
+				monitor_id: "mon-1",
+				token_prefix: "shr_own",
+				enabled: true,
+				expires_at: "2099-01-01T00:00:00Z",
+				created_at: "2026-12-02T00:00:00Z",
+				created_by_user_id: "u-mem",
+				note: "My link",
+			},
+			{
+				id: "link-other",
+				monitor_id: "mon-1",
+				token_prefix: "shr_oth",
+				enabled: true,
+				expires_at: "2099-01-01T00:00:00Z",
+				created_at: "2026-12-02T00:00:00Z",
+				created_by_user_id: "u-adm",
+				note: "Admin link",
+			},
+		]);
+
+		render(<MonitorDetailPage />);
+
+		await waitFor(() => {
+			expect(screen.getByRole("button", { name: "Share (2)" })).toBeTruthy();
+		});
+		fireEvent.click(screen.getByRole("button", { name: "Share (2)" }));
+
+		await waitFor(() => {
+			expect(screen.getByText("My link")).toBeTruthy();
+		});
+		const revokeButtons = screen.getAllByRole("button", { name: "Revoke" }) as HTMLButtonElement[];
+		expect(revokeButtons).toHaveLength(2);
+		await waitFor(() => {
+			expect(revokeButtons[0].disabled).toBe(false);
+			expect(revokeButtons[1].disabled).toBe(true);
+		});
+	});
 });

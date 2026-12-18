@@ -12,6 +12,12 @@ from app.security.ssrf import (
 )
 
 
+def test_rejects_malformed_ipv6_url_as_invalid_url() -> None:
+    with pytest.raises(SSRFError) as exc:
+        validate_url_for_fetch("https://[::1", resolve_dns=False)
+    assert exc.value.code == "invalid_url"
+
+
 def test_rejects_non_http_schemes() -> None:
     with pytest.raises(SSRFError) as exc:
         validate_url_for_fetch("ftp://example.com/file", resolve_dns=False)

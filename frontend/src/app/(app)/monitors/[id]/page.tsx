@@ -126,6 +126,7 @@ function MonitorDetailInner() {
 	const [shareNowMs, setShareNowMs] = useState<number>(() => Date.now());
 	const [canRevokeShareLinks, setCanRevokeShareLinks] = useState<boolean>(true);
 	const [canCreateShareLinks, setCanCreateShareLinks] = useState<boolean>(true);
+	const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
 	const [pollSlow, setPollSlow] = useState(false);
 	const [pollTimedOut, setPollTimedOut] = useState(false);
@@ -222,6 +223,7 @@ function MonitorDetailInner() {
 			Promise.all([api.me(), api.listMembers(workspaceId)])
 				.then(([me, members]) => {
 					if (cancelled) return;
+					setCurrentUserId(me?.id ?? null);
 					if (me?.is_internal) {
 						setCanRevokeShareLinks(true);
 						setCanCreateShareLinks(true);
@@ -1165,6 +1167,10 @@ function MonitorDetailInner() {
 									? "warn"
 									: "success";
 								const label = link.note?.trim() || `Link ${link.token_prefix}…`;
+								const canRevokeThisLink =
+									canRevokeShareLinks ||
+									(currentUserId !== null &&
+										link.created_by_user_id === currentUserId);
 								return (
 									<div
 										key={link.id}
@@ -1194,11 +1200,11 @@ function MonitorDetailInner() {
 											type="button"
 											size="sm"
 											variant="ghost"
-											disabled={!canRevokeShareLinks || revokingLinkId === link.id}
+											disabled={!canRevokeThisLink || revokingLinkId === link.id}
 											title={
-												canRevokeShareLinks
+												canRevokeThisLink
 													? undefined
-													: "Ask a workspace admin to revoke share links"
+													: "Ask a workspace admin or the link creator to revoke this share link"
 											}
 											onClick={() => handleRevokeShareLink(link.id)}
 										>

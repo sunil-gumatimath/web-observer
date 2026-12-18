@@ -140,6 +140,7 @@ def test_screenshot_asset_access_controls(monkeypatch):
                         token_hash=hash_token(valid_token),
                         token_prefix=valid_token[:8],
                         enabled=True,
+                        expires_at=datetime.now(UTC) + timedelta(days=1),
                     ),
                     ShareLink(
                         workspace_id=ws.id,
@@ -147,6 +148,7 @@ def test_screenshot_asset_access_controls(monkeypatch):
                         token_hash=hash_token(disabled_token),
                         token_prefix=disabled_token[:8],
                         enabled=False,
+                        expires_at=datetime.now(UTC) + timedelta(days=1),
                     ),
                     ShareLink(
                         workspace_id=ws.id,

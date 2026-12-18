@@ -46,7 +46,7 @@ def test_invariant_sharing_naive_expires_at_does_not_crash() -> None:
     now = datetime(2026, 6, 1, 12, 0, tzinfo=UTC)
     assert _is_expired(datetime(2026, 6, 1, 11, 0), now) is True
     assert _is_expired(datetime(2026, 6, 1, 13, 0), now) is False
-    assert _is_expired(None, now) is False
+    assert _is_expired(None, now) is True
 
 
 def test_invariant_digest_invalid_hour_does_not_crash_batch() -> None:

@@ -133,6 +133,44 @@ def test_fetchers_reject_body_that_finishes_after_deadline(
     assert exc.value.code == "read_timeout"
 
 
+def test_redirect_validator_blocks_hop_before_it_is_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A caller policy (e.g. standard ports only) applies to every hop.
+
+    The first response redirects cross-origin to :8443; the validator
+    rejects it, so that URL must never be requested.
+    """
+    monkeypatch.setattr(
+        fetcher_service,
+        "validate_url_for_fetch",
+        lambda raw_url, **kwargs: SimpleNamespace(url=raw_url),
+    )
+    requested: list[str] = []
+
+    def fake_pinned_stream(url, **kwargs):
+        requested.append(url)
+        return nullcontext(
+            httpx.Response(
+                302,
+                headers={"Location": "https://cdn.example.net:8443/app.css"},
+                request=httpx.Request("GET", url),
+            )
+        )
+
+    monkeypatch.setattr(fetcher_service, "_pinned_stream", fake_pinned_stream)
+
+    with pytest.raises(FetchError) as exc:
+        fetch_binary(
+            "https://cdn.example.net/app.css",
+            timeout_seconds=10,
+            max_response_bytes=1_000_000,
+            redirect_validator=lambda hop: ":8443" not in hop,
+        )
+    assert exc.value.code == "redirect_blocked"
+    assert requested == ["https://cdn.example.net/app.css"]
+
+
 def test_max_redirects(monkeypatch: pytest.MonkeyPatch) -> None:
     class LoopClient:
         def __init__(self, *args, **kwargs):

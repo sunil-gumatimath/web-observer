@@ -49,7 +49,7 @@ decision is recorded as an ADR.
 - Re-validate destination after **every** redirect  
 - Redirect count limit  
 - DNS rebinding defenses (pin resolved IP for request where possible)  
-- Playwright pins Chromium to the initially validated IP and blocks cross-origin requests; pages that require third-party assets may render without those assets
+- Playwright pins Chromium to the initially validated IP and blocks cross-origin requests; pages that require third-party assets may render without those assets. In visual/preview capture mode (`allow_public_assets=True`), GET requests for public image/stylesheet/font assets may be proxied through `fetch_binary` with full SSRF validation, standard web ports only (`80`/`443`), and per-hop redirect validation before each request is sent (redirects back to the monitored origin remain allowed).
 - Restrict egress network where possible  
 - Same validation and pinned-IP transport for shipped webhook destinations  
 - Cloudflare bot-challenge detection marks challenge pages so they are not stored as snapshots  

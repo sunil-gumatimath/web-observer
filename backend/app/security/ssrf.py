@@ -74,7 +74,10 @@ def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
 
 
 def validate_url_for_fetch(url: str, *, resolve_dns: bool = True) -> ValidatedURL:
-    parsed = urlparse(url)
+    try:
+        parsed = urlparse(url)
+    except ValueError as exc:
+        raise SSRFError("invalid_url", f"Invalid URL: {exc}") from exc
 
     if parsed.scheme not in ("http", "https"):
         raise SSRFError("invalid_url", "Only http and https URLs are allowed")
