@@ -51,9 +51,11 @@ fi
 
 for arg in "$@"; do
     if [[ $arg == "up" || $arg == "build" ]]; then
-        clerk_pk=${NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY:-}
-        if [[ -z $clerk_pk || $clerk_pk == "pk_test_..." ]]; then
-            echo "warning: NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY is not configured in frontend/.env.local; the container runs with NODE_ENV=production and requires real Clerk keys for signed-in app routes." >&2
+        if [[ -f backend/.env ]]; then
+            gh_id=$(grep -E '^GITHUB_CLIENT_ID=' backend/.env | tail -n1 | cut -d= -f2- | tr -d '\r"' || true)
+            if [[ -z $gh_id ]]; then
+                echo "warning: GITHUB_CLIENT_ID is not configured in backend/.env; the container runs with NODE_ENV=production and requires GitHub OAuth credentials for sign-in." >&2
+            fi
         fi
         break
     fi

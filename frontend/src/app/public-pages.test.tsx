@@ -3,19 +3,22 @@ import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { ReactNode } from "react";
 
-const authState = vi.hoisted(() => ({
+const sessionState = vi.hoisted(() => ({
   isLoaded: true,
   isSignedIn: false,
+  githubOAuthEnabled: true,
+  me: null,
+  refresh: vi.fn(),
+  signOut: vi.fn(),
 }));
 
 const configState = vi.hoisted(() => ({
   devModeEnabled: false,
-  clerkEnabled: true,
-  useClerkAuth: true,
   devWorkspaceId: "",
-  apiBaseUrl: "http://127.0.0.1:8002",
+  apiBaseUrl: "",
+  serverApiBaseUrl: "http://127.0.0.1:8002",
+  sessionCookieName: "wo_session",
   internalToken: "",
-  clerkPublishableKey: "pk_test_123",
   cfBeaconToken: "cf-token",
 }));
 
@@ -53,8 +56,8 @@ vi.mock("next/script", () => ({
   ),
 }));
 
-vi.mock("@clerk/nextjs", () => ({
-  useAuth: () => authState,
+vi.mock("@/components/providers", () => ({
+  useSession: () => sessionState,
 }));
 
 vi.mock("@/lib/config", () => ({
@@ -87,9 +90,9 @@ import InvitePage from "./invite/[token]/page";
 
 describe("Public pages & shell regressions (#114, #116, #126)", () => {
   beforeEach(() => {
-    authState.isLoaded = true;
-    authState.isSignedIn = false;
-    configState.clerkEnabled = true;
+    sessionState.isLoaded = true;
+    sessionState.isSignedIn = false;
+    sessionState.githubOAuthEnabled = true;
     configState.devModeEnabled = false;
     vi.clearAllMocks();
   });

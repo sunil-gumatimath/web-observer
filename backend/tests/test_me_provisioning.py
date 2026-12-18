@@ -1,10 +1,4 @@
-"""First-login Clerk users must be provisioned synchronously by /me.
-
-The auth dependency is intentionally read-only, so it defers user/workspace
-creation to a background task. Callers of /me used to see an empty workspace
-list and an unauthenticated principal until that task ran, making the
-frontend's createWorkspace follow-up 401 or create a duplicate workspace.
-"""
+"""`/me` returns the authenticated GitHub user's identity and workspaces."""
 
 from __future__ import annotations
 
@@ -15,33 +9,28 @@ from app.auth import AuthPrincipal
 from app.routers import workspaces
 
 
-def test_me_provisions_clerk_user_before_listing_workspaces(monkeypatch):
-    calls: list[str] = []
-    user = SimpleNamespace(id=uuid4(), email="new@example.com", clerk_user_id="user_123")
+def test_me_returns_github_user_profile(monkeypatch):
+    user = SimpleNamespace(
+        id=uuid4(),
+        email="octocat@example.com",
+        github_user_id="42",
+        github_login="octocat",
+        avatar_url="https://avatars.githubusercontent.com/u/42",
+    )
 
-    def fake_sync(db, *, clerk_user_id: str, email: str):
-        calls.append("sync")
-        assert clerk_user_id == "user_123"
-        assert email == "new@example.com"
-        return user
-
-    def fake_list(db, principal):
-        calls.append("list")
-        # The freshly provisioned row must be visible on this very request.
-        assert principal.user is user
-        return []
-
-    monkeypatch.setattr(workspaces, "sync_clerk_principal", fake_sync, raising=False)
-    monkeypatch.setattr(workspaces, "list_user_workspaces", fake_list)
+    monkeypatch.setattr(workspaces, "list_user_workspaces", lambda db, principal: [])
 
     principal = AuthPrincipal(
-        user=None,
+        user=user,
         is_internal=False,
-        clerk_user_id="user_123",
-        email="new@example.com",
+        github_user_id="42",
+        email="octocat@example.com",
+        auth_method="session",
     )
     out = workspaces.me(principal, db=object())
 
-    assert calls == ["sync", "list"]
     assert out.id == user.id
-    assert out.clerk_user_id == "user_123"
+    assert out.github_user_id == "42"
+    assert out.github_login == "octocat"
+    assert out.avatar_url == "https://avatars.githubusercontent.com/u/42"
+    assert out.email == "octocat@example.com"

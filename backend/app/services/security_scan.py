@@ -141,9 +141,15 @@ def _submit_scan(
             f"URL Scanner submit returned {response.status_code}: {response.text[:200]}",
         )
     payload = response.json()
-    scan_uuid = str((payload or {}).get("uuid") or "")
+    scan_uuid = str((payload or {}).get("uuid") or "").strip()
     if not scan_uuid:
         raise UrlScannerError("scan_error", "URL Scanner submit returned no scan id")
+    import uuid as _uuid
+
+    try:
+        scan_uuid = str(_uuid.UUID(scan_uuid))
+    except ValueError as exc:
+        raise UrlScannerError("scan_error", "URL Scanner submit returned invalid scan id") from exc
     return scan_uuid
 
 
@@ -264,7 +270,12 @@ def scan_url(
             "response_too_large",
             f"Security digest size {len(content)} exceeds limit {max_response_bytes}",
         )
-    report_url = str((result.get("task") or {}).get("reportURL") or validated.url)
+    raw_report_url = str((result.get("task") or {}).get("reportURL") or "").strip()
+    report_url = (
+        raw_report_url
+        if raw_report_url.lower().startswith(("https://", "http://"))
+        else validated.url
+    )
     return FetchResult(
         final_url=report_url,
         status_code=200,

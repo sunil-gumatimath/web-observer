@@ -139,8 +139,8 @@ function MonitorDetailInner() {
 	const [heroFailed, setHeroFailed] = useState(false);
 	const [heroErrorUrl, setHeroErrorUrl] = useState<string | null>(null);
 	const [screenshotFailed, setScreenshotFailed] = useState(false);
-	// Live web preview is the default (WebDog-style); og:image brand art is a toggle.
-	const [showBrandImage, setShowBrandImage] = useState(false);
+	// Brand preview (og:image) is the default when it works; live web preview is the fallback/toggle.
+	const [showBrandImage, setShowBrandImage] = useState(true);
 
 	const pollStartedAt = useRef<number | null>(null);
 	// Fingerprint of the last observed run list: any new run or status change
@@ -570,7 +570,12 @@ function MonitorDetailInner() {
 					},
 					ac.signal,
 				);
-			} catch {
+			} catch (err) {
+				if (err instanceof ApiError && (err.status === 401 || err.status === 403 || err.status === 404)) {
+					setSseConnected(false);
+					sseLiveRef.current = false;
+					return;
+				}
 				/* aborted or transport error — reconnect logic below */
 			}
 			if (stopped || ac.signal.aborted) return;
@@ -803,8 +808,8 @@ function MonitorDetailInner() {
 	// Full result panel: after create (?fresh=1), or while any check is in flight.
 	const showResultCard =
 		showFreshBanner || polling || Boolean(latestRun && isActiveRun(latestRun));
-	// Live web preview is the default (WebDog-style). The site's og:image is
-	// used as immediate fallback while the screenshot captures, or via Brand toggle.
+	// Brand preview (og:image) is the default when available and working;
+	// live web screenshot is the fallback (or selectable via the Web toggle).
 	const brandHero = brandHeroUrl(monitor.brand);
 	const upstreamHero = monitor.brand?.hero_url || null;
 	const heroSrc = !heroFailed
@@ -875,21 +880,21 @@ function MonitorDetailInner() {
 							>
 								<button
 									type="button"
-									aria-pressed={!showBrandImage}
-									onClick={() => setShowBrandImage(false)}
-									className={`rounded-full px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${!showBrandImage ? "bg-white/20 text-white" : "text-white/60 hover:text-white"}`}
-									title="Show the live web screenshot"
-								>
-									Web
-								</button>
-								<button
-									type="button"
 									aria-pressed={showBrandImage}
 									onClick={() => setShowBrandImage(true)}
 									className={`rounded-full px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${showBrandImage ? "bg-white/20 text-white" : "text-white/60 hover:text-white"}`}
 									title="Show the site's og:image brand preview"
 								>
 									Brand
+								</button>
+								<button
+									type="button"
+									aria-pressed={!showBrandImage}
+									onClick={() => setShowBrandImage(false)}
+									className={`rounded-full px-2 py-0.5 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${!showBrandImage ? "bg-white/20 text-white" : "text-white/60 hover:text-white"}`}
+									title="Show the live web screenshot"
+								>
+									Web
 								</button>
 							</div>
 						)}

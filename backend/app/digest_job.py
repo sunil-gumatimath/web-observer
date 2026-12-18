@@ -28,14 +28,25 @@ def run_once() -> int:
     with SessionLocal() as db:
         due = due_digest_workspaces(db)
         for ws, period_key, since in due:
-            ids = enqueue_workspace_digest(db, ws, since=since, period_key=period_key)
-            db.commit()
+            ws_id = ws.id
+            try:
+                ids = enqueue_workspace_digest(db, ws, since=since, period_key=period_key)
+                db.commit()
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception(
+                    "digest_workspace_failed workspace=%s period=%s", ws_id, period_key
+                )
+                continue
             for oid in ids:
-                deliver_outbox_message.send(str(oid))
-                sent += 1
+                try:
+                    deliver_outbox_message.send(str(oid))
+                    sent += 1
+                except Exception:  # noqa: BLE001
+                    logger.exception("digest_enqueue_failed outbox_id=%s workspace=%s", oid, ws_id)
             if ids:
                 logger.info(
-                    "digest_enqueued workspace=%s period=%s n=%s", ws.id, period_key, len(ids)
+                    "digest_enqueued workspace=%s period=%s n=%s", ws_id, period_key, len(ids)
                 )
     return sent
 

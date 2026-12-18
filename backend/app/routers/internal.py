@@ -36,6 +36,12 @@ def seed_dev_workspace(
     workspace_name: str = "Dev Workspace",
     db: Session = Depends(get_db),
 ) -> SeedResponse:
+    settings = get_settings()
+    if not settings.is_development and settings.app_env not in ("test", "testing"):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Not found",
+        )
     user = db.scalar(select(User).where(User.email == email))
     if user is None:
         user = User(email=email)
@@ -72,4 +78,5 @@ def internal_retention_purge(
         "snapshots_deleted": result.snapshots_deleted,
         "runs_deleted": result.runs_deleted,
         "objects_deleted": result.objects_deleted,
+        "events_deleted": result.events_deleted,
     }

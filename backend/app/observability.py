@@ -9,6 +9,7 @@ installed package, the function is a no-op.
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from app.config import Settings
@@ -20,10 +21,11 @@ logger = logging.getLogger(__name__)
 _SENSITIVE_HEADERS = frozenset(
     {"authorization", "x-internal-token", "cookie", "set-cookie", "x-api-key"}
 )
+_PATH_TOKEN_RE = re.compile(r"(/(?:public/share|invites)/)[^/?#]+")
 
 
 def scrub_event(event: Any, _hint: Any = None) -> Any:
-    """Sentry ``before_send`` hook: drop credential headers and cookies."""
+    """Sentry ``before_send`` hook: drop credential headers, cookies, tokens, and bodies."""
     request = event.get("request")
     if isinstance(request, dict):
         headers = request.get("headers")
@@ -33,6 +35,12 @@ def scrub_event(event: Any, _hint: Any = None) -> Any:
                 for key, value in headers.items()
             }
         request.pop("cookies", None)
+        if request.get("query_string"):
+            request["query_string"] = "[Filtered]"
+        if request.get("data") is not None:
+            request["data"] = "[Filtered]"
+        if isinstance(request.get("url"), str):
+            request["url"] = _PATH_TOKEN_RE.sub(r"\1[Filtered]", request["url"])
     return event
 
 
@@ -50,6 +58,7 @@ def init_error_tracking(settings: Settings) -> bool:
         dsn=dsn,
         environment=settings.app_env,
         send_default_pii=False,
+        include_local_variables=False,
         before_send=scrub_event,
     )
     logger.info("sentry_enabled environment=%s", settings.app_env)

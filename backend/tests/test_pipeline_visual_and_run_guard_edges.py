@@ -735,6 +735,10 @@ def test_unscoped_product_price_skips_page_fetch_and_double_provider_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(context_dev, "is_configured", lambda: True)
+    monkeypatch.setattr(
+        "app.security.ssrf.validate_url_for_fetch",
+        lambda url, resolve_dns=True: SimpleNamespace(url=url),
+    )
     provider_calls = 0
 
     def fake_price(url, *, timeout_seconds=30):

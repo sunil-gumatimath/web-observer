@@ -138,10 +138,10 @@ export default function DocsPage() {
           <DocSection id="quick-start" title="Quick start">
             <ol className="list-decimal space-y-2 pl-5">
               <li>
-                <Link href="/sign-up" className="text-[var(--primary)] hover:opacity-80">
-                  Create an account
-                </Link>{" "}
-                or sign in.
+                <Link href="/sign-in" className="text-[var(--primary)] hover:opacity-80">
+                  Sign in with GitHub
+                </Link>
+                .
               </li>
               <li>
                 Open{" "}
@@ -331,6 +331,10 @@ export default function DocsPage() {
               <li>
                 <strong className="text-[var(--fg)]">URL</strong> — must be a public{" "}
                 <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">
+                  http://
+                </code>{" "}
+                or{" "}
+                <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">
                   https://
                 </code>{" "}
                 address the server can reach (private/internal IPs are blocked for safety).
@@ -381,7 +385,7 @@ export default function DocsPage() {
                 content differed from the previous hash. Open one for the full diff.
               </li>
               <li>
-                <strong className="text-[var(--fg)]">Visual diffs</strong> — GitHub-style added/removed line views (split + unified) for every content change via <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">GithubDiff</code> + <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">unified_diff</code>.
+                <strong className="text-[var(--fg)]">Text diffs</strong> — GitHub-style added/removed line views (split + unified) for every content change via <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">GithubDiff</code> + <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">unified_diff</code>.
               </li>
               <li>
                 <strong className="text-[var(--fg)]">Opt-in screenshots</strong> — when <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">screenshots_enabled</code> is on for non-visual monitors, browser runs and signal changes capture an advisory Playwright screenshot (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">screenshots/{"{monitor_id}/{change.run_id}.png"}</code>) asynchronously off the critical path — off by default to avoid forcing Playwright on text monitors. By contrast, <strong>Visual diff</strong> mode captures and hashes (pHash) the screenshot synchronously during the check before the run can complete.

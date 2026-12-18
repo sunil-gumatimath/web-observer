@@ -164,8 +164,7 @@ const URL_ATTRS = new Set(["href", "src"]);
 export function isSafePreviewUrl(raw: string): boolean {
 	const cleaned = raw.replace(/[\u0000-\u0020\u007f]+/g, "").trim();
 	if (!cleaned) return false;
-	// Protocol-relative URLs (//...) resolve to http(s), whereas explicit schemes
-	// must be checked before the first path/query/fragment delimiter.
+	if (cleaned.startsWith("//")) return false;
 	const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(cleaned);
 	if (!schemeMatch) {
 		const colonIdx = cleaned.indexOf(":");
@@ -179,9 +178,13 @@ export function isSafePreviewUrl(raw: string): boolean {
 	return scheme === "http" || scheme === "https";
 }
 
-const CUSTOM_ELEMENT_TAG_RE = /^[a-z][a-z0-9._-]*-[a-z0-9._-]*$/;
-
-function appendSanitizedChildren(sourceParent: Node, targetParent: Node, doc: Document) {
+function appendSanitizedChildren(
+	sourceParent: Node,
+	targetParent: Node,
+	doc: Document,
+	depth = 0,
+) {
+	if (depth > 64) return;
 	for (const child of Array.from(sourceParent.childNodes)) {
 		if (child.nodeType === 3) {
 			targetParent.appendChild(doc.createTextNode(child.textContent ?? ""));
@@ -193,15 +196,21 @@ function appendSanitizedChildren(sourceParent: Node, targetParent: Node, doc: Do
 		if (DROP_SUBTREE_TAGS.has(tag)) continue;
 
 		if (tag === "html" || tag === "body") {
-			appendSanitizedChildren(srcEl, targetParent, doc);
+			appendSanitizedChildren(srcEl, targetParent, doc, depth + 1);
 			continue;
 		}
 
 		const isAllowed = ALLOWED_TAGS.has(tag);
-		const isCustomElement = !isAllowed && CUSTOM_ELEMENT_TAG_RE.test(tag);
-		const outTag = isAllowed ? tag : isCustomElement ? tag : "div";
+		const isInertCustomEl =
+			!isAllowed &&
+			/^[a-z][a-z0-9._-]*-[a-z0-9._-]*$/.test(tag) &&
+			!(typeof customElements !== "undefined" && customElements.get(tag));
+		const outTag = isAllowed || isInertCustomEl ? tag : "div";
 
 		const cleanEl = doc.createElement(outTag);
+		if (outTag === "img") {
+			cleanEl.setAttribute("referrerpolicy", "no-referrer");
+		}
 		const tagAttrs = isAllowed ? TAG_ALLOWED_ATTRS[tag] : undefined;
 		for (const attr of Array.from(srcEl.attributes)) {
 			const name = attr.name.toLowerCase();
@@ -210,7 +219,7 @@ function appendSanitizedChildren(sourceParent: Node, targetParent: Node, doc: Do
 			if (URL_ATTRS.has(name) && !isSafePreviewUrl(attr.value)) continue;
 			cleanEl.setAttribute(name, attr.value);
 		}
-		appendSanitizedChildren(srcEl, cleanEl, doc);
+		appendSanitizedChildren(srcEl, cleanEl, doc, depth + 1);
 		targetParent.appendChild(cleanEl);
 	}
 }

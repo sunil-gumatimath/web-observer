@@ -20,6 +20,7 @@ import {
 } from "@/components/ui";
 import { api, type MeResponse } from "@/lib/api";
 import { useToast } from "@/components/toasts";
+import { useSession } from "@/components/providers";
 import type {
   ApiKeyRow,
   WebhookDelivery,
@@ -50,6 +51,7 @@ export default function SettingsPage() {
   usePageTitle("Settings");
 
   const toast = useToast();
+  const { githubOAuthEnabled } = useSession();
   const initialWs = readCache<string>("activeWorkspaceId")?.data ?? "";
   const initialMe = readCache<MeResponse>(cacheKeys.me())?.data ?? null;
   const initialHealth = readCache<string>(cacheKeys.health())?.data ?? "…";
@@ -299,16 +301,17 @@ export default function SettingsPage() {
                 <Card>
                   <p className="section-label">Authentication</p>
                   <p className="mt-2 text-sm font-medium text-[var(--fg)]">
-                    {config.clerkEnabled ? "Clerk (Bearer JWT)" : "Internal token (dev)"}
+                    {githubOAuthEnabled ? "GitHub OAuth (session cookie)" : "Internal token (dev)"}
                   </p>
                   {me ? (
                     <p className="mt-1 truncate text-xs text-[var(--ink-muted)]">
+                      {me.github_login ? `@${me.github_login} · ` : ""}
                       {me.email ?? "No user email"}
                     </p>
                   ) : null}
                 </Card>
               </div>
-              {!config.clerkEnabled ? (
+              {config.devModeEnabled && !githubOAuthEnabled ? (
                 <>
                   <div>
                     <Label htmlFor="ws">Active workspace ID</Label>

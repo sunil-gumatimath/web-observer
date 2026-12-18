@@ -139,7 +139,7 @@ export function CapturedContentPreview({
     [rawText],
   );
   const urls = useMemo(
-    () => lineItems.filter((l) => /^https?:\/\//i.test(l) || l.startsWith("/")),
+    () => lineItems.filter((l) => /^https?:\/\//i.test(l) || /^\/(?!\/)/.test(l)),
     [lineItems],
   );
   const filtered = useMemo(() => {

@@ -1,8 +1,5 @@
 import { AppShell } from "@/components/shell";
 
-// AppShell calls Clerk's useAuth(); force dynamic so this route is not
-// statically prerendered at build (which crashes useAuth outside
-// <ClerkProvider> during `next build`).
 export const dynamic = "force-dynamic";
 
 /**

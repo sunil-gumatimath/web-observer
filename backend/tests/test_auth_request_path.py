@@ -2,7 +2,7 @@
 
 Covers:
 - ``get_current_principal`` performs NO write on the request session
-  (no commit/flush; API-key touch + Clerk provisioning move to BackgroundTasks).
+  (no commit/flush; API-key touch moves to BackgroundTasks).
 - ``_key_func`` keys ONLY on the verified ``request.state.auth_principal``;
   a spoofed JWT sub in the Authorization header is ignored.
 - CORS: unlisted origins are rejected (no regex wildcard).
@@ -136,22 +136,24 @@ def test_api_key_auth_performs_no_write(monkeypatch) -> None:
     assert tasks.tasks[0][1][0] == fake_key.id
 
 
-def test_clerk_auth_existing_user_performs_no_write(monkeypatch) -> None:
+def test_session_auth_existing_user_performs_no_write(monkeypatch) -> None:
+    fake_user = SimpleNamespace(
+        id=uuid.uuid4(),
+        email="ada@example.com",
+        github_user_id="gh_123",
+    )
+    fake_session = SimpleNamespace(id=uuid.uuid4(), user_id=fake_user.id)
     monkeypatch.setattr(
-        "app.auth.verify_clerk_token",
-        lambda token, settings: {"sub": "clerk_123", "email": "ada@example.com"},
+        "app.auth.lookup_session",
+        lambda db, raw: (fake_session, fake_user),
     )
-    fake_user = SimpleNamespace(id=uuid.uuid4(), email="ada@example.com")
-    db = SpySession(scalar_result=fake_user)
+    db = SpySession()
     tasks = TaskCollector()
-    req = _request()
-    settings = _settings(
-        clerk_jwks_url="https://example.clerk.accounts.dev/.well-known/jwks.json",
-        clerk_issuer="https://example.clerk.accounts.dev",
-    )
+    req = _request(headers={"cookie": "wo_session=wos_validtoken"})
+    settings = _settings()
     principal = get_current_principal(
         req,
-        authorization="Bearer sometoken",
+        authorization=None,
         background_tasks=tasks,
         db=db,  # type: ignore[arg-type]
         settings=settings,
@@ -160,38 +162,10 @@ def test_clerk_auth_existing_user_performs_no_write(monkeypatch) -> None:
     assert db.commits == 0
     assert db.flushes == 0
     assert principal.user is fake_user
-    assert principal.clerk_user_id == "clerk_123"
+    assert principal.github_user_id == "gh_123"
+    assert principal.auth_method == "session"
     assert req.state.auth_principal is principal
-    # Email already in sync: no background sync needed.
     assert tasks.tasks == []
-
-
-def test_clerk_auth_new_user_defers_provisioning(monkeypatch) -> None:
-    monkeypatch.setattr(
-        "app.auth.verify_clerk_token",
-        lambda token, settings: {"sub": "clerk_new", "email": "new@example.com"},
-    )
-    db = SpySession(scalar_result=None)
-    tasks = TaskCollector()
-    req = _request()
-    settings = _settings(
-        clerk_jwks_url="https://example.clerk.accounts.dev/.well-known/jwks.json",
-        clerk_issuer="https://example.clerk.accounts.dev",
-    )
-    principal = get_current_principal(
-        req,
-        authorization="Bearer sometoken",
-        background_tasks=tasks,
-        db=db,  # type: ignore[arg-type]
-        settings=settings,
-    )
-
-    assert db.commits == 0
-    assert db.flushes == 0
-    assert principal.user is None
-    assert principal.clerk_user_id == "clerk_new"
-    assert len(tasks.tasks) == 1
-    assert tasks.tasks[0][0].__name__ == "_sync_clerk_user_background"
 
 
 def test_api_key_lookup_runs_once_per_http_request(monkeypatch) -> None:
@@ -325,7 +299,11 @@ def test_rate_key_uses_verified_principal_ignores_spoofed_sub() -> None:
     spoofed = _spoofed_jwt("attacker-sub")
     req = _request(headers={"authorization": f"Bearer {spoofed}"})
     req.state.auth_principal = AuthPrincipal(
-        user=None, is_internal=False, clerk_user_id="real-user", email="r@example.com"
+        user=None,
+        is_internal=False,
+        github_user_id="real-user",
+        email="r@example.com",
+        auth_method="session",
     )
     key = _key_func(req)
     assert key == "user:real-user"

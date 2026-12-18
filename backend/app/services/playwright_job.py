@@ -13,6 +13,7 @@ import sys
 
 
 def _write_error_json(exc: Exception) -> None:
+    from app.security.ssrf import SSRFError
     from app.services.fetcher import FetchError
 
     if isinstance(exc, FetchError):
@@ -23,6 +24,8 @@ def _write_error_json(exc: Exception) -> None:
         }
         if exc.http_status is not None:
             payload["http_status"] = exc.http_status
+    elif isinstance(exc, SSRFError):
+        payload = {"ok": False, "error_code": exc.code, "error": str(exc)}
     else:
         payload = {"ok": False, "error_code": "internal_error", "error": str(exc)}
     sys.stderr.write(json.dumps(payload) + "\n")

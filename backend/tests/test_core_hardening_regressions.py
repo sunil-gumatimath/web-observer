@@ -97,12 +97,27 @@ def test_rate_limit_middleware_populates_principal(monkeypatch: pytest.MonkeyPat
 
     from app import auth, main, rate_limit
 
-    monkeypatch.setattr(auth, "clerk_configured", lambda s: True)
-    monkeypatch.setattr(
-        auth,
-        "verify_clerk_token",
-        lambda token, s: {"sub": "user_alice" if token == "tok_a" else "user_bob"},
+    user_alice = SimpleNamespace(
+        id=uuid.uuid4(), github_user_id="gh_alice", email="alice@example.com"
     )
+    user_bob = SimpleNamespace(id=uuid.uuid4(), github_user_id="gh_bob", email="bob@example.com")
+
+    def fake_lookup(session, raw):
+        if raw == "wos_alice":
+            return SimpleNamespace(id=uuid.uuid4()), user_alice
+        if raw == "wos_bob":
+            return SimpleNamespace(id=uuid.uuid4()), user_bob
+        return None
+
+    class _FakeSession:
+        def rollback(self):
+            pass
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(auth, "lookup_session", fake_lookup)
+    monkeypatch.setattr("app.db.SessionLocal", lambda: _FakeSession())
 
     test_app = FastAPI()
     test_app.state.limiter = Limiter(key_func=rate_limit._key_func, default_limits=["1/minute"])
@@ -115,9 +130,9 @@ def test_rate_limit_middleware_populates_principal(monkeypatch: pytest.MonkeyPat
         return {"ok": True}
 
     with TestClient(test_app) as client:
-        r1 = client.get("/ping", headers={"Authorization": "Bearer tok_a"})
-        r2 = client.get("/ping", headers={"Authorization": "Bearer tok_a"})
-        r3 = client.get("/ping", headers={"Authorization": "Bearer tok_b"})
+        r1 = client.get("/ping", cookies={"wo_session": "wos_alice"})
+        r2 = client.get("/ping", cookies={"wo_session": "wos_alice"})
+        r3 = client.get("/ping", cookies={"wo_session": "wos_bob"})
 
     assert r1.status_code == 200
     assert r2.status_code == 429
@@ -319,16 +334,18 @@ def test_list_user_workspaces_scopes_to_api_key_workspace() -> None:
 
 
 # ---------------------------------------------------------------------------
-# #30: concurrent upsert_clerk_user handles IntegrityError without 500
+# #30: concurrent upsert_github_user handles IntegrityError without 500
 # ---------------------------------------------------------------------------
 
 
-def test_upsert_clerk_user_recovers_from_integrity_error() -> None:
+def test_upsert_github_user_recovers_from_integrity_error() -> None:
     from contextlib import contextmanager
 
-    from app.auth import upsert_clerk_user
+    from app.auth import upsert_github_user
 
-    winner = SimpleNamespace(id=uuid.uuid4(), clerk_user_id="clerk_1", email="a@example.com")
+    winner = SimpleNamespace(
+        id=uuid.uuid4(), github_user_id="gh_1", github_login="octo", email="a@example.com"
+    )
 
     class _DB:
         def __init__(self):
@@ -336,7 +353,7 @@ def test_upsert_clerk_user_recovers_from_integrity_error() -> None:
 
         def scalar(self, stmt):
             self.calls += 1
-            # First two calls (by clerk_id, by email) see nothing; after IntegrityError, return winner
+            # First two calls (by github_user_id, by email) see nothing; after IntegrityError, return winner
             return None if self.calls <= 2 else winner
 
         def add(self, obj):
@@ -352,7 +369,13 @@ def test_upsert_clerk_user_recovers_from_integrity_error() -> None:
         def flush(self):
             raise IntegrityError("INSERT", {}, Exception("duplicate key"))
 
-    res = upsert_clerk_user(_DB(), clerk_user_id="clerk_1", email="a@example.com")
+    res = upsert_github_user(
+        _DB(),
+        github_user_id="gh_1",
+        email="a@example.com",
+        email_verified=True,
+        github_login="octo",
+    )
     assert res is winner
 
 

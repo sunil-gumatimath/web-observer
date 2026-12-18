@@ -10,7 +10,10 @@ function subscribeNoop() {
 }
 
 function getShouldLoadBeacon() {
-  return !LOCAL_HOSTS.has(window.location.hostname.toLowerCase());
+  if (LOCAL_HOSTS.has(window.location.hostname.toLowerCase())) return false;
+  const path = window.location.pathname || "";
+  if (path.startsWith("/share/") || path.startsWith("/invite/")) return false;
+  return true;
 }
 
 function getServerShouldLoadBeacon() {

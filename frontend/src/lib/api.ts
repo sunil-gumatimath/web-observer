@@ -1,4 +1,3 @@
-import { getAuthToken } from "@/lib/auth-token";
 import { config } from "@/lib/config";
 import type {
   AlertInboxItem,
@@ -56,20 +55,49 @@ export class ApiError extends Error {
 export type MeResponse = {
   id: string | null;
   email: string | null;
-  clerk_user_id: string | null;
+  github_user_id: string | null;
+  github_login: string | null;
+  avatar_url: string | null;
   is_internal: boolean;
   workspaces: Array<{ id: string; name: string; created_at: string }>;
 };
 
-async function waitForClerkToken(maxAttempts = 30, delayMs = 100): Promise<string | null> {
-  // ClerkTokenBridge may not be mounted yet on the first paint; poll briefly (~3s).
-  // Each getAuthToken() itself times out so a hung Clerk getToken cannot block forever.
-  for (let i = 0; i < maxAttempts; i++) {
-    const token = await getAuthToken();
-    if (token) return token;
-    await new Promise((r) => setTimeout(r, delayMs));
+export type AuthStatusResponse = {
+  github_oauth_enabled: boolean;
+};
+
+let authStatusCache: { value: boolean; fetchedAt: number } | null = null;
+let authStatusPromise: Promise<boolean> | null = null;
+const AUTH_STATUS_TTL_MS = 15_000;
+
+export function resetAuthStatusCache(): void {
+  authStatusCache = null;
+  authStatusPromise = null;
+}
+
+export async function isGithubOAuthEnabled(): Promise<boolean> {
+  if (!config.devModeEnabled) return true;
+  if (authStatusCache && Date.now() - authStatusCache.fetchedAt < AUTH_STATUS_TTL_MS) {
+    return authStatusCache.value;
   }
-  return null;
+  if (!authStatusPromise) {
+    authStatusPromise = fetch(`${config.apiBaseUrl}/api/v1/auth/status`, {
+      cache: "no-store",
+      credentials: "include",
+    })
+      .then(async (res) => {
+        if (!res.ok) return true;
+        const data = (await res.json()) as AuthStatusResponse;
+        const enabled = Boolean(data.github_oauth_enabled);
+        authStatusCache = { value: enabled, fetchedAt: Date.now() };
+        return enabled;
+      })
+      .catch(() => false)
+      .finally(() => {
+        authStatusPromise = null;
+      });
+  }
+  return authStatusPromise;
 }
 
 async function authHeaders(): Promise<Record<string, string>> {
@@ -77,22 +105,15 @@ async function authHeaders(): Promise<Record<string, string>> {
     "Content-Type": "application/json",
   };
 
-  if (config.useClerkAuth) {
-    // Never fall back to the internal token while Clerk auth is in use — that would
-    // expose every workspace (including seeded "Dev Workspace") via /me and then
-    // 404 on membership-scoped routes once the real JWT is used.
-    const token = await waitForClerkToken();
-    if (!token) {
-      throw new ApiError(401, "Not signed in (missing Clerk session token)", {
-        detail: "Not signed in",
-      });
+  // Production always relies on the HttpOnly session cookie (credentials: "include").
+  // In dev mode, fall back to X-Internal-Token only when GitHub OAuth is not configured.
+  if (config.devModeEnabled && config.internalToken) {
+    const githubEnabled = await isGithubOAuthEnabled();
+    if (!githubEnabled) {
+      headers["X-Internal-Token"] = config.internalToken;
     }
-    headers.Authorization = `Bearer ${token}`;
-    return headers;
   }
 
-  // Dev / smoke fallback (internal-token mode, never enabled in production)
-  headers["X-Internal-Token"] = config.internalToken;
   return headers;
 }
 
@@ -126,6 +147,7 @@ async function fetchCore<T>(
   try {
     res = await fetch(`${config.apiBaseUrl}${path}`, {
       ...init,
+      credentials: "include",
       signal: controller.signal,
       ...(headers ? { headers: { ...headers, ...(init?.headers ?? {}) } } : {}),
       cache: "no-store",
@@ -252,6 +274,17 @@ function runLogQuery(opts?: RunLogFilters, format?: ExportFormat): string {
 
 export const api = {
   health: () => publicGet<{ status: string; version: string }>("/health"),
+
+  authStatus: () =>
+    fetchCore<AuthStatusResponse>("/api/v1/auth/status", {
+      authenticated: false,
+    }),
+
+  logout: () =>
+    fetchCore<{ status: string }>("/api/v1/auth/logout", {
+      init: { method: "POST" },
+      authenticated: false,
+    }),
 
   me: () => request<MeResponse>("/api/v1/me"),
 
@@ -493,8 +526,8 @@ export const api = {
       method: "DELETE",
     }),
 
-  // Enterprise (Phase 6–7) — all go through the same authHeaders() so
-  // Clerk JWT (or dev internal token) is attached consistently.
+  // Enterprise (Phase 6–7) — all go through the same authHeaders() / cookies
+  // so session auth (or dev internal token) is attached consistently.
   bulkImportMonitors: (
     workspaceId: string,
     opts: { csvText?: string; jsonItems?: MonitorCreateInput[] },
@@ -624,7 +657,7 @@ export const api = {
       email_from?: string;
     },
   ) =>
-    request<WorkspaceSettings>(`/api/v1/workspaces/${workspaceId}`, {
+    request<WorkspaceInfo>(`/api/v1/workspaces/${workspaceId}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
@@ -688,7 +721,7 @@ export const api = {
   badgeUrl: (workspaceId: string, monitorId: string) =>
     `${config.apiBaseUrl}/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/badge.svg`,
 
-  // SSE via fetch streaming (EventSource can't send an Authorization header).
+  // SSE via fetch streaming (sends cookies and optional dev X-Internal-Token).
   //
   // Parsing follows the SSE wire format instead of assuming `\n\n` framing with
   // a single-line data field: CRLF/CR line endings, comment frames and
@@ -704,7 +737,12 @@ export const api = {
     const headers = await authHeaders();
     const res = await fetch(
       `${config.apiBaseUrl}/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/events`,
-      { headers: { ...headers, Accept: "text/event-stream" }, signal, cache: "no-store" },
+      {
+        headers: { ...headers, Accept: "text/event-stream" },
+        credentials: "include",
+        signal,
+        cache: "no-store",
+      },
     );
     if (!res.ok || !res.body) throw new ApiError(res.status, "SSE failed", null);
 

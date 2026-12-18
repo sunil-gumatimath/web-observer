@@ -1,5 +1,5 @@
-import { api } from "@/lib/api";
-import { getClerkUserId, setClerkUserId } from "@/lib/auth-token";
+import { api, isGithubOAuthEnabled } from "@/lib/api";
+import { getCurrentUserId, setCurrentUserId } from "@/lib/auth-token";
 import { config } from "@/lib/config";
 import { clearQueryCache, fetchCached, readCache, writeCache } from "@/lib/query-cache";
 
@@ -19,8 +19,7 @@ export function getStoredWorkspaceId(): string | null {
   migrateWorkspaceKey();
   const stored = localStorage.getItem(STORAGE_KEY);
   if (stored) return stored;
-  // Only use the seeded dev workspace id when Clerk is off.
-  if (!config.clerkEnabled && config.devWorkspaceId) {
+  if (config.devModeEnabled && config.devWorkspaceId) {
     return config.devWorkspaceId;
   }
   return null;
@@ -33,16 +32,16 @@ export function setStoredWorkspaceId(id: string) {
 
 /**
  * Resolve the active workspace:
- * - Clerk mode: GET /me (auto-provisions default workspace)
- * - Dev mode: seed internal workspace if needed
+ * - Session mode (GitHub OAuth / prod): GET /me (default workspace provisioned at login)
+ * - Dev internal-token mode (when GitHub OAuth is not configured): seed internal workspace if needed
  *
  * Concurrent callers within the same tick share the in-flight promise so we
  * don't fire N redundant /me (or seed) requests on a single page mount.
  * Call `invalidateWorkspace()` to force a re-resolution.
  *
- * The cache is keyed by the current Clerk user id: if the user changes (or
- * signs out) between calls, the cached promise and the stored workspace id are
- * discarded so user B can never see user A's workspace.
+ * The cache is keyed by the current user id: if the user changes (or signs
+ * out) between calls, the cached promise and stored workspace id are discarded
+ * so user B can never see user A's workspace.
  */
 let workspacePromise: Promise<string> | null = null;
 let workspacePromiseUid: string | null = null;
@@ -50,7 +49,7 @@ let resolutionGeneration = 0;
 
 function _resetInMemoryWorkspace(): void {
   resolutionGeneration += 1;
-  setClerkUserId(null);
+  setCurrentUserId(null);
   clearQueryCache();
   workspacePromise = null;
   workspacePromiseUid = null;
@@ -62,10 +61,10 @@ function _resetInMemoryWorkspace(): void {
  * without triggering cross-tab removal events.
  */
 export function switchWorkspace(id: string): void {
-  const uid = config.clerkEnabled ? getClerkUserId() : null;
+  const uid = getCurrentUserId();
   _resetInMemoryWorkspace();
   if (uid) {
-    setClerkUserId(uid);
+    setCurrentUserId(uid);
     workspacePromiseUid = uid;
   }
   setStoredWorkspaceId(id);
@@ -75,9 +74,6 @@ export function switchWorkspace(id: string): void {
 }
 
 export function invalidateWorkspace(): void {
-  // Drop the tracked identity and query cache too: a stale Clerk user id or
-  // cached workspace data would make the next ensureWorkspace() or page load
-  // treat a fresh sign-in / workspace switch as a cache hit for the old user.
   _resetInMemoryWorkspace();
   if (typeof window !== "undefined") {
     try {
@@ -110,46 +106,35 @@ export function getCachedMe(options?: { force?: boolean; maxAgeMs?: number }) {
 }
 
 export async function ensureWorkspace(): Promise<string> {
-  // Drop any cache that belongs to a different (or now signed-out) user before
-  // trusting it. This is the safety net when Clerk's user changes without an
-  // explicit invalidateWorkspace() call.
-  if (config.clerkEnabled) {
-    const uid = getClerkUserId();
-    if (workspacePromise && workspacePromiseUid !== uid) {
-      invalidateWorkspace();
-      // The previously stored workspace id belonged to the other user; don't
-      // reuse it as a "preferred" id for the new user.
-      if (typeof window !== "undefined") localStorage.removeItem(STORAGE_KEY);
-    }
+  const uid = getCurrentUserId();
+  if (workspacePromise && workspacePromiseUid !== uid) {
+    invalidateWorkspace();
+    if (typeof window !== "undefined") localStorage.removeItem(STORAGE_KEY);
   }
 
   if (workspacePromise) return workspacePromise;
 
-  const requestUid = config.clerkEnabled ? getClerkUserId() : null;
+  const requestUid = getCurrentUserId();
   const myGeneration = resolutionGeneration;
   const isCurrent = () => myGeneration === resolutionGeneration;
   workspacePromiseUid = requestUid;
 
   let currentPromise: Promise<string> | null = null;
   currentPromise = (async () => {
-    if (config.clerkEnabled) {
+    const useSessionAuth = !config.devModeEnabled || (await isGithubOAuthEnabled());
+
+    if (useSessionAuth) {
       const me = await getCachedMe();
       if (!isCurrent()) {
-        // Stale resolution after invalidateWorkspace(); never return the old
-        // user's workspace ID. Adopt a newer in-flight resolution if present,
-        // otherwise reject.
         if (workspacePromise && workspacePromise !== currentPromise) {
           return workspacePromise;
         }
         throw new Error("Workspace resolution stale or unavailable");
       }
-      // Keep the tracked user id in sync with the authenticated identity and
-      // re-tag the cache so a subsequent user switch is detected.
-      setClerkUserId(me.clerk_user_id);
-      workspacePromiseUid = me.clerk_user_id;
+      const identity = me.github_user_id ?? me.id ?? null;
+      setCurrentUserId(identity);
+      workspacePromiseUid = identity;
       if (me.workspaces.length > 0) {
-        // Prefer a previously chosen id only if the user is still a member.
-        // Never use NEXT_PUBLIC_DEV_WORKSPACE_ID here — that is the internal seed workspace.
         const preferred = localStorage.getItem(STORAGE_KEY);
         const match = preferred
           ? me.workspaces.find((w) => w.id === preferred)
@@ -157,20 +142,19 @@ export async function ensureWorkspace(): Promise<string> {
         const id = match?.id ?? me.workspaces[0].id;
         setStoredWorkspaceId(id);
         writeCache("activeWorkspaceId", id);
-        writeCache("activeWorkspaceUid", me.clerk_user_id ?? null);
+        writeCache("activeWorkspaceUid", identity);
         return id;
       }
       const created = await api.createWorkspace("My workspace");
       if (!isCurrent()) return created.id;
       setStoredWorkspaceId(created.id);
       writeCache("activeWorkspaceId", created.id);
-      writeCache("activeWorkspaceUid", me.clerk_user_id ?? null);
+      writeCache("activeWorkspaceUid", identity);
       return created.id;
     }
 
     const existing = getStoredWorkspaceId();
     if (existing) {
-      // Validate still accessible
       try {
         await api.getUsage(existing);
         if (!isCurrent()) return existing;
@@ -189,7 +173,6 @@ export async function ensureWorkspace(): Promise<string> {
     writeCache("activeWorkspaceUid", null);
     return seed.workspace_id;
   })().catch((err) => {
-    // Don't cache failures — but never clear a newer resolution's promise.
     if (isCurrent() && workspacePromise === currentPromise) {
       workspacePromise = null;
       workspacePromiseUid = null;

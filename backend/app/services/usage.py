@@ -12,7 +12,7 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -26,9 +26,30 @@ def period_start_utc(now: datetime | None = None) -> datetime:
     return now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
 
 
+_COUNTER_CACHE_PREFIX = "usage_counter"
+_rollback_hook_installed = False
+
+
+def _ensure_rollback_hook() -> None:
+    global _rollback_hook_installed
+    if _rollback_hook_installed:
+        return
+    _rollback_hook_installed = True
+
+    @event.listens_for(Session, "after_rollback")
+    def _clear_counter_cache_on_rollback(session: Session) -> None:
+        info = getattr(session, "info", None)
+        if not isinstance(info, dict):
+            return
+        stale = [k for k in info if isinstance(k, tuple) and k and k[0] == _COUNTER_CACHE_PREFIX]
+        for k in stale:
+            info.pop(k, None)
+
+
 def get_or_create_counter(
     db: Session, workspace_id: uuid.UUID, *, now: datetime | None = None
 ) -> UsageCounter:
+    _ensure_rollback_hook()
     start = period_start_utc(now)
     cache = getattr(db, "info", None)
     cache_key = ("usage_counter", workspace_id, start)

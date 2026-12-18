@@ -1,40 +1,89 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { protect, configState } = vi.hoisted(() => ({
-  protect: vi.fn(),
-  configState: { useClerkAuth: false },
+const { cookieStore, redirectMock, configState } = vi.hoisted(() => ({
+  cookieStore: {
+    get: vi.fn(),
+  },
+  redirectMock: vi.fn(() => {
+    throw new Error("NEXT_REDIRECT");
+  }),
+  configState: {
+    devModeEnabled: false,
+    serverApiBaseUrl: "http://127.0.0.1:8002",
+    sessionCookieName: "wo_session",
+  },
 }));
 
-vi.mock("@clerk/nextjs/server", () => ({ auth: { protect } }));
-vi.mock("@/lib/config", () => ({ config: configState }));
+vi.mock("next/headers", () => ({
+  cookies: vi.fn(async () => cookieStore),
+}));
+vi.mock("next/navigation", () => ({
+  redirect: redirectMock,
+}));
+vi.mock("@/lib/config", () => ({
+  config: configState,
+}));
 
 import { requireSession } from "@/lib/server-auth";
 
 describe("requireSession", () => {
   beforeEach(() => {
-    protect.mockReset();
+    cookieStore.get.mockReset();
+    redirectMock.mockClear();
+    configState.devModeEnabled = false;
   });
 
-  it("skips Clerk protection in internal-token dev mode", async () => {
-    configState.useClerkAuth = false;
-
-    await requireSession();
-
-    expect(protect).not.toHaveBeenCalled();
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it("delegates to auth.protect() when Clerk auth is active", async () => {
-    configState.useClerkAuth = true;
-
-    await requireSession();
-
-    expect(protect).toHaveBeenCalledTimes(1);
-  });
-
-  it("propagates the redirect signalled by auth.protect()", async () => {
-    configState.useClerkAuth = true;
-    protect.mockRejectedValue(new Error("NEXT_REDIRECT"));
-
+  it("redirects to /sign-in when production request has no session cookie", async () => {
+    cookieStore.get.mockReturnValue(undefined);
     await expect(requireSession()).rejects.toThrow("NEXT_REDIRECT");
+    expect(redirectMock).toHaveBeenCalledWith("/sign-in");
+  });
+
+  it("allows dev requests without a cookie when backend GitHub OAuth is disabled", async () => {
+    configState.devModeEnabled = true;
+    cookieStore.get.mockReturnValue(undefined);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ github_oauth_enabled: false }), { status: 200 }),
+    );
+    await expect(requireSession()).resolves.toBeUndefined();
+    expect(redirectMock).not.toHaveBeenCalled();
+  });
+
+  it("redirects in dev mode when backend GitHub OAuth is enabled and cookie is missing", async () => {
+    configState.devModeEnabled = true;
+    cookieStore.get.mockReturnValue(undefined);
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ github_oauth_enabled: true }), { status: 200 }),
+    );
+    await expect(requireSession()).rejects.toThrow("NEXT_REDIRECT");
+    expect(redirectMock).toHaveBeenCalledWith("/sign-in");
+  });
+
+  it("passes when backend validates the forwarded session cookie", async () => {
+    cookieStore.get.mockReturnValue({ value: "wos_valid" });
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: "u-1" }), { status: 200 }),
+    );
+    await expect(requireSession()).resolves.toBeUndefined();
+    expect(fetchSpy).toHaveBeenCalledWith(
+      "http://127.0.0.1:8002/api/v1/me",
+      expect.objectContaining({
+        headers: { Cookie: "wo_session=wos_valid" },
+        cache: "no-store",
+      }),
+    );
+  });
+
+  it("redirects when backend rejects the session cookie with 401", async () => {
+    cookieStore.get.mockReturnValue({ value: "wos_expired" });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 }),
+    );
+    await expect(requireSession()).rejects.toThrow("NEXT_REDIRECT");
+    expect(redirectMock).toHaveBeenCalledWith("/sign-in");
   });
 });

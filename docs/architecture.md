@@ -5,7 +5,7 @@
 # Web Observer: Architecture as UML
 
 Generated from a code review of the `backend/` and `frontend/` trees.
-Stack: FastAPI + Dramatiq/Redis workers, Next.js, Neon Postgres, Clerk, Resend, local-disk (or S3-compatible) object storage, optional Playwright.
+Stack: FastAPI + Dramatiq/Redis workers, Next.js, Neon Postgres, GitHub OAuth, Resend, local-disk (or S3-compatible) object storage, optional Playwright.
 
 ## 1. Component / Deployment Diagram
 
@@ -16,7 +16,7 @@ flowchart TB
     end
     subgraph APIProc["API process (uvicorn)"]
         API["FastAPI app.main:app\n/health /ready /api/v1/*"]
-        AUTH["auth.py\nClerk JWT + mtw_ API keys + X-Internal-Token"]
+        AUTH["auth.py\nGitHub OAuth cookie + mtw_ API keys + X-Internal-Token"]
         RUNS["routers/monitors.py\nGET /workspaces/{id}/runs (Logs) + CSV/JSON\nexport via services/run_logs.py"]
         LIVE["SSE stream\nGET /monitors/{id}/events\n1h lifetime, 15s heartbeats,\n1.5s poll-tick fallback"]
     end
@@ -39,7 +39,7 @@ flowchart TB
         RETENT["python -m app.retention_job [--loop]\nsnapshot_retention_days=30 / object_retention=90 /\nrun_retention_days=90 / change_event_retention_days=365 /\nretention_poll_seconds=21600s"]
     end
     subgraph External
-        CLERK["Clerk (auth + JWKS)"]
+        GITHUB["GitHub OAuth 2.0"]
         RESEND["Resend (email)"]
         CHAT["Slack / Discord webhooks"]
         TARGET["Monitored web pages"]
@@ -58,7 +58,7 @@ flowchart TB
     UI -->|"public share pages + /_next/static/"| CFS
     CFS -->|"cached response"| UI
     API --> AUTH
-    AUTH --> CLERK
+    AUTH --> GITHUB
     API --> NEO
     API --> RUNS
     SCHED --> NEO
@@ -136,7 +136,9 @@ Abbreviated: operational/timestamp/lease fields omitted; only load-bearing colum
 classDiagram
     class User {
         +UUID id
-        +String clerk_user_id
+        +String github_user_id
+        +String github_login
+        +String avatar_url
         +String email
     }
     class Workspace {
@@ -468,7 +470,7 @@ flowchart TB
 
 ## Notes
 
-* **Auth modes** (`auth.py`): Clerk JWT (`Authorization: Bearer`), workspace API keys (`mtw_...`), and internal token (`X-Internal-Token`) for dev/smoke tests. RBAC via `require_workspace_member` / `require_role(min_role)`.
+* **Auth modes** (`auth.py`): GitHub OAuth session cookie (`wo_session`), workspace API keys (`mtw_...`), and internal token (`X-Internal-Token`) for dev/smoke tests. RBAC via `require_workspace_member` / `require_role(min_role)`.
 * **Mode routing** (`models/entities.py:96-110`, `workers/enqueue.py:38-46`, `schemas.py:35-47`): `needs_browser()` decides the queue, so a visual monitor always runs on `browser_checks` and every plain-HTTP mode stays on `http_checks` even if the stored `js_required` flag is set. `enqueue_check()` only dispatches that boolean; the schema rejects `js_required` for all five plain-HTTP modes (`site_links`, `rss_feed`, `readme`, `security_scan`, `html_meta`).
 * **Outbox pattern**: change detection writes `NotificationOutbox` + `WebhookDelivery` rows, then workers fan out. This decouples detection from delivery and gives at-least-once send with retry (`max_retries=5`).
 * **Rate limiting** (`app/rate_limit.py`): default 60/min per verified principal (or IP), enforced on every route by `SlowAPIMiddleware` (decorated endpoints keep stricter limits). Counters are shared via Redis; when Redis is unreachable the limiter **fails open** to per-process in-memory counters with automatic recovery (`in_memory_fallback_enabled`), so a Redis outage cannot turn unrelated requests into 500s.

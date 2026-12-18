@@ -432,7 +432,22 @@ def execute_monitored_run(
                 db.commit()
                 succeeded = True
             else:
-                record_domain_failure(domain)
+                _NON_TRANSPORT_ERRORS = frozenset(
+                    {
+                        "extraction_failed",
+                        "selector_not_found",
+                        "price_not_found",
+                        "run_reaped",
+                        "blocked_address",
+                        "invalid_url",
+                        "redirect_blocked",
+                        "invalid_request",
+                    }
+                )
+                err_code = (pipeline.error_code or "").lower()
+                is_4xx = err_code.startswith("http_4") and err_code != "http_429"
+                if err_code not in _NON_TRANSPORT_ERRORS and not is_4xx:
+                    record_domain_failure(domain)
                 outbox_extra = _record_failure_outcome(
                     db,
                     monitor,

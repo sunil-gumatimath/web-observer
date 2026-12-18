@@ -57,7 +57,7 @@ DATABASE_URL=postgresql+psycopg://monitor:monitor@localhost:5432/web_observer
 
 ### Redis
 
-- Redis, local install / WSL2 / Memurai / Scoop; default `redis://localhost:6379/0`
+- Redis, local install / WSL2 / Memurai / Scoop; default `redis://127.0.0.1:6379/0` (prefer the IPv4 literal over `localhost`, especially on Windows + WSL2)
 
 **Redis inside WSL2** (Windows host, Linux VM) needs two adjustments:
 
@@ -77,7 +77,7 @@ Check the WSL side with `sudo grep -E '^\s*requirepass' /etc/redis/redis.conf`. 
 ```powershell
 cd backend
 # copy from example if needed; prefer real Neon URL
-# DATABASE_URL, REDIS_URL, STORAGE_BACKEND=local, INTERNAL_API_TOKEN, Clerk JWKS
+# DATABASE_URL, REDIS_URL, STORAGE_BACKEND=local, INTERNAL_API_TOKEN, GitHub OAuth
 ```
 
 `APP_ENV` must be set explicitly: an unset value is treated as production, not development. Outside development the startup guards require a pinned `SECRET_KEY` and `INTERNAL_API_TOKEN` and fail closed when they are missing (`backend/app/config.py`).
@@ -116,7 +116,7 @@ One image / one container runs the full stack via `docker/supervisord.conf` (API
 
 Postgres is not containerised, `DATABASE_URL` in `backend/.env` points at a managed Neon database, so no second container is needed.
 
-`NEXT_PUBLIC_*` values in `frontend/.env.local` are baked into the bundle at build time, so changes there require a rebuild: `./scripts/docker-up.sh up -d --build --force-recreate`. Because the image runs Next.js with `NODE_ENV=production`, signed-in `(app)/` routes fail closed without real Clerk credentials (`NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY` / `CLERK_SECRET_KEY` in `frontend/.env.local` plus `CLERK_JWKS_URL` / `CLERK_ISSUER` in `backend/.env`).
+`NEXT_PUBLIC_*` values in `frontend/.env.local` are baked into the bundle at build time, so changes there require a rebuild: `./scripts/docker-up.sh up -d --build --force-recreate`. Because the image runs Next.js with `NODE_ENV=production`, signed-in `(app)/` routes fail closed without real GitHub OAuth credentials (`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` in `backend/.env`).
 
 Or start each process manually (working directory: `backend`, except frontend):
 
@@ -177,17 +177,17 @@ NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8002
 NEXT_PUBLIC_INTERNAL_API_TOKEN=dev-internal-token
 # Optional: preselect a dev/seed workspace in the UI (internal-token mode only)
 # NEXT_PUBLIC_DEV_WORKSPACE_ID=
-NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY=pk_test_...
-CLERK_SECRET_KEY=sk_test_...
+GITHUB_CLIENT_ID=<your-client-id>
+GITHUB_CLIENT_SECRET=<your-client-secret>
 # Optional: Cloudflare Web Analytics beacon (empty = beacon never loads)
 # NEXT_PUBLIC_CF_BEACON_TOKEN=
 # Optional: serve screenshots from a public R2 bucket CDN instead of the API proxy
 # NEXT_PUBLIC_SCREENSHOT_CDN_URL=https://screenshots.example.com
 ```
 
-With Clerk keys set, the app requires **sign-in**; it will not fall back to the internal token for API calls. In Docker (`NODE_ENV=production`), `scripts/docker-up.sh` omits `NEXT_PUBLIC_INTERNAL_API_TOKEN` so signed-in routes always require Clerk.
+With GitHub OAuth keys set, the app requires **sign-in**; it will not fall back to the internal token for API calls. In Docker (`NODE_ENV=production`), `scripts/docker-up.sh` omits `NEXT_PUBLIC_INTERNAL_API_TOKEN` so signed-in routes always require GitHub OAuth.
 
-1. Sign in via Clerk  
+1. Sign in with GitHub  
 2. Create a monitor  
 3. **Run now** (first success = baseline, no alert)
 
@@ -306,7 +306,7 @@ Staging/production are not configured (hosting config removed).
 ## 9. Release basics
 
 - Migrations via Alembic (`alembic upgrade head`), the schema's only source of truth
-  (head revision: `029_notification_channel_unique`); container startup applies
+  (head revision: `032_defaults_and_indexes`); container startup applies
   pending migrations automatically under a Postgres advisory lock unless
   `WEB_OBSERVER_SKIP_MIGRATIONS=true` is set
 - Outside development (`APP_ENV` != `development`/`dev`/`local`/`test`/`testing`),
@@ -388,7 +388,7 @@ This Worker is not required for the local Docker stack. The `share-cache` config
 | -------- | --------- |
 | `DATABASE_URL` | api, scheduler, workers |
 | `REDIS_URL` | api, scheduler, workers |
-| `CLERK_*` | api, web |
+| `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | api |
 | `S3_*` | api, workers, retention (optional object storage) |
 | `SUBQ_API_KEY` | api + workers (SubQ decisions) |
 | `CONTEXT_DEV_API_KEY` | api + workers (fetch failover and enrichment) |
@@ -444,10 +444,10 @@ headers:
 | Issue | Fix |
 | ------- | ----- |
 | **Failed to fetch** | API down or wrong port; start API; match `NEXT_PUBLIC_API_BASE_URL` |
-| Stuck **Loading…** | Sign in with Clerk; hard-refresh; ensure API up |
+| Stuck **Loading…** | Sign in with GitHub; hard-refresh; ensure API up |
 | Hydration `rtrvr-ls` warning | Browser extension (Retriever); suppress or disable on localhost |
 | Can't connect to DB | Neon awake? `sslmode=require`? `postgresql+psycopg://`? |
-| Dramatiq / Redis errors | Start Redis; `REDIS_URL=redis://localhost:6379/0`; Windows→WSL forwarding flaps, `wsl --shutdown` then `wsl` |
+| Dramatiq / Redis errors | Start Redis; `REDIS_URL=redis://127.0.0.1:6379/0`; Windows→WSL forwarding flaps, `wsl --shutdown` then `wsl` |
 | Limiter logs "storage unreachable - falling back" | Redis was down mid-traffic; rate limiting degraded to per-process in-memory (requests keep working, auto-recovers when Redis returns), restart Redis |
 | `429` responses | API rate limits are enforced (default 60/min per verified principal or IP, stricter on decorated endpoints); check `Retry-After` |
 | Visual: Bad file descriptor | Browser worker `--threads 1`; restart workers; Playwright install chromium |

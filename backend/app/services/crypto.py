@@ -173,6 +173,11 @@ def decrypt_secret(value: str | None) -> str | None:
         if last_exc is not None:
             logger.warning("decrypt_legacy_failed error=%s", last_exc)
         return None
+    if value.startswith("enc:"):
+        # Unknown/malformed encryption prefix (e.g. enc:v3: or truncated prefix)
+        # must fail closed instead of being returned as plaintext.
+        logger.warning("decrypt_unknown_prefix")
+        return None
     # Legacy plaintext rows pre-dating encryption-at-rest stay readable.
     # Dual-read only: new writes always go through encrypt_secret, and
     # legacy values are re-encrypted on next write (model validator).

@@ -263,7 +263,7 @@ def test_scanner_uses_bearer_token_for_submit_and_poll() -> None:
 
         def post(self, url: str, *, headers: dict[str, str], **kwargs: object) -> httpx.Response:
             self.authorization_headers.append(headers["Authorization"])
-            return httpx.Response(200, json={"uuid": "scan-id"})
+            return httpx.Response(200, json={"uuid": "12345678-1234-5678-1234-567812345678"})
 
         def get(self, url: str, *, headers: dict[str, str], **kwargs: object) -> httpx.Response:
             self.authorization_headers.append(headers["Authorization"])

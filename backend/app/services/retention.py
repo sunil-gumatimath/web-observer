@@ -9,12 +9,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import ChangeEvent, MonitorRun, Snapshot
+from app.models import ChangeEvent, MonitorRun, Snapshot, UserSession
 from app.services import storage as _storage
 from app.services.storage import delete_object, object_exists
 
@@ -188,22 +188,43 @@ def purge_expired_snapshots(
     # the snapshot query below reclaim the rows they were pinning in the same
     # pass, with no second policy to keep in sync.
     events_deleted = 0
+    use_bulk = isinstance(db, Session)
     event_retention_days = int(getattr(settings, "change_event_retention_days", 0) or 0)
     if event_retention_days > 0:
         event_cutoff = now - timedelta(days=event_retention_days)
-        event_q = sa_delete(ChangeEvent).where(ChangeEvent.created_at < event_cutoff)
-        if workspace_id is not None:
-            event_q = event_q.where(ChangeEvent.workspace_id == workspace_id)
-        # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
-        deleted = db.execute(event_q.execution_options(synchronize_session=False))
-        events_deleted = int(getattr(deleted, "rowcount", 0) or 0)
+        if use_bulk:
+            while True:
+                ev_ids_q = (
+                    select(ChangeEvent.id)
+                    .where(ChangeEvent.created_at < event_cutoff)
+                    .limit(_RETENTION_BATCH_SIZE)
+                )
+                if workspace_id is not None:
+                    ev_ids_q = ev_ids_q.where(ChangeEvent.workspace_id == workspace_id)
+                ev_ids = list(db.scalars(ev_ids_q).all())
+                if not ev_ids:
+                    break
+                deleted = db.execute(
+                    sa_delete(ChangeEvent)
+                    .where(ChangeEvent.id.in_(ev_ids))
+                    .execution_options(synchronize_session=False)
+                )
+                events_deleted += int(getattr(deleted, "rowcount", 0) or 0)
+                db.flush()
+                if len(ev_ids) < _RETENTION_BATCH_SIZE:
+                    break
+        else:
+            event_q = sa_delete(ChangeEvent).where(ChangeEvent.created_at < event_cutoff)
+            if workspace_id is not None:
+                event_q = event_q.where(ChangeEvent.workspace_id == workspace_id)
+            deleted = db.execute(event_q.execution_options(synchronize_session=False))
+            events_deleted = int(getattr(deleted, "rowcount", 0) or 0)
         if events_deleted:
             logger.info("retention_change_events_deleted count=%s", events_deleted)
 
     skipped_referenced = 0
     objects_deleted = 0
     snapshots_deleted = 0
-    use_bulk = isinstance(db, Session)
 
     # Paginate snapshots in bounded batches via keyset (created_at, id) so
     # referenced snapshots that remain in the table never stall progress.
@@ -397,3 +418,48 @@ def purge_expired_snapshots(
         skipped_referenced,
     )
     return result
+
+
+def purge_expired_sessions(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    revoked_retention_days: int = 30,
+) -> int:
+    """Delete expired user sessions and long-revoked session rows in bounded batches."""
+    now = now or datetime.now(UTC)
+    revoked_cutoff = now - timedelta(days=max(0, int(revoked_retention_days)))
+    expired_filter = or_(
+        UserSession.expires_at < now,
+        UserSession.revoked_at < revoked_cutoff,
+    )
+    sessions_deleted = 0
+    if isinstance(db, Session):
+        while True:
+            ids = list(
+                db.scalars(
+                    select(UserSession.id).where(expired_filter).limit(_RETENTION_BATCH_SIZE)
+                ).all()
+            )
+            if not ids:
+                break
+            deleted = db.execute(
+                sa_delete(UserSession)
+                .where(UserSession.id.in_(ids))
+                .execution_options(synchronize_session=False)
+            )
+            sessions_deleted += int(getattr(deleted, "rowcount", 0) or 0)
+            db.commit()
+            if len(ids) < _RETENTION_BATCH_SIZE:
+                break
+    else:
+        deleted = db.execute(
+            sa_delete(UserSession)
+            .where(expired_filter)
+            .execution_options(synchronize_session=False)
+        )
+        sessions_deleted = int(getattr(deleted, "rowcount", 0) or 0)
+        db.commit()
+    if sessions_deleted:
+        logger.info("retention_sessions_deleted count=%s", sessions_deleted)
+    return sessions_deleted

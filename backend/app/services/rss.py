@@ -77,7 +77,7 @@ def _extract_entry_fields(
             href_attr = (child.attrib.get("href") or "").strip()
             text_val = (child.text or "").strip()
             href = (text_val or href_attr) if prefer_text_link else (href_attr or text_val)
-            if not href:
+            if not href or not _is_http_url(href):
                 continue
             rel = (child.attrib.get("rel") or "").strip().lower()
             if rel in _ENTRY_LINK_RELS:
@@ -101,6 +101,11 @@ def extract_rss_items(text: str, *, include_identity: bool = False) -> list[str]
     # XML prolog like encoding="ISO-8859-1" is not re-applied to UTF-8 bytes).
     if text.startswith("\ufeff"):
         text = text[1:]
+    head_lower = text[:16384].lower()
+    if "<!doctype" in head_lower or "<!entity" in head_lower:
+        raise ExtractionError(
+            "extraction_failed", "RSS/Atom XML must not contain DTD or ENTITY declarations"
+        )
     try:
         root = ET.fromstring(text)
     except ET.ParseError as exc:
@@ -110,7 +115,21 @@ def extract_rss_items(text: str, *, include_identity: bool = False) -> list[str]
     items: list[str] = []
 
     def _append(label: str, href: str, identity: str) -> None:
-        item = f"[{label}]({href})" if href else label
+        clean_label = (
+            " ".join(label.splitlines())[:1000]
+            .replace("-->", "--&gt;")
+            .replace("[", "\\[")
+            .replace("]", "\\]")
+        )
+        clean_href = (
+            "".join(href.splitlines())[:2048]
+            .replace("-->", "")
+            .replace("(", "%28")
+            .replace(")", "%29")
+            if href and _is_http_url(href)
+            else ""
+        )
+        item = f"[{clean_label}]({clean_href})" if clean_href else clean_label
         items.append(
             f"{item}<!--mtw-id:{quote(identity, safe='')}-->"
             if identity and include_identity

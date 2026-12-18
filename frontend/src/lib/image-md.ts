@@ -29,13 +29,20 @@ const TOKEN_Y = new RegExp(IMG_TOKEN_SRC, "y");
  */
 export function readmeAssetBase(repoUrl?: string | null): string | null {
   if (!repoUrl) return null;
-  const m = /github\.com\/([^/\s?#]+)\/([^/\s?#]+)(?:\/tree\/([^/\s?#]+))?/i.exec(repoUrl);
-  if (!m) return null;
-  const owner = m[1];
-  const repo = m[2].replace(/\.git$/i, "");
-  const branch = m[3] || "HEAD";
-  if (!owner || !repo) return null;
-  return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/`;
+  try {
+    const parsed = new URL(repoUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (host !== "github.com" && host !== "www.github.com") return null;
+    const parts = parsed.pathname.split("/").filter(Boolean);
+    if (parts.length < 2) return null;
+    const owner = parts[0];
+    const repo = parts[1].replace(/\.git$/i, "");
+    const branch = parts[2] === "tree" && parts[3] ? parts[3] : "HEAD";
+    if (!owner || !repo) return null;
+    return `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/${encodeURIComponent(branch)}/`;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -48,7 +55,10 @@ export function readmeAssetBase(repoUrl?: string | null): string | null {
 export function resolveMarkdownAssetUrl(src: string, baseUrl?: string | null): string | null {
   const raw = (src || "").trim();
   if (!raw) return null;
-  if (/^data:image\//i.test(raw)) return raw;
+  if (/^data:image\//i.test(raw)) {
+    if (/^data:image\/svg\+xml/i.test(raw)) return null;
+    return raw;
+  }
   if (/^https?:\/\//i.test(raw)) return raw;
   if (!baseUrl) return null;
   try {

@@ -17,7 +17,13 @@ from sqlalchemy import func, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
-from app.auth import AuthPrincipal, get_current_principal, require_role, require_workspace_member
+from app.auth import (
+    AuthPrincipal,
+    get_current_principal,
+    require_human_principal,
+    require_role,
+    require_workspace_member,
+)
 from app.db import get_db
 from app.models import (
     ApiKey,
@@ -123,7 +129,7 @@ def bulk_import_monitors(
         remaining = max(0, MAX_IMPORT_ROWS - len(rows))
         try:
             rows.extend(parse_csv(body.csv_text, max_rows=remaining))
-        except ValueError as exc:
+        except (ValueError, csv.Error) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     if not rows:
         raise HTTPException(status_code=400, detail="No items or csv_text provided")
@@ -203,7 +209,10 @@ def export_monitors(
     format: str = Query(default="json"),
 ) -> Response:
     monitors = db.scalars(
-        select(Monitor).where(Monitor.workspace_id == workspace_id).order_by(Monitor.created_at)
+        select(Monitor)
+        .where(Monitor.workspace_id == workspace_id)
+        .order_by(Monitor.created_at)
+        .limit(5_000)
     ).all()
     write_audit(
         db,
@@ -250,7 +259,14 @@ def export_monitors(
                     "alert_config",
                 ]
             )
-        return Response(content=buf.getvalue(), media_type="text/csv")
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="monitors.csv"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
     data = [_monitor_export_row(m, for_csv=False) for m in monitors]
     return Response(content=json.dumps(data), media_type="application/json")
 
@@ -302,8 +318,12 @@ def _csv_cell(value: object) -> object:
     """Neutralize spreadsheet formula-injection prefixes in CSV string cells."""
     if value is None:
         return ""
-    if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r", "\n"):
-        return "'" + value
+    if isinstance(value, str) and value:
+        stripped = value.lstrip(" ")
+        if value[0] in ("=", "+", "-", "@", "|", "\t", "\r", "\n") or (
+            stripped and stripped[0] in ("=", "+", "-", "@", "|")
+        ):
+            return "'" + value
     return value
 
 
@@ -391,7 +411,14 @@ def export_runs(
         for run, monitor in rows:
             d = _row_dict(run, monitor, change_map.get(run.id))
             w.writerow([_csv_cell(v) for v in d.values()])
-        return Response(content=buf.getvalue(), media_type="text/csv")
+        return Response(
+            content=buf.getvalue(),
+            media_type="text/csv; charset=utf-8",
+            headers={
+                "Content-Disposition": 'attachment; filename="runs.csv"',
+                "X-Content-Type-Options": "nosniff",
+            },
+        )
 
     return Response(
         content=json.dumps(
@@ -421,7 +448,7 @@ def create_key(
     workspace_id: UUID,
     body: ApiKeyCreate,
     db: Db,
-    principal: Principal,
+    principal: AuthPrincipal = Depends(require_human_principal),
     workspace: Workspace = Depends(require_role("admin")),
 ) -> ApiKeyCreated:
     plan = get_plan(workspace)
@@ -758,6 +785,7 @@ def update_member_role(
 ) -> MemberOut:
     if body.role not in ("owner", "admin", "member", "viewer"):
         raise HTTPException(status_code=400, detail="Invalid role")
+    db.scalar(select(Workspace.id).where(Workspace.id == workspace_id).with_for_update())
     membership = _get_membership(db, workspace_id, user_id)
     if membership.role == "owner" and body.role != "owner":
         _assert_not_last_owner(db, workspace_id)

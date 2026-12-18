@@ -55,7 +55,7 @@ export default function HomePage() {
               Sign in
             </Link>
             <Link
-              href="/sign-up"
+              href="/sign-in"
               className="btn-linear btn-linear-primary shrink-0 whitespace-nowrap !px-2.5 !py-1 !text-xs"
             >
               Get started
@@ -78,10 +78,10 @@ export default function HomePage() {
             </p>
             <div className="mt-8 flex flex-wrap items-center gap-3">
               <Link
-                href="/sign-up"
+                href="/sign-in"
                 className="btn-linear btn-linear-primary !px-4 !py-2.5"
               >
-                Create free account
+                Continue with GitHub
                 <svg className="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.75} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
               </Link>
               <Link
@@ -210,7 +210,7 @@ export default function HomePage() {
             Page content · Site links · Product price · List items · JSON field · RSS feed · GitHub README · Visual diffs · Security scans · HTML / meta
           </p>
           <div className="mt-6 flex flex-wrap items-center justify-center gap-2.5">
-            <Link href="/sign-up" className="btn-linear btn-linear-primary !px-4 !py-2.5">
+            <Link href="/sign-in" className="btn-linear btn-linear-primary !px-4 !py-2.5">
               Start monitoring
             </Link>
             <Link href="/docs" className="btn-linear btn-linear-secondary !px-4 !py-2.5">

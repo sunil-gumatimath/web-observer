@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 from urllib.parse import urlparse
 
@@ -13,13 +14,23 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 _client: redis.Redis | None = None
+_client_lock = threading.Lock()
 
 
 def _redis() -> redis.Redis:
     global _client
-    if _client is None:
-        settings = get_settings()
-        _client = redis.Redis.from_url(settings.redis_url, decode_responses=True)
+    if _client is not None:
+        return _client
+    with _client_lock:
+        if _client is None:
+            settings = get_settings()
+            _client = redis.Redis.from_url(
+                settings.redis_url,
+                decode_responses=True,
+                socket_connect_timeout=2,
+                socket_timeout=2,
+                health_check_interval=30,
+            )
     return _client
 
 
@@ -43,6 +54,13 @@ def _to_int(value: object, default: int = 0) -> int:
         return int(str(value))
     except (TypeError, ValueError):
         return default
+
+
+def _needs_ttl(r: redis.Redis, key: str) -> bool:
+    ttl_fn = getattr(r, "ttl", None)
+    if not callable(ttl_fn):
+        return False
+    return _to_int(ttl_fn(key), -1) < 0
 
 
 def assert_domain_allowed(url: str) -> str:
@@ -69,9 +87,9 @@ def assert_domain_allowed(url: str) -> str:
         """
         try:
             count = _to_int(r.eval(incr_expire_lua, 1, minute_key, "120"))
-        except Exception:
+        except (redis.ResponseError, AttributeError):
             count = _to_int(r.incr(minute_key))
-            if count == 1:
+            if count == 1 or _needs_ttl(r, minute_key):
                 r.expire(minute_key, 120)
         if count > settings.per_domain_rate_per_minute:
             raise DomainBlocked(domain, "rate limit exceeded")
@@ -81,7 +99,7 @@ def assert_domain_allowed(url: str) -> str:
     return domain
 
 
-def acquire_domain_slot(domain: str, *, ttl_seconds: int = 120) -> None:
+def acquire_domain_slot(domain: str, *, ttl_seconds: int = 240) -> None:
     """Increment concurrency counter and check limit.
 
     Uses a Lua script for atomic incr+expire+check to avoid race over-allocation.
@@ -90,10 +108,10 @@ def acquire_domain_slot(domain: str, *, ttl_seconds: int = 120) -> None:
     settings = get_settings()
     key = f"conc:{domain}"
     limit = _to_int(settings.per_domain_concurrency)
-    # Atomic Lua: incr, set expire if first, check limit, rollback if over
+    # Atomic Lua: incr, set expire if first or missing TTL, check limit, rollback if over
     lua = """
     local cur = redis.call('INCR', KEYS[1])
-    if cur == 1 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
+    if cur == 1 or redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
     if cur > tonumber(ARGV[2]) then
         redis.call('DECR', KEYS[1])
         return cur
@@ -104,10 +122,10 @@ def acquire_domain_slot(domain: str, *, ttl_seconds: int = 120) -> None:
         r = _redis()
         try:
             current = _to_int(r.eval(lua, 1, key, str(ttl_seconds), str(limit)))
-        except Exception:
+        except (redis.ResponseError, AttributeError):
             # Fallback for fakeredis / non-Lua envs (tests)
             current = _to_int(r.incr(key))
-            if current == 1:
+            if current == 1 or _needs_ttl(r, key):
                 r.expire(key, ttl_seconds)
             if current > limit:
                 r.decr(key)
@@ -121,7 +139,6 @@ def acquire_domain_slot(domain: str, *, ttl_seconds: int = 120) -> None:
 
 
 def release_domain_slot(domain: str) -> None:
-    r = _redis()
     key = f"conc:{domain}"
     release_lua = """
     local cur = redis.call('DECR', KEYS[1])
@@ -132,9 +149,10 @@ def release_domain_slot(domain: str) -> None:
     return cur
     """
     try:
+        r = _redis()
         try:
             r.eval(release_lua, 1, key)
-        except Exception:
+        except (redis.ResponseError, AttributeError):
             val = r.decr(key)
             if val is None or _to_int(val) <= 0:
                 r.delete(key)
@@ -156,9 +174,10 @@ def record_domain_failure(domain: str) -> None:
         """
         try:
             fails = r.eval(incr_expire_lua, 1, key, str(settings.circuit_window_seconds))
-        except Exception:
+        except (redis.ResponseError, AttributeError):
             fails = r.incr(key)
-            r.expire(key, settings.circuit_window_seconds)
+            if _to_int(fails) == 1 or _needs_ttl(r, key):
+                r.expire(key, settings.circuit_window_seconds)
         if _to_int(fails) >= settings.circuit_failure_threshold:
             open_until = round(time.time()) + settings.circuit_open_seconds
             r.setex(f"circuit:open:{domain}", settings.circuit_open_seconds, str(open_until))

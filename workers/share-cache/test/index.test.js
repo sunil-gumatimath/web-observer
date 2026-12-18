@@ -2,8 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import worker from "../src/index.js";
 
-const makeRequest = (path, host = "public.example") =>
-  new Request(`https://${host}${path}`);
+const makeRequest = (path, host = "public.example", headers = {}) =>
+  new Request(`https://${host}${path}`, { headers });
 
 test("passes through when cache host is unset or mismatched", async (t) => {
   const originalFetch = globalThis.fetch;
@@ -28,13 +28,16 @@ test("does not cache responses that set cookies", async (t) => {
   const originalFetch = globalThis.fetch;
   const originalCaches = globalThis.caches;
   let puts = 0;
-  globalThis.fetch = async () => new Response("private", {
-    headers: { "Set-Cookie": "session=user-secret" },
-  });
+  globalThis.fetch = async () =>
+    new Response("private", {
+      headers: { "Set-Cookie": "session=user-secret" },
+    });
   globalThis.caches = {
     default: {
       match: async () => undefined,
-      put: async () => { puts += 1; },
+      put: async () => {
+        puts += 1;
+      },
     },
   };
   t.after(() => {
@@ -49,4 +52,81 @@ test("does not cache responses that set cookies", async (t) => {
   );
   assert.equal(response.headers.get("set-cookie"), "session=user-secret");
   assert.equal(puts, 0);
+});
+
+test("bypasses cache for cookie, rsc, next-action, authorization, and share query strings", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalCaches = globalThis.caches;
+  let puts = 0;
+  let matches = 0;
+  globalThis.fetch = async () => new Response("ok");
+  globalThis.caches = {
+    default: {
+      match: async () => {
+        matches += 1;
+        return undefined;
+      },
+      put: async () => {
+        puts += 1;
+      },
+    },
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.caches = originalCaches;
+  });
+
+  const cases = [
+    makeRequest("/share/id", "public.example", { cookie: "wo_session=abc" }),
+    makeRequest("/share/id", "public.example", { rsc: "1" }),
+    makeRequest("/share/id", "public.example", { "next-action": "abc" }),
+    makeRequest("/share/id", "public.example", { authorization: "Bearer x" }),
+    makeRequest("/share/id?cachebust=1", "public.example"),
+  ];
+  for (const req of cases) {
+    await worker.fetch(req, { CACHE_HOST: "public.example" }, { waitUntil: () => {} });
+  }
+  assert.equal(matches, 0);
+  assert.equal(puts, 0);
+});
+
+test("skips caching when origin sends private/no-store/vary:cookie and caps TTL", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalCaches = globalThis.caches;
+  const stored = [];
+  globalThis.caches = {
+    default: {
+      match: async () => undefined,
+      put: async (_req, res) => {
+        stored.push(res.headers.get("cache-control"));
+      },
+    },
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.caches = originalCaches;
+  });
+
+  for (const headers of [
+    { "Cache-Control": "private, max-age=60" },
+    { "Cache-Control": "no-store" },
+    { Vary: "Cookie" },
+  ]) {
+    globalThis.fetch = async () => new Response("x", { headers });
+    await worker.fetch(
+      makeRequest("/share/id"),
+      { CACHE_HOST: "public.example" },
+      { waitUntil: () => {} },
+    );
+  }
+  assert.equal(stored.length, 0);
+
+  globalThis.fetch = async () =>
+    new Response("ok", { headers: { "Cache-Control": "public, max-age=60" } });
+  await worker.fetch(
+    makeRequest("/share/id"),
+    { CACHE_HOST: "public.example" },
+    { waitUntil: () => {} },
+  );
+  assert.deepEqual(stored, ["public, max-age=60"]);
 });

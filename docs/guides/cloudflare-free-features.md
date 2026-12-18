@@ -182,7 +182,7 @@ path, the same defer-first behaviour as Cloudflare's official snippet.
 
 ## 4. Cloudflare URL Scanner (`security_scan` mode)
 
-(`js_required` checks run via local Playwright only; edge Browser Rendering failover was removed.)
+(`js_required` checks run via local Playwright only; Cloudflare Browser Rendering failover is disabled until edge Chromium can be constrained to DNS-validated addresses — see [threat-model.md](../security/threat-model.md).)
 
 ```env
 # backend/.env
@@ -210,7 +210,9 @@ Mode reference: [monitoring-modes.md](monitoring-modes.md).
 
 `workers/share-cache/` is a Worker that *can* cache `/share/` and
 `/_next/static/` on the edge. It complements zone-level Cache Rules with
-explicit cache-key scope and TTL trimming. **It is not part of the local Docker
+explicit cache-key scope, request-header and `/share/` query-string bypass
+(RSC/auth/cookie traffic passes through), and TTL capping to
+`min(origin max-age, default TTL)` (no cache warming). **It is not part of the local Docker
 runtime**, so requests pass through unchanged until you configure and deploy it
 for your domain. The shipped `workers/share-cache/wrangler.toml` leaves
 `routes` commented out (with `app.example.com` and `YOUR_CLOUDFLARE_ZONE_ID`
@@ -262,7 +264,7 @@ CORS_ORIGINS=http://localhost:3000,http://127.0.0.1:3000,https://app.your-domain
 With the stack running in Docker, edits to `backend/.env` or `frontend/.env.local` take effect on `./scripts/docker-up.sh up -d --build --force-recreate`.
 
 Security note: a tunnel makes the dev machine reachable from the internet.
-The API keeps its normal auth (Clerk JWT or the internal token) and
+The API keeps its normal auth (GitHub OAuth session cookie, API key, or the internal token) and
 `APP_ENV=production` guards. Treat the public hostnames as production, pin a
 real `INTERNAL_API_TOKEN`, and do not use the development placeholder.
 
