@@ -210,8 +210,7 @@ def test_migration_030_backfills_legacy_share_link_expiry() -> None:
         # Legacy link with no creation time either.
         conn.execute(
             text(
-                "INSERT INTO share_links (id, created_at, expires_at) "
-                "VALUES ('no-ts', NULL, NULL)"
+                "INSERT INTO share_links (id, created_at, expires_at) VALUES ('no-ts', NULL, NULL)"
             )
         )
         # A live link must be left untouched.
