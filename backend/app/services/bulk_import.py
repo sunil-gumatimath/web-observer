@@ -37,6 +37,7 @@ MAX_IMPORT_ROWS = 2_000
 MAX_IMPORT_ERRORS = 100
 MAX_CSV_COLUMNS = 64
 MAX_CSV_CELL_CHARS = 65_536
+MAX_JSON_DEPTH = 32
 
 
 @dataclass
@@ -67,13 +68,36 @@ def _parse_bool(value: Any) -> bool:
     return str(value or "false").strip().lower() in ("1", "true", "yes")
 
 
+def _exceeds_json_depth(raw: str, max_depth: int = MAX_JSON_DEPTH) -> bool:
+    depth = 0
+    in_string = False
+    escaped = False
+    for ch in raw:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_string = False
+        elif ch == '"':
+            in_string = True
+        elif ch in "{[":
+            depth += 1
+            if depth > max_depth:
+                return True
+        elif ch in "}]":
+            depth = max(0, depth - 1)
+    return False
+
+
 def _parse_json_cell(raw: Any, expected_type: type, error_message: str) -> Any:
     """Coerce blank strings to None and parse JSON-serialized CSV cells."""
     if isinstance(raw, str):
         stripped = raw.strip()
         if not stripped:
             return None
-        if len(stripped) > MAX_CSV_CELL_CHARS:
+        if len(stripped) > MAX_CSV_CELL_CHARS or _exceeds_json_depth(stripped):
             raise ValueError(error_message)
         try:
             parsed = json.loads(stripped)

@@ -6,7 +6,7 @@ import logging
 import os
 import uuid
 from functools import lru_cache
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 
 from app.config import get_settings
 
@@ -45,7 +45,15 @@ def _is_safe_key(key: str) -> bool:
     if not key or "\x00" in key or "\\" in key or key.startswith("/"):
         return False
     candidate = Path(key)
-    if candidate.is_absolute() or candidate.drive or ".." in candidate.parts or key in (".", ""):
+    win_candidate = PureWindowsPath(key)
+    if (
+        candidate.is_absolute()
+        or candidate.drive
+        or win_candidate.drive
+        or ".." in candidate.parts
+        or ".." in win_candidate.parts
+        or key in (".", "")
+    ):
         return False
     return True
 
