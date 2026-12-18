@@ -232,7 +232,10 @@ def _is_ignored_tracker_url(url: str) -> bool:
     """True for third-party analytics hosts that should never burn preview asset slots."""
     from urllib.parse import urlparse
 
-    host = (urlparse(url).hostname or "").lower().rstrip(".")
+    try:
+        host = (urlparse(url).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return False
     return host in _IGNORED_TRACKER_HOSTS
 
 

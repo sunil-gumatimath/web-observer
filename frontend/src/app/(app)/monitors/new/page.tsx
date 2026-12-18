@@ -349,7 +349,7 @@ export default function NewMonitorPage() {
 								value={email}
 								onChange={(e) => setEmail(e.target.value)}
 								placeholder="you@company.com"
-								disabled={canManageAlertEmail === false}
+								disabled={canManageAlertEmail !== true}
 								aria-describedby={
 									canManageAlertEmail === false ? "email-admin-note" : undefined
 								}

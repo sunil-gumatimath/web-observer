@@ -1276,6 +1276,10 @@ def test_share_links_enforce_admin_create_expiry_cap_and_creator_revoke() -> Non
                     creator_link_id = creator_link.id
 
                 active_user_id = m2_id
+                listed = client.get(f"/api/v1/workspaces/{ws_id}/monitors/{mon_id}/share-links")
+                assert listed.status_code == 200
+                by_id = {row["id"]: row for row in listed.json()}
+                assert by_id[str(creator_link_id)]["created_by_user_id"] == str(m1_id)
                 assert (
                     client.delete(
                         f"/api/v1/workspaces/{ws_id}/monitors/{mon_id}/share-links/{creator_link_id}"

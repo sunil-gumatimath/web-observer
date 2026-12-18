@@ -317,7 +317,10 @@ type ShareLinkFields = {
   note?: string | null;
 };
 export type ShareLinkCreated = ShareLinkFields & { token: string; url: string };
-export type ShareLinkRow = ShareLinkFields & { token_prefix: string };
+export type ShareLinkRow = ShareLinkFields & {
+  token_prefix: string;
+  created_by_user_id?: string | null;
+};
 
 type InviteFields = {
   id: string;

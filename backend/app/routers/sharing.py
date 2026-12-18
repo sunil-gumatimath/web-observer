@@ -180,6 +180,7 @@ def list_share_links(
             "enabled": r.enabled,
             "expires_at": r.expires_at.isoformat() if r.expires_at else None,
             "created_at": r.created_at.isoformat() if r.created_at else None,
+            "created_by_user_id": str(r.created_by_user_id) if r.created_by_user_id else None,
             "note": r.note,
         }
         for r in rows
