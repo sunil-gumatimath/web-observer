@@ -411,9 +411,12 @@ def get_settings() -> Settings:
         raise RuntimeError("SESSION_COOKIE_SECURE=false is not allowed outside development")
     if not 1 <= settings.session_ttl_days <= 90:
         raise RuntimeError("SESSION_TTL_DAYS must be between 1 and 90 outside development")
-    if redirect_parts is not None and (redirect_parts.scheme, redirect_parts.netloc) != (
-        frontend_parts.scheme,
-        frontend_parts.netloc,
+    if redirect_parts is not None and (
+        redirect_parts.scheme.lower(),
+        redirect_parts.netloc.lower(),
+    ) != (
+        frontend_parts.scheme.lower(),
+        frontend_parts.netloc.lower(),
     ):
         raise RuntimeError(
             "GITHUB_REDIRECT_URI must be same-origin with FRONTEND_URL: the OAuth "

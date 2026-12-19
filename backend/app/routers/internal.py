@@ -4,13 +4,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import EmailStr
-from sqlalchemy import delete, select
+from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
 
 from app.auth import ROLE_RANK, is_valid_internal_token
 from app.config import get_settings
 from app.db import get_db
 from app.models import (
+    ApiKey,
     User,
     UserSession,
     Workspace,
@@ -18,6 +19,7 @@ from app.models import (
 )
 from app.schemas import SeedResponse
 from app.services.retention import purge_expired_snapshots
+from app.services.sessions import evict_rate_limit_entries_for_user
 
 router = APIRouter(prefix="/api/v1", tags=["internal"])
 
@@ -79,16 +81,18 @@ def relink_user(from_user_id: UUID, to_user_id: UUID, db: Session = Depends(get_
     only its sessions are revoked.
     """
     if from_user_id == to_user_id:
-        return {"moved_memberships": 0, "merged_memberships": 0}
+        return {"moved_memberships": 0, "merged_memberships": 0, "reassigned_api_keys": 0}
     source = db.get(User, from_user_id)
     target = db.get(User, to_user_id)
     if source is None or target is None:
         raise HTTPException(status_code=404, detail="User not found")
 
     moved = merged = 0
+    affected_workspace_ids: list[UUID] = []
     for membership in db.scalars(
         select(WorkspaceMember).where(WorkspaceMember.user_id == source.id)
     ).all():
+        affected_workspace_ids.append(membership.workspace_id)
         existing = db.scalar(
             select(WorkspaceMember).where(
                 WorkspaceMember.workspace_id == membership.workspace_id,
@@ -104,9 +108,28 @@ def relink_user(from_user_id: UUID, to_user_id: UUID, db: Session = Depends(get_
         db.delete(membership)
         merged += 1
 
+    reassigned_keys = 0
+    if affected_workspace_ids:
+        # Only reassign active keys in workspaces whose membership actually moved/merged,
+        # so keys from workspaces the source user had already left are not resurrected.
+        res = db.execute(
+            update(ApiKey)
+            .where(
+                ApiKey.created_by_user_id == source.id,
+                ApiKey.revoked_at.is_(None),
+                ApiKey.workspace_id.in_(affected_workspace_ids),
+            )
+            .values(created_by_user_id=target.id)
+        )
+        reassigned_keys = res.rowcount or 0  # type: ignore[attr-defined]
     db.execute(delete(UserSession).where(UserSession.user_id == source.id))
     db.commit()
-    return {"moved_memberships": moved, "merged_memberships": merged}
+    evict_rate_limit_entries_for_user(source.id)
+    return {
+        "moved_memberships": moved,
+        "merged_memberships": merged,
+        "reassigned_api_keys": reassigned_keys,
+    }
 
 
 @router.post(

@@ -12,6 +12,14 @@ integrations.
 | **GitHub OAuth** | Opaque DB-backed session | `wo_session` (`HttpOnly; SameSite=Lax` cookie) | The web UI when `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` are set (and always in production). |
 | **API key** | Workspace-scoped `mtw_...` key | `Authorization: Bearer mtw_...` | Programmatic API access scoped to one workspace and role (`viewer` / `member` / `admin`). |
 
+### API-key restrictions
+
+To prevent privilege escalation from a leaked key:
+
+- Creating workspace **invites** (`POST /api/v1/workspaces/{id}/invites`) and minting new **API keys** (`POST /api/v1/workspaces/{id}/api-keys`) require a human session (`require_human_principal`).
+- Listing webhooks never returns webhook secrets (`secret: null`).
+- Within their single workspace, `admin`-scoped API keys may still revoke keys, create/delete share links, and manage webhooks/members.
+
 ## How the frontend selects the mode
 
 | Build / Env | Backend OAuth status | Frontend sends | Backend expects |
