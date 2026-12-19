@@ -16,6 +16,7 @@ import {
   ApiError,
   api,
   isGithubOAuthEnabled,
+  onUnauthorized,
   resetAuthStatusCache,
   type MeResponse,
 } from "@/lib/api";
@@ -60,6 +61,17 @@ function SessionProvider({ children }: { children: ReactNode }) {
   const [sessionGeneration, setSessionGeneration] = useState(0);
   const prevUserIdRef = useRef<string | null>(null);
 
+  const clearSession = useCallback(() => {
+    const hadUser = prevUserIdRef.current !== null || getCurrentUserId() !== null;
+    prevUserIdRef.current = null;
+    invalidateWorkspace();
+    setCurrentUserId(null);
+    setMe(null);
+    if (hadUser) {
+      setSessionGeneration((g) => g + 1);
+    }
+  }, []);
+
   const loadSession = useCallback(async (force = false) => {
     const oauthEnabled = await isGithubOAuthEnabled();
     setGithubOAuthEnabled(oauthEnabled);
@@ -88,26 +100,24 @@ function SessionProvider({ children }: { children: ReactNode }) {
       }
       setMe(nextMe);
     } catch (err) {
-      const hadUser = prevUserIdRef.current !== null || getCurrentUserId() !== null;
-      prevUserIdRef.current = null;
       if (err instanceof ApiError && err.status === 401) {
-        invalidateWorkspace();
-        setCurrentUserId(null);
-        setMe(null);
-        if (hadUser) {
-          setSessionGeneration((g) => g + 1);
-        }
+        clearSession();
       } else {
+        prevUserIdRef.current = null;
         setMe(null);
       }
     } finally {
       setIsLoaded(true);
     }
-  }, []);
+  }, [clearSession]);
 
   useEffect(() => {
     void loadSession();
   }, [loadSession]);
+
+  // A 401 from any later authenticated request means the session was revoked
+  // or expired in another tab: drop the cached /me instead of showing stale UI.
+  useEffect(() => onUnauthorized(clearSession), [clearSession]);
 
   const signOut = useCallback(async () => {
     try {
@@ -165,11 +175,14 @@ export function AppSessionHydrator({
   // Never mutate module-level query-cache on the server (shared across requests).
   useState(() => {
     if (typeof window === "undefined" || !initialMe || initialMe.is_internal) return false;
-    if (!readCache<MeResponse>("me")) {
+    const uid = initialMe.github_user_id ?? initialMe.id ?? null;
+    const cached = readCache<MeResponse>("me");
+    const cachedUid = cached ? (cached.data.github_user_id ?? cached.data.id ?? null) : null;
+    // A cached /me from another account must not win over the server's view.
+    if (!cached || cachedUid !== uid) {
       writeCache("me", initialMe);
     }
-    const uid = initialMe.github_user_id ?? initialMe.id ?? null;
-    if (uid && !getCurrentUserId()) {
+    if (uid) {
       setCurrentUserId(uid);
     }
     return true;

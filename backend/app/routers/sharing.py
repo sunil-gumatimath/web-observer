@@ -64,6 +64,7 @@ from app.services.storage import get_bytes
 from app.services.tokens import candidate_hashes, new_token
 
 Principal = Annotated[AuthPrincipal, Depends(get_current_principal)]
+HumanPrincipal = Annotated[AuthPrincipal, Depends(require_human_principal)]
 Db = Annotated[Session, Depends(get_db)]
 MemberWs = Annotated[Workspace, Depends(require_role("member"))]
 AnyWs = Annotated[Workspace, Depends(require_workspace_member)]
@@ -298,7 +299,7 @@ def create_invite(
     workspace_id: uuid.UUID,
     body: WorkspaceInviteCreate,
     db: Db,
-    principal: Principal,
+    principal: HumanPrincipal,
     workspace: AdminWs,
 ) -> WorkspaceInviteOut:
     # Owners are never grantable via an admin-minted invite: an admin could
@@ -417,7 +418,7 @@ def preview_invite(request: Request, token: str, db: Db) -> dict:
         select(WorkspaceInvite).where(WorkspaceInvite.token_hash.in_(candidate_hashes(token)))
     )
     now = datetime.now(UTC)
-    if row is None or _is_expired(row.expires_at, now, null_is_expired=False):
+    if row is None or _is_expired(row.expires_at, now):
         raise HTTPException(status_code=404, detail="Invite link not found")
     if row.use_count >= row.max_uses:
         raise HTTPException(status_code=410, detail="Invite link has expired")
@@ -462,7 +463,7 @@ def redeem_invite(
     row = db.scalar(
         select(WorkspaceInvite).where(WorkspaceInvite.token_hash.in_(candidate_hashes(token)))
     )
-    if row is None or _is_expired(row.expires_at, now, null_is_expired=False):
+    if row is None or _is_expired(row.expires_at, now):
         raise HTTPException(status_code=404, detail="Invite link not found")
     if row.role == "owner":
         # Defense-in-depth: legacy owner-role invites (pre-fix) are inert at
@@ -485,7 +486,8 @@ def redeem_invite(
         sa_update(WorkspaceInvite)
         .where(
             WorkspaceInvite.token_hash.in_(candidate_hashes(token)),
-            (WorkspaceInvite.expires_at.is_(None)) | (WorkspaceInvite.expires_at >= now),
+            WorkspaceInvite.expires_at.is_not(None),
+            WorkspaceInvite.expires_at >= now,
             WorkspaceInvite.use_count < WorkspaceInvite.max_uses,
         )
         .values(use_count=WorkspaceInvite.use_count + 1)

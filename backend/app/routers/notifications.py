@@ -52,7 +52,8 @@ def _mask_channel_address(channel_type: str, address: str) -> str:
         local, domain = address.rsplit("@", 1)
         return f"{local[:1]}••••@{domain}" if local else f"••••@{domain}"
     if (channel_type or "").lower() not in ("slack", "discord"):
-        return address
+        # Unknown/legacy types default-deny instead of echoing the raw address.
+        return "••••"
     try:
         parsed = urlparse(address)
         host = parsed.netloc

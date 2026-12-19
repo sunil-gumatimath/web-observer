@@ -4,14 +4,15 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, status
 from pydantic import EmailStr
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
-from app.auth import is_valid_internal_token
+from app.auth import ROLE_RANK, is_valid_internal_token
 from app.config import get_settings
 from app.db import get_db
 from app.models import (
     User,
+    UserSession,
     Workspace,
     WorkspaceMember,
 )
@@ -63,6 +64,49 @@ def seed_dev_workspace(
         db.commit()
 
     return SeedResponse(user_id=user.id, workspace_id=workspace_id, email=user.email)
+
+
+@router.post(
+    "/internal/users/relink",
+    dependencies=[Depends(require_internal_token)],
+)
+def relink_user(from_user_id: UUID, to_user_id: UUID, db: Session = Depends(get_db)) -> dict:
+    """Move a stranded user's workspace memberships to their current account.
+
+    Recovery path for accounts created before GitHub OAuth linking (#179):
+    when the old email can no longer be matched, an operator moves the
+    memberships by hand. The source row is kept (other tables reference it);
+    only its sessions are revoked.
+    """
+    if from_user_id == to_user_id:
+        return {"moved_memberships": 0, "merged_memberships": 0}
+    source = db.get(User, from_user_id)
+    target = db.get(User, to_user_id)
+    if source is None or target is None:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    moved = merged = 0
+    for membership in db.scalars(
+        select(WorkspaceMember).where(WorkspaceMember.user_id == source.id)
+    ).all():
+        existing = db.scalar(
+            select(WorkspaceMember).where(
+                WorkspaceMember.workspace_id == membership.workspace_id,
+                WorkspaceMember.user_id == target.id,
+            )
+        )
+        if existing is None:
+            membership.user_id = target.id
+            moved += 1
+            continue
+        if ROLE_RANK.get(membership.role, 0) > ROLE_RANK.get(existing.role, 0):
+            existing.role = membership.role
+        db.delete(membership)
+        merged += 1
+
+    db.execute(delete(UserSession).where(UserSession.user_id == source.id))
+    db.commit()
+    return {"moved_memberships": moved, "merged_memberships": merged}
 
 
 @router.post(

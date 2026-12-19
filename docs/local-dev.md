@@ -306,14 +306,22 @@ Staging/production are not configured (hosting config removed).
 ## 9. Release basics
 
 - Migrations via Alembic (`alembic upgrade head`), the schema's only source of truth
-  (head revision: `032_defaults_and_indexes`); container startup applies
+  (head revision: `033_normalize_user_emails`); container startup applies
   pending migrations automatically under a Postgres advisory lock unless
   `WEB_OBSERVER_SKIP_MIGRATIONS=true` is set
+- Migration `031_github_oauth_sessions` is one-way: its downgrade drops the
+  GitHub linkage and every session. Snapshot `users` before rolling back.
 - Outside development (`APP_ENV` != `development`/`dev`/`local`/`test`/`testing`),
   `SECRET_KEY` must be at least `32` characters. When rotating an existing shorter
   `SECRET_KEY`, set the previous key in `PREVIOUS_SECRET_KEY` while rolling out the
   new key so existing encrypted BYO credentials, API keys, and invite/share links
   continue verifying until re-encrypted/re-issued.
+- Outside development the API also refuses to boot unless `GITHUB_CLIENT_ID` /
+  `GITHUB_CLIENT_SECRET` are set (the browser has no other sign-in path),
+  `FRONTEND_URL` is an `https://` URL, `SESSION_COOKIE_SECURE` is not `false`,
+  `SESSION_TTL_DAYS` is between 1 and 90, and `GITHUB_REDIRECT_URI` (when set) is
+  same-origin with `FRONTEND_URL` — the OAuth state cookie is `SameSite=Lax`, so a
+  split-origin deployment cannot complete login.
 - Health/readiness probes (`/health`, `/ready` — checks DB connectivity and,
   outside dev/test, verifies `alembic_version` is at head)
 - Prometheus metrics (`/metrics`, rate limited to 30/minute, cached for 30s):
@@ -368,7 +376,9 @@ rate limit) are not repeated here. Effective plan limits live in
 `backend/app/services/plans.py` (served at `GET /api/v1/billing/plans`; Stripe checkout and webhook routes are removed); the
 `MAX_*` variables in [`.env.example`](../.env.example) are fallback defaults
 used only when a workspace has no plan row, so they are **not** the enforced
-values for normal workspaces.
+values for normal workspaces. The exception is `MAX_WORKSPACES_PER_USER`: a
+per-user cap on user-created workspaces enforced on every create regardless of
+plan (`0` disables it).
 The security rationale behind the limits lives in the
 [threat model](security/threat-model.md).
 
@@ -396,7 +406,7 @@ This Worker is not required for the local Docker stack. The `share-cache` config
 | `SENTRY_DSN` | api (error tracking) |
 | `RESEND_API_KEY` | notification worker |
 | `SECRET_KEY` | api (encryption key + API-key HMAC, pin in production) |
-| `INTERNAL_API_TOKEN` | admin |
+| `INTERNAL_API_TOKEN` | admin (owner-equivalent break-glass, every environment; never expose to the browser) |
 | `LLM_API_KEY` | api + workers (AI summaries, triage) |
 | `CLOUDFLARE_URLSCANNER_TOKEN` | workers (`security_scan` mode) |
 
@@ -410,6 +420,8 @@ This Worker is not required for the local Docker stack. The `share-cache` config
 | Monitor runs | 90 days (`RUN_RETENTION_DAYS`) |
 | Change events | 365 days (`CHANGE_EVENT_RETENTION_DAYS`; `0` keeps them forever). Since migration `015` a change event's `run_id` is `SET NULL`, so run cleanup does not destroy the alerts inbox. A snapshot referenced as a change's `new_snapshot` is kept while its event lives, and becomes purgeable with the normal snapshot window once the event ages out, events are deleted first, in the same pass. |
 | Outbox / deliveries | Not purged by `retention_job` |
+
+Sessions have a fixed TTL (`SESSION_TTL_DAYS`, max 90 outside development) and are revoked on logout, but there is no idle timeout, rotation, or revoke-all endpoint yet. A failed logout leaves the cookie valid until it expires; reload after a failed logout re-authenticates.
 
 User delete monitor → delete associated history + enqueue object deletes.
 

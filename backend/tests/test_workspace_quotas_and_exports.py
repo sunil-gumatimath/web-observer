@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
@@ -40,7 +40,7 @@ def test_redeem_invite_rejects_when_workspace_at_seat_capacity() -> None:
     invite = SimpleNamespace(
         workspace_id=ws_id,
         role="member",
-        expires_at=None,
+        expires_at=datetime.now(UTC) + timedelta(days=1),
         use_count=0,
         max_uses=10,
     )

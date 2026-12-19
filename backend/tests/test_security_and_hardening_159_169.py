@@ -339,12 +339,21 @@ def test_api_key_respects_creator_demotion_and_is_revoked_on_member_removal(
         main_module.app.dependency_overrides[get_db] = _override_db
         try:
             with TestClient(main_module.app) as client:
-                # While creator is admin, key can list/create invites (admin route).
+                # While creator is admin, key can list invites (admin route)...
                 r_ok = client.get(
                     f"/api/v1/workspaces/{ws_id}/invites",
                     headers={"Authorization": f"Bearer {raw_key}"},
                 )
                 assert r_ok.status_code == 200
+
+                # ...but an API key must never mint an invite (#180): redeeming it
+                # with a GitHub account would create a permanent human admin.
+                r_invite = client.post(
+                    f"/api/v1/workspaces/{ws_id}/invites",
+                    json={"role": "admin", "expires_days": 7, "max_uses": 1},
+                    headers={"Authorization": f"Bearer {raw_key}"},
+                )
+                assert r_invite.status_code == 403
 
                 # Demote creator to viewer -> admin key is clamped to viewer -> 403.
                 with factory() as db:
@@ -1413,6 +1422,7 @@ def test_redeem_invite_existing_member_reports_actual_membership_role() -> None:
                     token_prefix="admin_in",
                     role="admin",
                     max_uses=5,
+                    expires_at=datetime.now(UTC) + timedelta(days=1),
                 )
             )
             db.commit()
@@ -1477,6 +1487,9 @@ def test_previous_secret_key_supports_rotation_across_crypto_api_keys_and_tokens
         monkeypatch.setenv("SECRET_KEY", new_long_key)
         monkeypatch.setenv("PREVIOUS_SECRET_KEY", old_short_key)
         monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token-valid-value-01")
+        monkeypatch.setenv("FRONTEND_URL", "https://app.example.com")
+        monkeypatch.setenv("GITHUB_CLIENT_ID", "gh-id")
+        monkeypatch.setenv("GITHUB_CLIENT_SECRET", "gh-secret")
         get_settings.cache_clear()
 
         rotated_settings = get_settings()

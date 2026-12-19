@@ -8,7 +8,7 @@ vi.mock("@/lib/config", () => ({
   },
 }));
 
-import { api, resetAuthStatusCache, screenshotUrl } from "@/lib/api";
+import { api, onUnauthorized, resetAuthStatusCache, screenshotUrl } from "@/lib/api";
 
 describe("api.askChangeAi", () => {
   afterEach(() => {
@@ -283,3 +283,59 @@ describe("screenshotUrl", () => {
     ).toBe("https://api.example.test/api/v1/public/assets/screenshots/m1/run1.png?exp=123&sig=abc");
   });
 });
+
+describe("onUnauthorized", () => {
+  afterEach(() => {
+    resetAuthStatusCache();
+    vi.restoreAllMocks();
+  });
+
+  it("notifies listeners when an authenticated request gets a 401", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/api/v1/auth/status")) {
+        return new Response(JSON.stringify({ github_oauth_enabled: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ detail: "Not authenticated" }), {
+        status: 401,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const seen: string[] = [];
+    const unsubscribe = onUnauthorized(() => seen.push("hit"));
+    try {
+      await expect(api.me()).rejects.toThrow();
+    } finally {
+      unsubscribe();
+    }
+    expect(seen).toEqual(["hit"]);
+  });
+
+  it("does not notify listeners for non-401 failures", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      if (String(input).endsWith("/api/v1/auth/status")) {
+        return new Response(JSON.stringify({ github_oauth_enabled: false }), {
+          status: 200,
+          headers: { "Content-Type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ detail: "boom" }), {
+        status: 500,
+        headers: { "Content-Type": "application/json" },
+      });
+    });
+
+    const seen: string[] = [];
+    const unsubscribe = onUnauthorized(() => seen.push("hit"));
+    try {
+      await expect(api.me()).rejects.toThrow();
+    } finally {
+      unsubscribe();
+    }
+    expect(seen).toEqual([]);
+  });
+});
+
