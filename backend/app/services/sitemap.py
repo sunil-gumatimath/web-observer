@@ -447,6 +447,12 @@ def sitemap_monitor_urls(
             raise
         if not context_dev.is_configured():
             raise
+        from app.security.ssrf import SSRFError, validate_url_for_fetch
+
+        try:
+            validate_url_for_fetch(base_url, resolve_dns=True)
+        except SSRFError as ssrf_exc:
+            raise SitemapError(ssrf_exc.code, str(ssrf_exc)) from ssrf_exc
         settings = get_settings()
         timeout = timeout_seconds or settings.default_timeout_seconds
         try:

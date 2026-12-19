@@ -170,6 +170,17 @@ def update_workspace(
                 validated_base = validate_provider_base(str(final_base), resolve_dns=True)
             except ValueError as exc:
                 raise HTTPException(status_code=422, detail=str(exc)) from exc
+            current_base = (workspace.llm_api_base or "").rstrip("/")
+            if (
+                workspace.llm_api_key
+                and "llm_api_key" not in data
+                and "llm_api_base" in data
+                and validated_base.rstrip("/") != current_base
+            ):
+                raise HTTPException(
+                    status_code=422,
+                    detail="Re-enter the workspace LLM API key when changing the LLM API base",
+                )
             if (
                 has_key
                 and provider_for_base(validated_base) is None
