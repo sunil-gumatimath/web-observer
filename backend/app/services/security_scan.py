@@ -193,9 +193,7 @@ def _poll_result(
             # Per Cloudflare's docs the result endpoint answers 404 while the
             # scan runs and 200 once it is done. A status field is optional,
             # so only honour it when present, case-insensitively.
-            result = _read_bounded_json(
-                response, max_bytes=_MAX_SCAN_JSON_BYTES, context="result"
-            )
+            result = _read_bounded_json(response, max_bytes=_MAX_SCAN_JSON_BYTES, context="result")
             task = (result or {}).get("task") or {}
             status = str(task.get("status") or "").lower()
             if status in ("failed", "aborted", "rejected", "error"):

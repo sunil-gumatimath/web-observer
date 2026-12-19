@@ -390,6 +390,7 @@ def run_playwright_job(
             cwd=backend_root,
             **popen_kwargs,
         )
+
         def _kill_process_tree() -> None:
             if os.name != "nt":
                 import signal

@@ -82,9 +82,7 @@ def resolve_json_path(data: Any, path: str) -> Any:
         pos = 0
         for m in token_re.finditer(part):
             if m.start() != pos:
-                raise ExtractionError(
-                    "selector_not_found", f"Invalid bracket selector in {path}"
-                )
+                raise ExtractionError("selector_not_found", f"Invalid bracket selector in {path}")
             pos = m.end()
             name, idx = m.group(1), m.group(2)
             if name:
@@ -92,9 +90,7 @@ def resolve_json_path(data: Any, path: str) -> Any:
             if idx is not None:
                 tokens.append((idx, idx == "*"))
         if pos != len(part):
-            raise ExtractionError(
-                "selector_not_found", f"Invalid bracket selector in {path}"
-            )
+            raise ExtractionError("selector_not_found", f"Invalid bracket selector in {path}")
 
     return _walk_json_tokens(data, tokens, path)
 
