@@ -213,7 +213,26 @@ def test_webhook_retry_failed_compiles_and_preserves_attempts(
     ws_id = uuid.uuid4()
     ep_id = uuid.uuid4()
     del_id = uuid.uuid4()
-    failed = SimpleNamespace(id=del_id, workspace_id=ws_id, status="failed", attempts=5)
+    exhausted = SimpleNamespace(id=del_id, workspace_id=ws_id, status="failed", attempts=5)
+
+    class _ExhaustedDB:
+        def scalar(self, stmt):
+            return exhausted
+
+        def execute(self, stmt):
+            raise AssertionError("Should not re-enqueue delivery at attempt cap")
+
+    exhausted_res = enterprise.retry_webhook_delivery(
+        ws_id,
+        del_id,
+        _ExhaustedDB(),
+        SimpleNamespace(user_id=uuid.uuid4(), email="admin@example.com"),
+        SimpleNamespace(id=ws_id),
+    )
+    assert exhausted_res["retried"] is False
+    assert exhausted_res["status"] == "failed"
+
+    failed = SimpleNamespace(id=del_id, workspace_id=ws_id, status="failed", attempts=4)
     executed_stmts = []
     sent_ids: list[str] = []
 
@@ -258,7 +277,7 @@ def test_webhook_retry_failed_compiles_and_preserves_attempts(
             event_type="change.detected",
             payload={"a": 1},
             status="failed",
-            attempts=5,
+            attempts=4,
             last_error="HTTP 500",
             idempotency_key=f"idem-{del_id}",
         )
@@ -276,7 +295,7 @@ def test_webhook_retry_failed_compiles_and_preserves_attempts(
         refreshed = s.scalar(select(WebhookDelivery).where(WebhookDelivery.id == del_id))
         assert refreshed is not None
         assert refreshed.status == "pending"
-        assert refreshed.attempts == 5
+        assert refreshed.attempts == 4
         assert refreshed.last_error is None
     eng.dispose()
 

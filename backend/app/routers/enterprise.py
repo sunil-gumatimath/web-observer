@@ -657,6 +657,13 @@ def retry_webhook_delivery(
             "retried": False,
             "message": f"Delivery is already {delivery.status}",
         }
+    if delivery.attempts >= 5:
+        return {
+            "id": str(delivery.id),
+            "status": delivery.status,
+            "retried": False,
+            "message": "Maximum delivery attempts (5) reached",
+        }
 
     claimed = db.execute(
         sa_update(WebhookDelivery)
@@ -664,6 +671,7 @@ def retry_webhook_delivery(
             WebhookDelivery.id == delivery_id,
             WebhookDelivery.workspace_id == workspace_id,
             WebhookDelivery.status.in_(("failed", "pending")),
+            WebhookDelivery.attempts < 5,
         )
         .values(status="pending", last_error=None)
     )

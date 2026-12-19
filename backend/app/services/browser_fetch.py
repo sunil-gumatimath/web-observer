@@ -390,9 +390,7 @@ def run_playwright_job(
             cwd=backend_root,
             **popen_kwargs,
         )
-        try:
-            stdout_b, stderr_b = proc_obj.communicate(timeout=timeout_limit)
-        except subprocess.TimeoutExpired as exc:
+        def _kill_process_tree() -> None:
             if os.name != "nt":
                 import signal
 
@@ -401,9 +399,31 @@ def run_playwright_job(
                 except OSError:
                     proc_obj.kill()
             else:
-                proc_obj.kill()
+                try:
+                    subprocess.run(
+                        ["taskkill", "/T", "/F", "/PID", str(proc_obj.pid)],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=5,
+                        check=False,
+                    )
+                except Exception:  # noqa: BLE001
+                    proc_obj.kill()
+
+        try:
+            stdout_b, stderr_b = proc_obj.communicate(timeout=timeout_limit)
+        except subprocess.TimeoutExpired as exc:
+            _kill_process_tree()
             proc_obj.communicate()
             raise FetchError("read_timeout", f"{error_prefix} subprocess timed out") from exc
+        except BaseException:
+            # Ensure Dramatiq TimeLimitExceeded or other interrupts don't orphan Chromium.
+            _kill_process_tree()
+            try:
+                proc_obj.communicate(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
+            raise
         proc = subprocess.CompletedProcess(
             cmd, proc_obj.returncode, stdout=stdout_b, stderr=stderr_b
         )

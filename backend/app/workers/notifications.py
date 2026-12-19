@@ -281,6 +281,12 @@ def deliver_outbox_message(outbox_id: str) -> None:
                 _safe_log_target(channel_type, to_addr),
             )
         except Exception as exc:  # noqa: BLE001
+            # A failed db.commit() above leaves the session in PendingRollback;
+            # roll back first so the failure-state UPDATE can execute cleanly.
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
             # Exhausted attempts (counted by the claim above plus dramatiq's
             # own retries) become terminal: no more re-entering, the row parks
             # in FAILED for visibility. Keep raising to dramatiq until the cap.
