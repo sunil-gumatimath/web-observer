@@ -127,7 +127,7 @@ export default function AlertsPage() {
 	const [impactFilter, setImpactFilter] = useState<ImpactFilter>("all");
 	const [dateFrom, setDateFrom] = useState("");
 	const [dateTo, setDateTo] = useState("");
-	const urlHydratedRef = useRef(false);
+	const [urlHydrated, setUrlHydrated] = useState(false);
 
 	useEffect(() => {
 		const params = new URLSearchParams(window.location.search);
@@ -153,12 +153,12 @@ export default function AlertsPage() {
 			if (from) setDateFrom(from);
 			const to = params.get("to");
 			if (to) setDateTo(to);
-			urlHydratedRef.current = true;
+			setUrlHydrated(true);
 		});
 	}, []);
 
 	useEffect(() => {
-		if (!urlHydratedRef.current || typeof window === "undefined") return;
+		if (!urlHydrated || typeof window === "undefined") return;
 		const params = new URLSearchParams();
 		if (filter !== "all") params.set("tab", filter);
 		if (query.trim()) params.set("q", query.trim());
@@ -169,7 +169,7 @@ export default function AlertsPage() {
 		const qs = params.toString();
 		const nextUrl = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
 		window.history.replaceState(null, "", nextUrl);
-	}, [filter, query, monitorFilter, impactFilter, dateFrom, dateTo]);
+	}, [urlHydrated, filter, query, monitorFilter, impactFilter, dateFrom, dateTo]);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(!initialRawAlerts);
 	const [busy, setBusy] = useState(false);

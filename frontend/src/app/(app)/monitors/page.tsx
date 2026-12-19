@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
 	Badge,
 	Button,
@@ -84,7 +84,7 @@ export default function MonitorsPage() {
 	const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
 	const [sortKey, setSortKey] = useState<SortKey>("name");
 	const [sortDir, setSortDir] = useState<SortDir>("asc");
-	const urlHydratedRef = useRef(false);
+	const [urlHydrated, setUrlHydrated] = useState(false);
 
 	useEffect(() => {
 		const params = new URLSearchParams(window.location.search);
@@ -107,12 +107,12 @@ export default function MonitorsPage() {
 			if (rawSortDir === "desc") {
 				setSortDir("desc");
 			}
-			urlHydratedRef.current = true;
+			setUrlHydrated(true);
 		});
 	}, []);
 
 	useEffect(() => {
-		if (!urlHydratedRef.current || typeof window === "undefined") return;
+		if (!urlHydrated || typeof window === "undefined") return;
 		const params = new URLSearchParams();
 		if (query.trim()) params.set("q", query.trim());
 		if (modeFilter !== "all") params.set("mode", modeFilter);
@@ -121,7 +121,7 @@ export default function MonitorsPage() {
 		if (sortDir !== "asc") params.set("dir", sortDir);
 		const qs = params.toString();
 		window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
-	}, [query, modeFilter, statusFilter, sortKey, sortDir]);
+	}, [urlHydrated, query, modeFilter, statusFilter, sortKey, sortDir]);
 	const [refreshTick, setRefreshTick] = useState(0);
 	const [lastUpdated, setLastUpdated] = useState<Date | null>(
 		initialMonitors ? new Date(initialMonitors.updatedAt) : null,

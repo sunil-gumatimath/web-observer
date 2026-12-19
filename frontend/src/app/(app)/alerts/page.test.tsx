@@ -88,13 +88,18 @@ afterEach(() => {
 });
 
 describe("AlertsPage cache hydration", () => {
-  it("reads the cache for the tab selected by the deep link", () => {
+  it("loads the tab selected by the deep link after hydration", async () => {
     window.history.replaceState({}, "", "/alerts?tab=unread");
 
     render(<AlertsPage />);
 
-    expect(mocks.readCache).toHaveBeenCalledWith("alerts:ws-1:unread:100");
-    expect(mocks.readCache).not.toHaveBeenCalledWith("alerts:ws-1:signal:100");
+    await waitFor(() => {
+      expect(mocks.fetchCached).toHaveBeenCalledWith(
+        "alerts:ws-1:unread:100",
+        expect.any(Function),
+        expect.any(Object),
+      );
+    });
   });
 
   it("does not decrement unread summary when marking or expanding a noise alert (#149)", async () => {

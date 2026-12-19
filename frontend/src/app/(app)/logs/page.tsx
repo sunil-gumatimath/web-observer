@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
 import {
 	Badge,
 	Button,
@@ -62,7 +62,7 @@ export default function LogsPage() {
 	const [dateFrom, setDateFrom] = useState("");
 	const [dateTo, setDateTo] = useState("");
 	const [limit, setLimit] = useState(PAGE_SIZE);
-	const urlHydratedRef = useRef(false);
+	const [urlHydrated, setUrlHydrated] = useState(false);
 
 	useEffect(() => {
 		const params = new URLSearchParams(window.location.search);
@@ -86,12 +86,12 @@ export default function LogsPage() {
 			if (Number.isFinite(parsedLimit) && parsedLimit >= PAGE_SIZE) {
 				setLimit(parsedLimit);
 			}
-			urlHydratedRef.current = true;
+			setUrlHydrated(true);
 		});
 	}, []);
 
 	useEffect(() => {
-		if (!urlHydratedRef.current || typeof window === "undefined") return;
+		if (!urlHydrated || typeof window === "undefined") return;
 		const params = new URLSearchParams();
 		if (outcome !== "all") params.set("outcome", outcome);
 		if (monitorFilter !== "all") params.set("monitor", monitorFilter);
@@ -100,7 +100,7 @@ export default function LogsPage() {
 		if (limit !== PAGE_SIZE) params.set("limit", String(limit));
 		const qs = params.toString();
 		window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
-	}, [outcome, monitorFilter, dateFrom, dateTo, limit]);
+	}, [urlHydrated, outcome, monitorFilter, dateFrom, dateTo, limit]);
 	const [loading, setLoading] = useState(!initialLogs);
 	const [error, setError] = useState<string | null>(null);
 	const [refreshTick, setRefreshTick] = useState(0);

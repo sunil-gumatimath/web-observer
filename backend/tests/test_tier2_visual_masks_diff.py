@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import io
-import json
 import tempfile
 import uuid
 from datetime import UTC, datetime
@@ -26,40 +25,34 @@ def test_visual_capture_and_cli_support_ignore_selectors(monkeypatch) -> None:
 
     seen_cmd: list[str] = []
 
-    def _fake_run(cmd, **kwargs):
-        seen_cmd.extend(cmd)
-        out_idx = cmd.index("--out") + 1
-        meta_idx = cmd.index("--meta") + 1
+    def _fake_job(action, args, **_kwargs):
+        assert action == "screenshot"
+        seen_cmd.extend(args)
         png = _make_png(16, 16, (255, 255, 255))
-        with open(cmd[out_idx], "wb") as f:
-            f.write(png)
-        with open(cmd[meta_idx], "w", encoding="utf-8") as f:
-            json.dump(
-                {
-                    "ok": True,
-                    "ahash": "00" * 8,
-                    "phash": "00" * 32,
-                    "sha256": "aa",
-                    "width": 16,
-                    "height": 16,
-                },
-                f,
-            )
-        return SimpleNamespace(returncode=0, stdout=b"", stderr=b"")
+        return png, {
+            "ok": True,
+            "ahash": "00" * 8,
+            "phash": "00" * 32,
+            "sha256": "aa",
+            "width": 16,
+            "height": 16,
+        }
 
     monkeypatch.delenv("WEB_OBSERVER_PLAYWRIGHT_INLINE", raising=False)
     monkeypatch.delenv("WEB_OBSERVER_PLAYWRIGHT_CHILD", raising=False)
     monkeypatch.setattr(
         visual, "validate_url_for_fetch", lambda u, resolve_dns=True: SimpleNamespace(url=u)
     )
-    monkeypatch.setattr(visual.subprocess, "run", _fake_run)
+    monkeypatch.setattr(visual, "run_playwright_job", _fake_job)
 
     visual.capture_screenshot(
         "https://example.com",
         ignore_selectors=[".cookie-banner", "#live-clock"],
     )
-    idxs = [i for i, tok in enumerate(seen_cmd) if tok == "--ignore-selector"]
-    assert [seen_cmd[i + 1] for i in idxs] == [".cookie-banner", "#live-clock"]
+    assert [tok for tok in seen_cmd if tok.startswith("--ignore-selector=")] == [
+        "--ignore-selector=.cookie-banner",
+        "--ignore-selector=#live-clock",
+    ]
 
     called: dict[str, object] = {}
 
