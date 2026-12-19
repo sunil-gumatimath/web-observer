@@ -77,6 +77,15 @@ def evict_rate_limit_user_id(raw: str | None) -> None:
         _rl_cache.pop(key, None)
 
 
+def evict_rate_limit_entries_for_user(user_id: uuid.UUID) -> int:
+    """Drop all cached rate-limit entries attributed to ``user_id``."""
+    with _rl_cache_lock:
+        stale = [key for key, (_exp, uid) in _rl_cache.items() if uid == user_id]
+        for key in stale:
+            _rl_cache.pop(key, None)
+        return len(stale)
+
+
 def hash_session_token(raw: str, *, secret_key: str | None = None) -> str:
     purpose_key = derive_purpose_key(_SESSION_PURPOSE, secret_key=secret_key)
     digest = hmac.new(purpose_key, raw.encode("utf-8"), hashlib.sha256).hexdigest()

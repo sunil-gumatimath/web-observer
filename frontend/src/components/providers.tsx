@@ -33,6 +33,7 @@ type SessionContextValue = {
   refresh: () => Promise<void>;
   signOut: () => Promise<void>;
   _generation?: number;
+  _revoked?: boolean;
 };
 
 const SessionContext = createContext<SessionContextValue>({
@@ -59,6 +60,7 @@ function SessionProvider({ children }: { children: ReactNode }) {
   const [githubOAuthEnabled, setGithubOAuthEnabled] = useState(!config.devModeEnabled);
   const [me, setMe] = useState<MeResponse | null>(null);
   const [sessionGeneration, setSessionGeneration] = useState(0);
+  const [sessionRevoked, setSessionRevoked] = useState(false);
   const prevUserIdRef = useRef<string | null>(null);
 
   const clearSession = useCallback(() => {
@@ -67,6 +69,7 @@ function SessionProvider({ children }: { children: ReactNode }) {
     invalidateWorkspace();
     setCurrentUserId(null);
     setMe(null);
+    setSessionRevoked(true);
     if (hadUser) {
       setSessionGeneration((g) => g + 1);
     }
@@ -99,6 +102,7 @@ function SessionProvider({ children }: { children: ReactNode }) {
         setCurrentUserId(nextUid);
       }
       setMe(nextMe);
+      setSessionRevoked(false);
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
         clearSession();
@@ -130,6 +134,7 @@ function SessionProvider({ children }: { children: ReactNode }) {
       invalidateWorkspace();
       setCurrentUserId(null);
       setMe(null);
+      setSessionRevoked(true);
       setSessionGeneration((g) => g + 1);
     }
   }, []);
@@ -148,6 +153,7 @@ function SessionProvider({ children }: { children: ReactNode }) {
         refresh,
         signOut,
         _generation: sessionGeneration,
+        _revoked: sessionRevoked,
       }}
     >
       <Fragment key={sessionGeneration}>{children}</Fragment>
@@ -173,8 +179,17 @@ export function AppSessionHydrator({
 
   // Seed client-only cache synchronously once before child effects run.
   // Never mutate module-level query-cache on the server (shared across requests).
+  // Never re-seed after a client-side 401 or sign-out, because bumping
+  // sessionGeneration remounts this component with the original SSR initialMe.
   useState(() => {
-    if (typeof window === "undefined" || !initialMe || initialMe.is_internal) return false;
+    if (
+      typeof window === "undefined" ||
+      parent._revoked ||
+      !initialMe ||
+      initialMe.is_internal
+    ) {
+      return false;
+    }
     const uid = initialMe.github_user_id ?? initialMe.id ?? null;
     const cached = readCache<MeResponse>("me");
     const cachedUid = cached ? (cached.data.github_user_id ?? cached.data.id ?? null) : null;
@@ -189,6 +204,7 @@ export function AppSessionHydrator({
   });
 
   const useHydrated =
+    !parent._revoked &&
     Boolean(initialMe && !initialMe.is_internal) &&
     parentGen === initialGen &&
     !parent.me;

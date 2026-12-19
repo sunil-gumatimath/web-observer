@@ -24,6 +24,7 @@ from app.db import get_db
 from app.models import ApiKey, User, Workspace, WorkspaceMember
 from app.services.sessions import (
     cache_rate_limit_user_id,
+    evict_rate_limit_user_id,
     get_cached_rate_limit_user_id,
     lookup_session,
 )
@@ -428,6 +429,7 @@ def get_current_principal(
             principal = _principal_from_session_user(user, include_user=True)
             request.state.auth_principal = principal
             return principal
+        evict_rate_limit_user_id(session_cookie)
 
     if is_valid_internal_token(x_internal_token, settings):
         principal = AuthPrincipal(

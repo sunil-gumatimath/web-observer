@@ -341,3 +341,140 @@ def test_workspace_creation_is_capped_per_user(monkeypatch: pytest.MonkeyPatch) 
             assert exc.value.status_code == 403
     finally:
         engine.dispose()
+
+
+# #182: origin comparison for GITHUB_REDIRECT_URI must be case-insensitive
+def test_redirect_uri_origin_check_is_case_insensitive(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app.config import get_settings
+
+    _prod_env(
+        monkeypatch,
+        FRONTEND_URL="https://App.Example.com",
+        GITHUB_REDIRECT_URI="HTTPS://app.example.com/api/v1/auth/github/callback",
+    )
+    try:
+        settings = get_settings()
+        assert settings.github_oauth_configured
+    finally:
+        get_settings.cache_clear()
+
+
+# #179: relink_user evicts cached rate-limit entries and preserves active API keys
+# only for workspaces that moved/merged (never keys from workspaces already left).
+def test_relink_user_evicts_rl_cache_and_reassigns_active_api_keys() -> None:
+    from datetime import UTC, datetime
+
+    from app.models import ApiKey, User, Workspace, WorkspaceMember
+    from app.routers.internal import relink_user
+    from app.services.sessions import cache_rate_limit_user_id, get_cached_rate_limit_user_id
+    from tests.helpers import sqlite_session_factory
+
+    engine, factory = sqlite_session_factory()
+    try:
+        with factory() as db:
+            old = User(email="old-keys@example.com")
+            new = User(email="new-keys@example.com", github_user_id="gh_keys")
+            ws_moved = Workspace(name="Moved")
+            ws_left = Workspace(name="AlreadyLeft")
+            db.add_all([old, new, ws_moved, ws_left])
+            db.flush()
+            db.add(WorkspaceMember(workspace_id=ws_moved.id, user_id=old.id, role="admin"))
+            active_moved = ApiKey(
+                workspace_id=ws_moved.id,
+                name="active",
+                key_prefix="mtw_a",
+                key_hash="hash_active",
+                role="admin",
+                created_by_user_id=old.id,
+            )
+            revoked_moved = ApiKey(
+                workspace_id=ws_moved.id,
+                name="revoked",
+                key_prefix="mtw_r",
+                key_hash="hash_revoked",
+                role="admin",
+                created_by_user_id=old.id,
+                revoked_at=datetime.now(UTC),
+            )
+            orphan_left = ApiKey(
+                workspace_id=ws_left.id,
+                name="orphan",
+                key_prefix="mtw_o",
+                key_hash="hash_orphan",
+                role="admin",
+                created_by_user_id=old.id,
+            )
+            db.add_all([active_moved, revoked_moved, orphan_left])
+            db.commit()
+
+            token = "wos_relink_evict_test_token"
+            cache_rate_limit_user_id(token, old.id)
+            assert get_cached_rate_limit_user_id(token) == old.id
+
+            result = relink_user(from_user_id=old.id, to_user_id=new.id, db=db)
+            assert result["moved_memberships"] == 1
+            assert result["reassigned_api_keys"] == 1
+            assert get_cached_rate_limit_user_id(token) is None
+
+            db.refresh(active_moved)
+            db.refresh(revoked_moved)
+            db.refresh(orphan_left)
+            assert active_moved.created_by_user_id == new.id
+            assert revoked_moved.created_by_user_id == old.id
+            assert orphan_left.created_by_user_id == old.id
+    finally:
+        engine.dispose()
+
+
+# #184: pin documented behavior that INTERNAL_API_TOKEN is owner-equivalent in prod
+def test_internal_token_is_valid_in_production_and_rejects_bad_token(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.auth import is_valid_internal_token
+    from app.config import get_settings
+
+    _prod_env(monkeypatch)
+    try:
+        settings = get_settings()
+        assert not settings.is_development
+        assert is_valid_internal_token(settings.internal_api_token, settings) is True
+        assert is_valid_internal_token("wrong-token", settings) is False
+        assert is_valid_internal_token(None, settings) is False
+    finally:
+        get_settings.cache_clear()
+
+
+# #180: create_invite requires a human principal (blocks workspace-scoped API keys)
+def test_create_invite_rejects_api_key_principal() -> None:
+    import uuid
+
+    from fastapi.routing import APIRoute
+
+    from app.auth import AuthPrincipal, require_human_principal
+    from app.routers.sharing import router as sharing_router
+
+    def _has_human_dep(dependant) -> bool:
+        if dependant.call is require_human_principal:
+            return True
+        return any(_has_human_dep(sub) for sub in dependant.dependencies)
+
+    invite_routes = [
+        route
+        for route in sharing_router.routes
+        if isinstance(route, APIRoute)
+        and route.path.endswith("/invites")
+        and "POST" in route.methods
+    ]
+    assert len(invite_routes) == 1
+    assert _has_human_dep(invite_routes[0].dependant)
+
+    api_key_principal = AuthPrincipal(
+        user=None,
+        is_internal=False,
+        api_key_workspace_id=uuid.uuid4(),
+        role_hint="admin",
+        auth_method="api_key",
+    )
+    with pytest.raises(HTTPException) as exc:
+        require_human_principal(api_key_principal)
+    assert exc.value.status_code == 403
