@@ -2,7 +2,7 @@
 
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	Badge,
 	Button,
@@ -74,34 +74,45 @@ export default function MonitorsPage() {
 	const initialMonitors = initialWs
 		? readCache<Monitor[]>(cacheKeys.monitors(initialWs))
 		: undefined;
-	const initialParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-	const rawStatus = initialParams?.get("status");
-	const initialStatus: StatusFilter =
-		rawStatus === "active" || rawStatus === "paused" || rawStatus === "all" ? rawStatus : "all";
-	const rawSortKey = initialParams?.get("sort");
-	const initialSortKey: SortKey =
-		rawSortKey === "name" || rawSortKey === "schedule" ? rawSortKey : "name";
-	const rawSortDir = initialParams?.get("dir");
-	const initialSortDir: SortDir = rawSortDir === "desc" ? "desc" : "asc";
-	const rawMode = initialParams?.get("mode");
-	const initialMode: MonitorMode | "all" =
-		rawMode && MONITOR_MODE_OPTIONS.some((o) => o.value === rawMode)
-			? (rawMode as MonitorMode)
-			: "all";
-
 	const [monitors, setMonitors] = useState<Monitor[]>(initialMonitors?.data ?? []);
 	const [error, setError] = useState<string | null>(null);
 	const [loading, setLoading] = useState(!initialMonitors);
 	const [selected, setSelected] = useState<Set<string>>(new Set());
 	const [bulkBusy, setBulkBusy] = useState(false);
-	const [query, setQuery] = useState(() => initialParams?.get("q") ?? "");
-	const [modeFilter, setModeFilter] = useState<MonitorMode | "all">(initialMode);
-	const [statusFilter, setStatusFilter] = useState<StatusFilter>(initialStatus);
-	const [sortKey, setSortKey] = useState<SortKey>(initialSortKey);
-	const [sortDir, setSortDir] = useState<SortDir>(initialSortDir);
+	const [query, setQuery] = useState("");
+	const [modeFilter, setModeFilter] = useState<MonitorMode | "all">("all");
+	const [statusFilter, setStatusFilter] = useState<StatusFilter>("all");
+	const [sortKey, setSortKey] = useState<SortKey>("name");
+	const [sortDir, setSortDir] = useState<SortDir>("asc");
+	const urlHydratedRef = useRef(false);
 
 	useEffect(() => {
-		if (typeof window === "undefined") return;
+		const params = new URLSearchParams(window.location.search);
+		const rawStatus = params.get("status");
+		const rawSortKey = params.get("sort");
+		const rawSortDir = params.get("dir");
+		const rawMode = params.get("mode");
+		queueMicrotask(() => {
+			const q = params.get("q");
+			if (q) setQuery(q);
+			if (rawMode && MONITOR_MODE_OPTIONS.some((o) => o.value === rawMode)) {
+				setModeFilter(rawMode as MonitorMode);
+			}
+			if (rawStatus === "active" || rawStatus === "paused" || rawStatus === "all") {
+				setStatusFilter(rawStatus);
+			}
+			if (rawSortKey === "name" || rawSortKey === "schedule") {
+				setSortKey(rawSortKey);
+			}
+			if (rawSortDir === "desc") {
+				setSortDir("desc");
+			}
+			urlHydratedRef.current = true;
+		});
+	}, []);
+
+	useEffect(() => {
+		if (!urlHydratedRef.current || typeof window === "undefined") return;
 		const params = new URLSearchParams();
 		if (query.trim()) params.set("q", query.trim());
 		if (modeFilter !== "all") params.set("mode", modeFilter);
@@ -129,6 +140,7 @@ export default function MonitorsPage() {
 				);
 				if (!cancelled) {
 					setMonitors(list);
+					setError(null);
 					setLastUpdated(new Date());
 				}
 			} catch (e) {

@@ -104,12 +104,7 @@ export default function AlertsPage() {
 			cachedWsUid !== currentAuthUid,
 	);
 	const initialWs = identityChanged ? null : rawInitialWs;
-	const initialParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-	const rawFilter = initialParams?.get("tab");
-	const initialFilter: Filter =
-		rawFilter === "unread" || rawFilter === "noise" || rawFilter === "all"
-			? rawFilter
-			: "all";
+	const initialFilter: Filter = "all";
 	const initialRawAlerts = initialWs
 		? readCache<AlertInboxItem[]>(alertCacheKey(initialWs, initialFilter, PAGE_SIZE))
 		: undefined;
@@ -120,12 +115,6 @@ export default function AlertsPage() {
 		? readCache<Monitor[]>(cacheKeys.monitors(initialWs))?.data
 		: undefined;
 
-	const rawImpact = initialParams?.get("impact");
-	const initialImpact: ImpactFilter =
-		rawImpact === "high" || rawImpact === "medium" || rawImpact === "low" || rawImpact === "all"
-			? rawImpact
-			: "all";
-
 	const [workspaceId, setWorkspaceId] = useState<string | null>(initialWs);
 	const [alerts, setAlerts] = useState<AlertInboxItem[]>(
 		initialRawAlerts ? filterAlertsForTab(initialRawAlerts.data, initialFilter) : [],
@@ -133,14 +122,43 @@ export default function AlertsPage() {
 	const [monitors, setMonitors] = useState<Monitor[]>(initialMonitors ?? []);
 	const [summary, setSummary] = useState<AlertsSummary | null>(initialSummary);
 	const [filter, setFilter] = useState<Filter>(initialFilter);
-	const [query, setQuery] = useState(() => initialParams?.get("q") ?? "");
-	const [monitorFilter, setMonitorFilter] = useState<string>(() => initialParams?.get("monitor") ?? "all");
-	const [impactFilter, setImpactFilter] = useState<ImpactFilter>(initialImpact);
-	const [dateFrom, setDateFrom] = useState(() => initialParams?.get("from") ?? "");
-	const [dateTo, setDateTo] = useState(() => initialParams?.get("to") ?? "");
+	const [query, setQuery] = useState("");
+	const [monitorFilter, setMonitorFilter] = useState<string>("all");
+	const [impactFilter, setImpactFilter] = useState<ImpactFilter>("all");
+	const [dateFrom, setDateFrom] = useState("");
+	const [dateTo, setDateTo] = useState("");
+	const urlHydratedRef = useRef(false);
 
 	useEffect(() => {
-		if (typeof window === "undefined") return;
+		const params = new URLSearchParams(window.location.search);
+		const rawFilter = params.get("tab");
+		const rawImpact = params.get("impact");
+		queueMicrotask(() => {
+			if (rawFilter === "unread" || rawFilter === "noise" || rawFilter === "all") {
+				setFilter(rawFilter);
+			}
+			const q = params.get("q");
+			if (q) setQuery(q);
+			const mon = params.get("monitor");
+			if (mon) setMonitorFilter(mon);
+			if (
+				rawImpact === "high" ||
+				rawImpact === "medium" ||
+				rawImpact === "low" ||
+				rawImpact === "all"
+			) {
+				setImpactFilter(rawImpact);
+			}
+			const from = params.get("from");
+			if (from) setDateFrom(from);
+			const to = params.get("to");
+			if (to) setDateTo(to);
+			urlHydratedRef.current = true;
+		});
+	}, []);
+
+	useEffect(() => {
+		if (!urlHydratedRef.current || typeof window === "undefined") return;
 		const params = new URLSearchParams();
 		if (filter !== "all") params.set("tab", filter);
 		if (query.trim()) params.set("q", query.trim());
@@ -233,6 +251,7 @@ export default function AlertsPage() {
 				setAlertsSync(items);
 				setSummary(sum);
 				setMonitors(mons);
+				setError(null);
 				setLastUpdated(new Date());
 			} catch (e) {
 				if (!cancelled)
@@ -334,19 +353,24 @@ export default function AlertsPage() {
 		if (!workspaceId) return;
 		const prev = alertsRef.current;
 		const prevSummary = summary;
+		let mutated = false;
 		setAlertsSync((list) => list.map((a) => ({ ...a, is_read: true })));
 		setBusy(true);
 		setError(null);
 		try {
+			await Promise.allSettled(Array.from(alertOpQueuesRef.current.values()));
 			const sum = await api.markAllAlertsRead(workspaceId);
+			mutated = true;
 			setSummary(sum);
 			invalidateCachePrefix(`alerts:${workspaceId}:`);
 			invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
 			await load(workspaceId, filter, limit, true);
 			toast.success("Inbox cleared", "All alerts marked as read.");
 		} catch (e) {
-			setAlertsSync(prev);
-			if (prevSummary) setSummary(prevSummary);
+			if (!mutated) {
+				setAlertsSync(prev);
+				if (prevSummary) setSummary(prevSummary);
+			}
 			const msg = e instanceof Error ? e.message : "Failed to mark all read";
 			setError(msg);
 			toast.error("Could not mark all read", msg);
@@ -361,19 +385,23 @@ export default function AlertsPage() {
 			const current = alertsRef.current.find((a) => a.id === alert.id) ?? alert;
 			const prev = alertsRef.current;
 			const nextNoise = !current.is_noise;
+			let mutated = false;
 			setAlertsSync((list) =>
 				list.map((a) => (a.id === alert.id ? { ...a, is_noise: nextNoise } : a)),
 			);
 			setError(null);
 			try {
 				await api.markChangeNoise(workspaceId, alert.id, nextNoise);
+				mutated = true;
 				toast.success(nextNoise ? "Moved to noise" : "Restored to signal", alert.monitor_name);
 				invalidateCachePrefix(`alerts:${workspaceId}:`);
 				invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
 				invalidateCachePrefix(`activity:${workspaceId}:`);
 				await load(workspaceId, filter, limit, true);
 			} catch (e) {
-				setAlertsSync(prev);
+				if (!mutated) {
+					setAlertsSync(prev);
+				}
 				const msg = e instanceof Error ? e.message : "Failed to update noise";
 				setError(msg);
 				toast.error("Could not update alert", msg);

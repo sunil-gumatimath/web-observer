@@ -100,6 +100,16 @@ const QUICK_PROMPTS = [
 ];
 
 export function DiffAiAssistant({ workspaceId, changeId }: DiffAiAssistantProps) {
+  return (
+    <DiffAiAssistantInner
+      key={`${workspaceId}:${changeId}`}
+      workspaceId={workspaceId}
+      changeId={changeId}
+    />
+  );
+}
+
+function DiffAiAssistantInner({ workspaceId, changeId }: DiffAiAssistantProps) {
   const [isOpen, setIsOpen] = useState(true);
   const { copy, label: copyLabel } = useCopyFeedback();
   const [activePrompt, setActivePrompt] = useState<string | null>(null);

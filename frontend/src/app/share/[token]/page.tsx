@@ -7,7 +7,12 @@ import { BrandLogo } from "@/components/brand-logo";
 import { BrandCoverImage, ExpandableDescription } from "@/components/brand-preview";
 import { Badge, Card, ModeBadge, SectionTitle } from "@/components/ui";
 import { api, ApiError } from "@/lib/api";
-import { brandHeroUrl, brandHostname, livePreviewUrl } from "@/lib/brand";
+import {
+  brandHeroUrl,
+  brandHostname,
+  livePreviewUrl,
+  sanitizeExternalBrandUrl,
+} from "@/lib/brand";
 import { parseSummaryParts } from "@/lib/summary";
 import type { PublicShare } from "@/lib/types";
 
@@ -72,7 +77,7 @@ export default function PublicSharePage() {
   const previewCandidates = [
     brandHeroUrl(brand),
     livePreviewUrl(brand),
-    brand?.hero_url || null,
+    sanitizeExternalBrandUrl(brand?.hero_url),
   ];
   const hostname = brandHostname(data.monitor.url);
 

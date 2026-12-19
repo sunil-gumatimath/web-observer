@@ -38,7 +38,11 @@ export function sanitizeExternalBrandUrl(url: string | null | undefined): string
   const trimmed = url.trim();
   if (!trimmed) return null;
   try {
-    const host = new URL(trimmed).hostname.toLowerCase();
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    const host = parsed.hostname.toLowerCase();
     if (DEAD_LOGO_HOSTS.some((dead) => host === dead || host.endsWith(`.${dead}`))) {
       return null;
     }
@@ -62,7 +66,7 @@ export function brandHeroUrl(brand: MonitorBrand | null | undefined): string | n
   if (rehosted) return rehosted;
   // Never prefer an un-rehosted upstream hero_url over our own captured screenshot.
   if (brand?.preview_path) return null;
-  return brand?.hero_url || null;
+  return sanitizeExternalBrandUrl(brand?.hero_url);
 }
 
 /** The brand mark (shown in the header, never used as the banner preview). */

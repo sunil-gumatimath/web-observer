@@ -340,6 +340,15 @@ export function SelectorPicker({
 		};
 	}, [html]);
 
+	const loadSeqRef = useRef(0);
+
+	useEffect(() => {
+		const seqRef = loadSeqRef;
+		return () => {
+			seqRef.current += 1;
+		};
+	}, [open, url]);
+
 	if (!open) return null;
 
 	function clearHover() {
@@ -405,6 +414,7 @@ export function SelectorPicker({
 			setError("Enter the page URL first.");
 			return;
 		}
+		const seq = ++loadSeqRef.current;
 		setLoading(true);
 		setError(null);
 		setPicked(null);
@@ -413,14 +423,16 @@ export function SelectorPicker({
 			const preview = renderWithJs
 				? await api.selectorPreview(ws, candidate, true)
 				: await api.selectorPreview(ws, candidate);
+			if (seq !== loadSeqRef.current) return;
 			setHtml(preview.html);
 			setFinalUrl(preview.final_url);
 			setTruncated(preview.truncated);
 		} catch (err) {
+			if (seq !== loadSeqRef.current) return;
 			setError(err instanceof Error ? err.message : "Failed to load preview");
 			setHtml(null);
 		} finally {
-			setLoading(false);
+			if (seq === loadSeqRef.current) setLoading(false);
 		}
 	}
 

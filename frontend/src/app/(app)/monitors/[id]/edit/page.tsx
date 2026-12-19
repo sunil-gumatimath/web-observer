@@ -219,7 +219,7 @@ export default function EditMonitorPage() {
 							...(!clearStoredHeaders && headers ? { request_headers: headers } : {}),
 						}
 					: mode !== monitor?.mode
-						? { http_method: "GET" as const, request_body: null }
+						? { http_method: "GET" as const, request_body: null, request_headers: {} }
 						: {}),
 				screenshots_enabled: mode === "visual" ? true : screenshotsEnabled,
 				tags: parseTagsInput(tagsRaw),

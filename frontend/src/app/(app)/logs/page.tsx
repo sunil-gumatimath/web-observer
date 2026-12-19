@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useCallback, useEffect, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react";
 import {
 	Badge,
 	Button,
@@ -53,27 +53,45 @@ export default function LogsPage() {
 			)?.data
 		: undefined;
 
-	const initialParams = typeof window !== "undefined" ? new URLSearchParams(window.location.search) : null;
-	const rawOutcome = initialParams?.get("outcome");
-	const initialOutcome: Outcome =
-		rawOutcome === "success" || rawOutcome === "failed" || rawOutcome === "changed" || rawOutcome === "all"
-			? rawOutcome
-			: "all";
-	const parsedLimit = Number(initialParams?.get("limit"));
-	const initialLimit = Number.isFinite(parsedLimit) && parsedLimit >= PAGE_SIZE ? parsedLimit : PAGE_SIZE;
-
 	const [workspaceId, setWorkspaceId] = useState<string | null>(initialWs);
 	const [monitors, setMonitors] = useState<Monitor[]>(initialMonitors ?? []);
 	const [rows, setRows] = useState<MonitorRunLog[]>(initialLogs?.items ?? []);
 	const [total, setTotal] = useState(initialLogs?.total ?? 0);
-	const [outcome, setOutcome] = useState<Outcome>(initialOutcome);
-	const [monitorFilter, setMonitorFilter] = useState<string>(() => initialParams?.get("monitor") ?? "all");
-	const [dateFrom, setDateFrom] = useState(() => initialParams?.get("from") ?? "");
-	const [dateTo, setDateTo] = useState(() => initialParams?.get("to") ?? "");
-	const [limit, setLimit] = useState(initialLimit);
+	const [outcome, setOutcome] = useState<Outcome>("all");
+	const [monitorFilter, setMonitorFilter] = useState<string>("all");
+	const [dateFrom, setDateFrom] = useState("");
+	const [dateTo, setDateTo] = useState("");
+	const [limit, setLimit] = useState(PAGE_SIZE);
+	const urlHydratedRef = useRef(false);
 
 	useEffect(() => {
-		if (typeof window === "undefined") return;
+		const params = new URLSearchParams(window.location.search);
+		const rawOutcome = params.get("outcome");
+		const parsedLimit = Number(params.get("limit"));
+		queueMicrotask(() => {
+			if (
+				rawOutcome === "success" ||
+				rawOutcome === "failed" ||
+				rawOutcome === "changed" ||
+				rawOutcome === "all"
+			) {
+				setOutcome(rawOutcome);
+			}
+			const mon = params.get("monitor");
+			if (mon) setMonitorFilter(mon);
+			const from = params.get("from");
+			if (from) setDateFrom(from);
+			const to = params.get("to");
+			if (to) setDateTo(to);
+			if (Number.isFinite(parsedLimit) && parsedLimit >= PAGE_SIZE) {
+				setLimit(parsedLimit);
+			}
+			urlHydratedRef.current = true;
+		});
+	}, []);
+
+	useEffect(() => {
+		if (!urlHydratedRef.current || typeof window === "undefined") return;
 		const params = new URLSearchParams();
 		if (outcome !== "all") params.set("outcome", outcome);
 		if (monitorFilter !== "all") params.set("monitor", monitorFilter);
@@ -125,6 +143,7 @@ export default function LogsPage() {
 				if (cancelled) return;
 				setRows(page.items);
 				setTotal(page.total);
+				setError(null);
 			} catch (e) {
 				if (!cancelled)
 					setError(e instanceof Error ? e.message : "Failed to load run logs");
@@ -449,7 +468,7 @@ function OutcomeTabs({
 	onChange: (key: Outcome) => void;
 }) {
 	const labels: Record<Outcome, string> = {
-		all: "All" + (total > 0 ? ` · ${total}` : ""),
+		all: "All" + (value === "all" && total > 0 ? ` · ${total}` : ""),
 		success: "Success",
 		failed: "Failed",
 		changed: "Changed",
