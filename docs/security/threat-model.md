@@ -132,6 +132,7 @@ decision is recorded as an ADR.
 - HKDF domain separation for Fernet, API-key HMAC, and token HMAC keys, with dual-read of legacy schemes  
 - Fail-closed production startup guards for `SECRET_KEY` and `INTERNAL_API_TOKEN`, GitHub OAuth credentials, an `https://` `FRONTEND_URL`, `SESSION_COOKIE_SECURE`, `SESSION_TTL_DAYS` (1–90), and a same-origin `GITHUB_REDIRECT_URI`, plus a startup check that no NEXT_PUBLIC_* value equals the internal owner token  
 - Custom monitor `request_headers` are encrypted at rest (`enc:v2:` HKDF Fernet), redacted from all API read/export/audit payloads (`configured_header_names` only), stripped automatically on cross-origin redirects, blocked over plain `http://` when carrying credential headers (`Authorization`, `Cookie`, `Proxy-Authorization`, `X-API-Key`, etc.), rejected on JS/non-HTTP modes, and guarded on cross-origin `PATCH` URL changes; cross-origin and `https://` → `http://` `307`/`308` redirects that would forward `POST` bodies are rejected with `redirect_blocked`  
+- Changing a workspace's BYO `llm_api_base` requires re-supplying `llm_api_key` so an existing encrypted key cannot be redirected to a different endpoint  
 
 Note: the gitleaks allowlist permits paths under `logs/`, `data/`, and `backend/data/`; all three are git-ignored runtime artifacts. Env files are deliberately **not** allowlisted — a staged `.env` must fail the scan.
 

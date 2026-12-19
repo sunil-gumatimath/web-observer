@@ -244,10 +244,9 @@ Full backend variable list: [.env.example](.env.example).
 `frontend/.env.local`:
 
 ```env
-NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8002
-NEXT_PUBLIC_INTERNAL_API_TOKEN=dev-internal-token
 NEXT_PUBLIC_API_BASE_URL=
 API_PROXY_TARGET=http://127.0.0.1:8002
+NEXT_PUBLIC_INTERNAL_API_TOKEN=dev-internal-token
 # Optional: NEXT_PUBLIC_DEV_WORKSPACE_ID=
 # Optional: NEXT_PUBLIC_CF_BEACON_TOKEN=
 # Optional: NEXT_PUBLIC_SCREENSHOT_CDN_URL=https://screenshots.example.com

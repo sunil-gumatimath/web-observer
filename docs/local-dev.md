@@ -173,19 +173,18 @@ Tables are auto-created only when `APP_ENV` is explicitly set to a development/t
 `frontend/.env.local`:
 
 ```env
-NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8002
+NEXT_PUBLIC_API_BASE_URL=
+API_PROXY_TARGET=http://127.0.0.1:8002
 NEXT_PUBLIC_INTERNAL_API_TOKEN=dev-internal-token
 # Optional: preselect a dev/seed workspace in the UI (internal-token mode only)
 # NEXT_PUBLIC_DEV_WORKSPACE_ID=
-GITHUB_CLIENT_ID=<your-client-id>
-GITHUB_CLIENT_SECRET=<your-client-secret>
 # Optional: Cloudflare Web Analytics beacon (empty = beacon never loads)
 # NEXT_PUBLIC_CF_BEACON_TOKEN=
 # Optional: serve screenshots from a public R2 bucket CDN instead of the API proxy
 # NEXT_PUBLIC_SCREENSHOT_CDN_URL=https://screenshots.example.com
 ```
 
-With GitHub OAuth keys set, the app requires **sign-in**; it will not fall back to the internal token for API calls. In Docker (`NODE_ENV=production`), `scripts/docker-up.sh` omits `NEXT_PUBLIC_INTERNAL_API_TOKEN` so signed-in routes always require GitHub OAuth.
+GitHub OAuth credentials (`GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET`) belong in `backend/.env`, not `frontend/.env.local`. With GitHub OAuth keys set, the app requires **sign-in**; it will not fall back to the internal token for API calls. In Docker (`NODE_ENV=production`), `scripts/docker-up.sh` omits `NEXT_PUBLIC_INTERNAL_API_TOKEN` so signed-in routes always require GitHub OAuth.
 
 1. Sign in with GitHub  
 2. Create a monitor  
@@ -218,7 +217,7 @@ Selective highlights, not an API reference — see the OpenAPI UI at `http://127
 | Model catalog | `GET /api/v1/model-catalog` (public list of selectable LLM models by provider) |
 | Usage | `GET /api/v1/workspaces/{id}/usage` (workspace usage snapshot) |
 | Plan limits | `GET /api/v1/billing/plans` (public plan/quota catalog backed by `backend/app/services/plans.py`) |
-| Webhook retry | `POST /api/v1/workspaces/{id}/webhook-deliveries/{delivery_id}/retry` (re-enqueues a failed or pending delivery without resetting its attempt count) |
+| Webhook retry | `POST /api/v1/workspaces/{id}/webhook-deliveries/{delivery_id}/retry` (re-enqueues a failed or pending delivery below the 5-attempt cap without resetting its attempt count; returns `retried: false` once `attempts >= 5`) |
 
 Fetch behavior worth knowing while debugging:
 
@@ -468,7 +467,7 @@ headers:
 | `security_scan` monitor fails immediately | No `CLOUDFLARE_URLSCANNER_TOKEN` / `CLOUDFLARE_ACCOUNT_ID` on the server, the mode errors clearly rather than silently passing. Both are dashboard-only tokens. |
 | Browser check fails but plain HTTP works | `js_required` uses local Playwright only; Browser Rendering failover is disabled until edge Chromium can be constrained to DNS-validated addresses. Check the local Playwright installation and browser-worker logs. |
 | Screenshots 404 on the monitor page | The screenshot is still in the browser queue, the image is only stored once the change is captured. The visual diff slider retries with a cache-buster. Also check `S3_SCREENSHOT_BUCKET` vs `NEXT_PUBLIC_SCREENSHOT_CDN_URL` agree. |
-| Frontend CORS | API allows `localhost:3000` and `127.0.0.1:3000` (dev only, prod uses an explicit allow-list via `CORS_ORIGINS`) |
+| Frontend CORS | Dev defaults to `localhost:3000` and `127.0.0.1:3000`; outside dev, leaving `CORS_ORIGINS` unset trusts only `FRONTEND_URL` (explicit `CORS_ORIGINS` overrides it) |
 
 ---
 
