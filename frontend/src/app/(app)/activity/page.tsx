@@ -77,7 +77,9 @@ export default function ActivityPage() {
           Workspace activity is available to admins and owners.
         </p>
       ) : null}
-      {!loading && canView && workspaceId ? <AuditLogsPanel workspaceId={workspaceId} /> : null}
+      {!loading && canView && workspaceId ? (
+        <AuditLogsPanel key={workspaceId} workspaceId={workspaceId} />
+      ) : null}
     </div>
   );
 }

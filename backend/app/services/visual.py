@@ -7,7 +7,6 @@ import io
 import logging
 import math
 import operator
-import subprocess
 import tempfile
 from dataclasses import dataclass
 from functools import lru_cache
@@ -586,13 +585,13 @@ def _capture_screenshot_subprocess(
             "--full-page" if full_page else "--no-full-page",
         ]
         if clip_selector:
-            args.extend(["--clip-selector", clip_selector])
+            args.append(f"--clip-selector={clip_selector}")
         if wait_selector:
-            args.extend(["--wait-selector", wait_selector])
+            args.append(f"--wait-selector={wait_selector}")
         for sel in (ignore_selectors or [])[:20]:
             cleaned_sel = str(sel or "").strip()
             if cleaned_sel:
-                args.extend(["--ignore-selector", cleaned_sel])
+                args.append(f"--ignore-selector={cleaned_sel}")
         if allow_public_assets:
             args.append("--allow-public-assets")
         if extract_html:
@@ -607,7 +606,6 @@ def _capture_screenshot_subprocess(
             meta_path=meta_path,
             timeout_seconds=timeout_seconds,
             error_prefix="Screenshot",
-            runner=subprocess.run,
         )
         width = int(meta.get("width") or 0)
         height = int(meta.get("height") or 0)

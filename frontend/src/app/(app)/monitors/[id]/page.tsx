@@ -92,16 +92,19 @@ const BRAND_POLL_MAX_TRIES = 10;
 export default function MonitorDetailPage() {
 	return (
 		<Suspense fallback={<Spinner />}>
-			<MonitorDetailInner />
+			<MonitorDetailKeyed />
 		</Suspense>
 	);
 }
 
-function MonitorDetailInner() {
+function MonitorDetailKeyed() {
 	const params = useParams<{ id: string }>();
+	return <MonitorDetailInner key={params.id} monitorId={params.id} />;
+}
+
+function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 	const router = useRouter();
 	const searchParams = useSearchParams();
-	const monitorId = params.id;
 	const isFresh = searchParams.get("fresh") === "1";
 
 	const [workspaceId, setWorkspaceId] = useState<string | null>(null);

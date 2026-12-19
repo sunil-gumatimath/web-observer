@@ -40,6 +40,10 @@ function friendlyRedeemError(err: unknown): string {
 export default function InvitePage() {
   const params = useParams<{ token: string }>();
   const token = params?.token ?? "";
+  return <InvitePageInner key={token} token={token} />;
+}
+
+function InvitePageInner({ token }: { token: string }) {
   const router = useRouter();
   const { isLoaded, isSignedIn, githubOAuthEnabled } = useSession();
   const [preview, setPreview] = useState<InvitePreview | null>(null);

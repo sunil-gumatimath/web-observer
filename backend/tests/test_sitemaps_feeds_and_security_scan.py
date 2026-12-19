@@ -319,6 +319,9 @@ def test_scan_url_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
     ]
 
     class FakeClient:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
         def __enter__(self) -> FakeClient:
             return self
 
@@ -380,6 +383,9 @@ def test_scan_url_enforces_max_response_bytes(monkeypatch: pytest.MonkeyPatch) -
     )
 
     class FakeClient:
+        def __init__(self, **_kwargs: object) -> None:
+            pass
+
         def __enter__(self) -> FakeClient:
             return self
 

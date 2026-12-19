@@ -980,7 +980,9 @@ def test_browser_quota_fallback_does_not_create_receipt_when_over_limit(
             self.receipts: set[str] = set()
 
         def eval(self, *a):
-            raise RuntimeError("NOSCRIPT")
+            from redis.exceptions import ResponseError
+
+            raise ResponseError("NOSCRIPT")
 
         def exists(self, key):
             return 1 if key in self.receipts else 0
@@ -995,6 +997,9 @@ def test_browser_quota_fallback_does_not_create_receipt_when_over_limit(
 
         def expire(self, *a):
             return 1
+
+        def ttl(self, key):
+            return 86_400
 
         def set(self, key, *_a, **_k):
             self.receipts.add(key)

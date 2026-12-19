@@ -38,7 +38,6 @@ function SignInCard() {
       id="main-content"
       className="relative flex min-h-screen flex-col items-center justify-center gap-8 overflow-hidden px-4 py-12"
     >
-      <div className="pointer-events-none absolute inset-0 hero-grid" />
       <div className="relative z-10 text-center">
         <Link
           href="/"

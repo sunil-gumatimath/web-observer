@@ -76,14 +76,21 @@ def resolve_json_path(data: Any, path: str) -> Any:
 
     # Split on . but keep [n] / [-n] / [*] indices with bracket-vs-dot origin
     tokens: list[tuple[str, bool]] = []
+    token_re = re.compile(r"([^\[\]]+)|\[(-?\d+|\*)\]")
     for part in p.split("."):
         # e.g. items[0], items[-1], items[*], or items[0][1]
-        m = re.findall(r"([^\[\]]+)|\[(-?\d+|\*)\]", part)
-        for name, idx in m:
+        pos = 0
+        for m in token_re.finditer(part):
+            if m.start() != pos:
+                raise ExtractionError("selector_not_found", f"Invalid bracket selector in {path}")
+            pos = m.end()
+            name, idx = m.group(1), m.group(2)
             if name:
                 tokens.append((name, False))
-            if idx != "":
+            if idx is not None:
                 tokens.append((idx, idx == "*"))
+        if pos != len(part):
+            raise ExtractionError("selector_not_found", f"Invalid bracket selector in {path}")
 
     return _walk_json_tokens(data, tokens, path)
 

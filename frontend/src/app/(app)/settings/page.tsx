@@ -87,25 +87,8 @@ export default function SettingsPage() {
       .catch(() => { if (!cancelled) setMe(null); });
 
     ensureWorkspace()
-      .then(async (id) => {
-        if (cancelled) return;
-        setWorkspaceId(id);
-        const [wsRes, settingsRes] = await Promise.allSettled([
-          fetchCached(cacheKeys.workspace(id), () => api.getWorkspace(id), { maxAgeMs: 5_000 }),
-          fetchCached(cacheKeys.workspaceSettings(id), () => api.getWorkspaceSettings(id), { maxAgeMs: 5_000 }),
-        ]);
-        if (cancelled) return;
-        if (wsRes.status === "fulfilled") {
-          const ws = wsRes.value;
-          setDigestCadence(ws.digest_cadence || "none");
-          setDigestHour(ws.digest_hour_utc ?? 14);
-          setAiEnabled(ws.ai_summaries_enabled !== false);
-        }
-        if (settingsRes.status === "fulfilled") {
-          setKeySettings(settingsRes.value);
-        } else {
-          setKeySettings(null);
-        }
+      .then((id) => {
+        if (!cancelled) setWorkspaceId(id);
       })
       .catch(() => {
         /* keep stored id */
@@ -114,6 +97,37 @@ export default function SettingsPage() {
       cancelled = true;
     };
   }, []);
+
+  useEffect(() => {
+    if (!workspaceId) return;
+    let cancelled = false;
+    Promise.allSettled([
+      fetchCached(cacheKeys.workspace(workspaceId), () => api.getWorkspace(workspaceId), {
+        maxAgeMs: 5_000,
+      }),
+      fetchCached(
+        cacheKeys.workspaceSettings(workspaceId),
+        () => api.getWorkspaceSettings(workspaceId),
+        { maxAgeMs: 5_000 },
+      ),
+    ]).then(([wsRes, settingsRes]) => {
+      if (cancelled) return;
+      if (wsRes.status === "fulfilled") {
+        const ws = wsRes.value;
+        setDigestCadence(ws.digest_cadence || "none");
+        setDigestHour(ws.digest_hour_utc ?? 14);
+        setAiEnabled(ws.ai_summaries_enabled !== false);
+      }
+      if (settingsRes.status === "fulfilled") {
+        setKeySettings(settingsRes.value);
+      } else {
+        setKeySettings(null);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceId]);
 
   async function seed() {
     setError(null);
@@ -245,28 +259,28 @@ export default function SettingsPage() {
 
         <section className="space-y-3">
           <SectionTitle>AI and email providers</SectionTitle>
-          <WorkspaceKeys workspaceId={workspaceId} />
+          <WorkspaceKeys key={workspaceId} workspaceId={workspaceId} />
         </section>
 
         {workspaceId ? (
           <section className="space-y-3">
             <SectionTitle>Notifications</SectionTitle>
-            <NotificationChannelsPanel workspaceId={workspaceId} />
+            <NotificationChannelsPanel key={workspaceId} workspaceId={workspaceId} />
           </section>
         ) : null}
 
         {workspaceId ? (
           <section className="space-y-3">
             <SectionTitle>Team access</SectionTitle>
-            <TeamInvites workspaceId={workspaceId} />
-            <WorkspaceMembers workspaceId={workspaceId} />
+            <TeamInvites key={workspaceId} workspaceId={workspaceId} />
+            <WorkspaceMembers key={workspaceId} workspaceId={workspaceId} />
           </section>
         ) : null}
 
         {workspaceId ? (
           <section className="space-y-3">
             <SectionTitle>Integrations</SectionTitle>
-            <EnterprisePanel workspaceId={workspaceId} />
+            <EnterprisePanel key={workspaceId} workspaceId={workspaceId} />
           </section>
         ) : null}
 
@@ -508,8 +522,12 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
     setRetryingId(deliveryId);
     setErr(null);
     try {
-      await api.retryWebhookDelivery(workspaceId, deliveryId);
-      toast.success("Webhook delivery re-enqueued");
+      const res = await api.retryWebhookDelivery(workspaceId, deliveryId);
+      if (res.retried) {
+        toast.success("Webhook delivery re-enqueued");
+      } else {
+        setErr(res.message || "Delivery is not retryable");
+      }
       await loadDeliveries(true);
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Retry failed");

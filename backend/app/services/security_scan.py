@@ -36,6 +36,20 @@ _SUBMIT_TIMEOUT_SECONDS = 20.0
 # run_http_check has a 120s time_limit. Worst case is submit (20s) + polling
 # plus one in-flight result GET (20s), so cap polling well below 120s.
 _MAX_POLL_SECONDS = 75.0
+_MAX_SCAN_JSON_BYTES = 10_000_000
+
+
+def _read_bounded_json(response: httpx.Response, *, max_bytes: int, context: str) -> Any:
+    if isinstance(response, httpx.Response):
+        cl = response.headers.get("content-length")
+        if cl and cl.isdigit() and int(cl) > max_bytes:
+            raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
+        if len(response.content) > max_bytes:
+            raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
+    try:
+        return response.json()
+    except Exception as exc:  # noqa: BLE001
+        raise UrlScannerError("scan_error", f"URL Scanner {context} returned invalid JSON") from exc
 
 
 def _sort_key(value: str) -> str:
@@ -140,7 +154,7 @@ def _submit_scan(
             "scan_error",
             f"URL Scanner submit returned {response.status_code}: {response.text[:200]}",
         )
-    payload = response.json()
+    payload = _read_bounded_json(response, max_bytes=_MAX_SCAN_JSON_BYTES, context="submit")
     scan_uuid = str((payload or {}).get("uuid") or "").strip()
     if not scan_uuid:
         raise UrlScannerError("scan_error", "URL Scanner submit returned no scan id")
@@ -179,8 +193,8 @@ def _poll_result(
             # Per Cloudflare's docs the result endpoint answers 404 while the
             # scan runs and 200 once it is done. A status field is optional,
             # so only honour it when present, case-insensitively.
-            result = response.json()
-            task = result.get("task") or {}
+            result = _read_bounded_json(response, max_bytes=_MAX_SCAN_JSON_BYTES, context="result")
+            task = (result or {}).get("task") or {}
             status = str(task.get("status") or "").lower()
             if status in ("failed", "aborted", "rejected", "error"):
                 # A distinct code so run history can tell "the Scanner refused
@@ -249,7 +263,7 @@ def scan_url(
 
     started = time.perf_counter()
     try:
-        with httpx.Client() as client:
+        with httpx.Client(trust_env=False) as client:
             scan_uuid = _submit_scan(client, account_id, token, validated.url)
             result = _poll_result(
                 client,

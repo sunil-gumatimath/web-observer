@@ -166,6 +166,7 @@ export default function DashboardPage() {
           setUsage(u);
           setAlerts(a);
           setChannels(c);
+          setError(null);
           setLastUpdated(new Date());
           setLoading(false);
         }

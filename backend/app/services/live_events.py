@@ -37,7 +37,6 @@ __all__ = [
     "channel_for",
     "install_orm_hooks",
     "publish_monitor_event",
-    "reset_caches",
 ]
 
 CHANNEL_PREFIX = "wo:live:monitor:"
@@ -79,21 +78,6 @@ def _candidate_urls() -> list[str]:
 
 def channel_for(monitor_id: uuid.UUID | str) -> str:
     return f"{CHANNEL_PREFIX}{monitor_id}"
-
-
-def reset_caches() -> None:
-    """Drop cached clients/URLs and re-arm the circuit breaker.
-
-    Test helper: this module keeps process-global state (the shared publisher
-    client, the circuit-breaker deadline and the remembered loopback URL) that
-    would otherwise leak between test cases.
-    """
-    global _sync_client, _sync_client_built, _sync_unavailable_until, _async_url_override
-    with _sync_lock:
-        _sync_client = None
-        _sync_client_built = False
-        _sync_unavailable_until = 0.0
-        _async_url_override = None
 
 
 def _get_sync_client() -> Any:

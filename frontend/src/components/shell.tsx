@@ -235,10 +235,14 @@ function WorkspaceSwitcher({ className }: { className?: string }) {
 
 export function AppShell({ children }: { children: ReactNode }) {
 	const pathname = usePathname() || "";
+	const { isLoaded, isSignedIn } = useSession();
 	const [open, setOpen] = useState(false);
 	const [canViewActivity, setCanViewActivity] = useState(false);
 
 	useEffect(() => {
+		if (!isLoaded || !isSignedIn) {
+			return;
+		}
 		let cancelled = false;
 		async function checkActivityAccess() {
 			try {
@@ -264,9 +268,11 @@ export function AppShell({ children }: { children: ReactNode }) {
 		return () => {
 			cancelled = true;
 		};
-	}, []);
+	}, [isLoaded, isSignedIn]);
 
-	const visibleNav = nav.filter((item) => item.href !== "/activity" || canViewActivity);
+	const visibleNav = nav.filter(
+		(item) => item.href !== "/activity" || (isSignedIn && canViewActivity),
+	);
 
 
 	// Close the mobile menu on route change and on Escape.

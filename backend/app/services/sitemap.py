@@ -98,8 +98,8 @@ def _read_sitemap_document(
 
 
 def _parse_sitemap_xml_with_root(text: str) -> tuple[str | None, list[str]]:
-    lowered_head = (text or "")[:16384].lower()
-    if "<!doctype" in lowered_head or "<!entity" in lowered_head:
+    lowered = (text or "").lower()
+    if "<!doctype" in lowered or "<!entity" in lowered:
         raise SitemapError("invalid_xml", "Sitemap XML DTD/entity declarations are not allowed")
     try:
         root = ET.fromstring(text)
@@ -199,7 +199,6 @@ def discover_sitemap_urls(
     max_urls: int = 500,
     max_depth: int = 3,
     total_timeout_seconds: float | None = 60.0,
-    _depth: int = 0,
     _seen: set[str] | None = None,
 ) -> list[str]:
     """Discover page URLs from a site's sitemap.
@@ -274,7 +273,7 @@ def discover_sitemap_urls(
         root_tag, locs = doc
         if root_tag == "sitemapindex":
             if locs:
-                child_sitemaps.extend((child, _depth + 1) for child in locs)
+                child_sitemaps.extend((child, 1) for child in locs)
             else:
                 empty_index_documents += 1
             return
@@ -448,6 +447,12 @@ def sitemap_monitor_urls(
             raise
         if not context_dev.is_configured():
             raise
+        from app.security.ssrf import SSRFError, validate_url_for_fetch
+
+        try:
+            validate_url_for_fetch(base_url, resolve_dns=True)
+        except SSRFError as ssrf_exc:
+            raise SitemapError(ssrf_exc.code, str(ssrf_exc)) from ssrf_exc
         settings = get_settings()
         timeout = timeout_seconds or settings.default_timeout_seconds
         try:
@@ -496,7 +501,4 @@ def name_from_url(url: str) -> str:
         return p.netloc or url
     # Use the last meaningful path segment as the name.
     segment = path.split("/")[-1]
-    segment = segment.split("?")[0]
-    if not segment:
-        segment = path.split("/")[-2]
     return f"{p.netloc} · {segment}" if segment else (p.netloc or url)

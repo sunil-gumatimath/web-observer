@@ -279,7 +279,6 @@ def purge_expired_snapshots(
                 if created_at is None or created_at >= object_cutoff:
                     logger.info("retention_keep_referenced_snapshot snapshot_id=%s", snap.id)
                     continue
-                referenced_cleared = True
             else:
                 purged.append(snap)
 
@@ -305,10 +304,12 @@ def purge_expired_snapshots(
                 objects_deleted += 1
                 if clear_keys:
                     snap.raw_object_key = None
+                    referenced_cleared = True
             if text_key and text_key in deleted_ok:
                 objects_deleted += 1
                 if clear_keys:
                     snap.text_object_key = None
+                    referenced_cleared = True
             for shot_key in shot_keys:
                 if shot_key in deleted_ok:
                     objects_deleted += 1
@@ -380,9 +381,6 @@ def purge_expired_snapshots(
             if run_screenshot_keys:
                 deleted_run_ok = _delete_objects_batch(run_screenshot_keys)
                 objects_deleted += sum(1 for k in run_screenshot_keys if k in deleted_run_ok)
-
-            if not old_run_ids:
-                break
 
             for i in range(0, len(old_run_ids), _IN_CHUNK_SIZE):
                 batch_run_ids = old_run_ids[i : i + _IN_CHUNK_SIZE]

@@ -126,6 +126,7 @@ def fetch_product_price_with_provider(monitor: Monitor, *, fallback_fetch) -> Fe
     has_price_scope = bool((monitor.css_selector or "").strip()) or bool(monitor.ignore_selectors)
     track_stock = bool((getattr(monitor, "alert_config", None) or {}).get("track_stock"))
     uses_custom_request = monitor_uses_custom_request(monitor)
+    provider_failed = False
     if (
         context_dev.is_configured()
         and not has_price_scope
@@ -154,12 +155,18 @@ def fetch_product_price_with_provider(monitor: Monitor, *, fallback_fetch) -> Fe
                 latency_ms=round((time.perf_counter() - started) * 1000),
             )
         except Exception as exc:  # noqa: BLE001 - provider is best-effort
+            provider_failed = True
             logger.warning(
                 "product_price_provider_failed monitor_id=%s error=%s; fetching page locally",
                 monitor.id,
                 exc,
             )
-    return fallback_fetch()
+    result = fallback_fetch()
+    if provider_failed:
+        from dataclasses import replace
+
+        return replace(result, price_provider_failed=True)
+    return result
 
 
 @dramatiq.actor(queue_name="http_checks", max_retries=3, time_limit=120_000)

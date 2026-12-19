@@ -218,8 +218,10 @@ class Settings(BaseSettings):
         import re
 
         raw = (self.cors_origins or "").strip()
-        origins = [o.strip() for o in re.split(r"[,\s]+", raw) if o.strip()] if raw else []
         frontend = (self.frontend_url or "").strip()
+        if "cors_origins" not in self.model_fields_set and not self.is_development and frontend:
+            return [frontend]
+        origins = [o.strip() for o in re.split(r"[,\s]+", raw) if o.strip()] if raw else []
         if frontend and frontend not in origins:
             origins.append(frontend)
         return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]

@@ -220,8 +220,18 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         return
     endpoint = db.get(WebhookEndpoint, delivery.endpoint_id)
     if endpoint is None or not endpoint.enabled:
-        delivery.status = "failed"
-        delivery.last_error = "endpoint missing/disabled"
+        db.execute(
+            sa_update(WebhookDelivery)
+            .where(
+                WebhookDelivery.id == delivery.id,
+                WebhookDelivery.status == "pending",
+            )
+            .values(
+                status="failed",
+                last_error="endpoint missing/disabled",
+                updated_at=datetime.now(UTC),
+            )
+        )
         db.commit()
         return
 
@@ -371,6 +381,10 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
     except Retry:
         raise
     except Exception as exc:  # noqa: BLE001
+        try:
+            db.rollback()
+        except Exception:  # noqa: BLE001
+            pass
         next_status = "pending" if claimed_attempts < 5 else "failed"
         won = _finish_delivery(
             status=next_status,

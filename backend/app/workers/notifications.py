@@ -193,7 +193,7 @@ def deliver_outbox_message(outbox_id: str) -> None:
             else:
                 body_lines.append("")
                 body_lines.append("*Diff (truncated):*")
-                body_lines.append(f"```{str(diff)[:2500]}```")
+                body_lines.append(f"```{_neutralize_code_fence(str(diff)[:2500])}```")
         screenshot_ref, screenshot_url = _resolve_screenshot_ref(payload)
         if screenshot_ref:
             body_lines.append(f"*Screenshot:* {screenshot_ref}")
@@ -278,9 +278,15 @@ def deliver_outbox_message(outbox_id: str) -> None:
                 "notification_sent outbox_id=%s type=%s to=%s",
                 outbox_id,
                 channel_type,
-                to_addr[:80],
+                _safe_log_target(channel_type, to_addr),
             )
         except Exception as exc:  # noqa: BLE001
+            # A failed db.commit() above leaves the session in PendingRollback;
+            # roll back first so the failure-state UPDATE can execute cleanly.
+            try:
+                db.rollback()
+            except Exception:  # noqa: BLE001
+                pass
             # Exhausted attempts (counted by the claim above plus dramatiq's
             # own retries) become terminal: no more re-entering, the row parks
             # in FAILED for visibility. Keep raising to dramatiq until the cap.
@@ -476,8 +482,26 @@ def _pinned_post(url: str, payload: dict, *, timeout: float = 30.0) -> httpx.Res
         raise ValueError(f"Blocked webhook address: {exc}") from exc
 
 
+def _safe_log_target(channel_type: str, address: str) -> str:
+    if channel_type in ("slack", "discord"):
+        from urllib.parse import urlparse
+
+        host = (urlparse(address).hostname or "").strip()
+        return f"webhook://{host or 'redacted'}"
+    return address[:80]
+
+
+def _escape_slack_mrkdwn(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def _neutralize_code_fence(text: str) -> str:
+    return text.replace("```", "`\u200b``")
+
+
 def _send_slack(webhook_url: str, title: str, body: str, screenshot_url: str | None = None) -> str:
     """Post a Block Kit message to a Slack incoming webhook."""
+    safe_body = _escape_slack_mrkdwn(body[:2900])
     blocks: list[dict] = [
         {
             "type": "header",
@@ -485,7 +509,7 @@ def _send_slack(webhook_url: str, title: str, body: str, screenshot_url: str | N
         },
         {
             "type": "section",
-            "text": {"type": "mrkdwn", "text": body[:2900]},
+            "text": {"type": "mrkdwn", "text": safe_body},
         },
     ]
     if screenshot_url and screenshot_url.startswith("https://"):
@@ -508,7 +532,7 @@ def _send_slack(webhook_url: str, title: str, body: str, screenshot_url: str | N
         }
     )
     payload = {
-        "text": f"{title}\n{body[:500]}",  # notification fallback
+        "text": _escape_slack_mrkdwn(f"{title}\n{body[:500]}"),  # notification fallback
         "blocks": blocks,
     }
     resp = _pinned_post(webhook_url, payload)
@@ -519,7 +543,9 @@ def _send_slack(webhook_url: str, title: str, body: str, screenshot_url: str | N
 def _send_discord(
     webhook_url: str, title: str, body: str, screenshot_url: str | None = None
 ) -> str:
-    content = f"**{title}**\n```\n{body[:1800]}\n```"
+    safe_title = title.replace("\r", " ").replace("\n", " ").replace("`", "'")
+    safe_body = _neutralize_code_fence(body[:1800])
+    content = f"**{safe_title}**\n```\n{safe_body}\n```"
     payload: dict = {"content": content}
     if screenshot_url and screenshot_url.startswith("https://"):
         payload["embeds"] = [{"image": {"url": screenshot_url}}]
