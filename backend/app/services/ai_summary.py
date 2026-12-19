@@ -1077,9 +1077,6 @@ def _request_chat_with_failover(
                     exc,
                 )
                 last_exc = exc
-                if _is_auth_error(exc) or (first_exc is not None and _is_auth_error(first_exc)):
-                    logger.warning("llm_failover_abort_auth model=%s", model_candidate)
-                    raise
                 break
             try:
                 data = resp.json()
@@ -1384,12 +1381,6 @@ def enrich_change(
             if subq_decision.confidence is not None:
                 confidence = subq_decision.confidence
             tokens += subq_decision.tokens_used
-        # When triaged as noise, prefix summary with reason for inbox visibility,
-        # unless model already included it.
-        if is_noise and noise_reason:
-            # Keep original LLM summary but store noise reason separately;
-            # pipeline will format display.
-            pass
         # The stored summary is the model's own text. The title and the impact
         # live in their own columns (change_events.title / .impact) — baking
         # them into the blob duplicated the data and forced every consumer

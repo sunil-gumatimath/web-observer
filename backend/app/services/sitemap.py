@@ -199,7 +199,6 @@ def discover_sitemap_urls(
     max_urls: int = 500,
     max_depth: int = 3,
     total_timeout_seconds: float | None = 60.0,
-    _depth: int = 0,
     _seen: set[str] | None = None,
 ) -> list[str]:
     """Discover page URLs from a site's sitemap.
@@ -274,7 +273,7 @@ def discover_sitemap_urls(
         root_tag, locs = doc
         if root_tag == "sitemapindex":
             if locs:
-                child_sitemaps.extend((child, _depth + 1) for child in locs)
+                child_sitemaps.extend((child, 1) for child in locs)
             else:
                 empty_index_documents += 1
             return
@@ -496,7 +495,4 @@ def name_from_url(url: str) -> str:
         return p.netloc or url
     # Use the last meaningful path segment as the name.
     segment = path.split("/")[-1]
-    segment = segment.split("?")[0]
-    if not segment:
-        segment = path.split("/")[-2]
     return f"{p.netloc} · {segment}" if segment else (p.netloc or url)
