@@ -238,16 +238,21 @@ def import_monitors(
                 return u, str(exc)
 
         deadline = _time.monotonic() + 30.0
-        with ThreadPoolExecutor(max_workers=min(16, len(candidate_urls))) as pool:
+        pool = ThreadPoolExecutor(max_workers=min(16, len(candidate_urls)))
+        timed_out = False
+        try:
             futures = {pool.submit(_check_url, u): u for u in candidate_urls}
             for fut in as_completed(futures):
                 if _time.monotonic() > deadline:
+                    timed_out = True
                     break
                 try:
                     u, err = fut.result(timeout=max(0.1, deadline - _time.monotonic()))
                     url_validation_cache[u] = err
                 except Exception:  # noqa: BLE001
                     url_validation_cache[futures[fut]] = "dns_error: DNS validation timed out"
+        finally:
+            pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
     pending_versions: list[MonitorConfigVersion] = []
     for idx, raw in enumerate(rows):

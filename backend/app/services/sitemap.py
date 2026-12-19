@@ -98,8 +98,8 @@ def _read_sitemap_document(
 
 
 def _parse_sitemap_xml_with_root(text: str) -> tuple[str | None, list[str]]:
-    lowered_head = (text or "")[:16384].lower()
-    if "<!doctype" in lowered_head or "<!entity" in lowered_head:
+    lowered = (text or "").lower()
+    if "<!doctype" in lowered or "<!entity" in lowered:
         raise SitemapError("invalid_xml", "Sitemap XML DTD/entity declarations are not allowed")
     try:
         root = ET.fromstring(text)

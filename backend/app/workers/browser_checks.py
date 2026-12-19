@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING
 
 import dramatiq
-from redis.exceptions import RedisError
+from redis.exceptions import RedisError, ResponseError
 
 from app.config import get_settings
 from app.db import SessionLocal
@@ -92,7 +92,7 @@ def run_browser_check(run_id: str) -> None:
             r = _redis()
             try:
                 cur = int(str(r.eval(lua, 2, bkey, rkey, "86400", str(limit))))
-            except Exception:
+            except ResponseError:
                 # NOTE: keep boolean operators out of this handler — the
                 # no-boolean-in-except lint scans the entire except subtree.
                 used_lua = False
@@ -103,6 +103,10 @@ def run_browser_check(run_id: str) -> None:
                 cur = int(str(fallback)) if fallback else 1
                 if cur == 1:
                     r.expire(bkey, 86_400)
+                if cur > 1:
+                    ttl = int(str(r.ttl(bkey)))
+                    if ttl < 0:
+                        r.expire(bkey, 86_400)
                 if cur <= limit:
                     r.set(rkey, "1", ex=86_400)
         except RedisError as exc:
@@ -180,12 +184,27 @@ def run_browser_check(run_id: str) -> None:
                 if getattr(capture, "status_code", 200) < 400:
                     try:
                         from app.services.storage import put_bytes
-
-                        put_bytes(
-                            key=f"screenshots/{monitor.id}/{run_id}.png",
-                            data=capture.png_bytes,
-                            content_type="image/png",
+                        from app.services.visual import (
+                            MAX_SCREENSHOT_BYTES,
+                            encode_bounded_screenshot,
                         )
+
+                        encoded = encode_bounded_screenshot(capture.png_bytes)
+                        if encoded is None:
+                            logger.info(
+                                "visual_screenshot_skipped_too_large monitor_id=%s run_id=%s raw_bytes=%s limit=%s",
+                                monitor.id,
+                                run_id,
+                                len(capture.png_bytes),
+                                MAX_SCREENSHOT_BYTES,
+                            )
+                        else:
+                            shot_data, shot_content_type = encoded
+                            put_bytes(
+                                key=f"screenshots/{monitor.id}/{run_id}.png",
+                                data=shot_data,
+                                content_type=shot_content_type,
+                            )
                     except Exception as s_exc:
                         logger.debug("visual_screenshot_path_save_failed error=%s", s_exc)
 

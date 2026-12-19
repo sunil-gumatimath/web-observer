@@ -385,6 +385,7 @@ def get_current_principal(
                 raise HTTPException(status_code=401, detail="Invalid API key")
             key_row, ws, user = found
             key_id = key_row.id
+            principal = _principal_from_api_key(key_row, ws, user, include_user=True)
             try:
                 db.rollback()
             except Exception:  # noqa: BLE001 - rollback is best-effort cleanup
@@ -394,7 +395,6 @@ def get_current_principal(
             ):
                 background_tasks.add_task(_touch_api_key_last_used, key_id)
                 request.state._api_key_touched = True
-            principal = _principal_from_api_key(key_row, ws, user, include_user=True)
             request.state.auth_principal = principal
             return principal
 

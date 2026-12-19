@@ -134,6 +134,7 @@ def extract_normalized(
             and not has_price_scope
             and not track_stock
             and not uses_custom_request
+            and not getattr(result, "price_provider_failed", False)
         ):
             try:
                 return (

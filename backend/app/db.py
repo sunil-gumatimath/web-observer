@@ -24,8 +24,10 @@ def _connect_args(database_url: str) -> dict:
     * TCP keepalives prevent NAT/serverless poolers (Neon) from silently
       dropping idle TLS sockets mid-wait (`SSL error: unexpected eof while reading`).
     """
-    args: dict = {"connect_timeout": 10, "prepare_threshold": 0}
     lowered = (database_url or "").lower()
+    if lowered.startswith("sqlite"):
+        return {}
+    args: dict = {"connect_timeout": 10, "prepare_threshold": 0}
     host = ""
     try:
         from sqlalchemy.engine import make_url
@@ -36,7 +38,7 @@ def _connect_args(database_url: str) -> dict:
         host = ""
     local_hosts = ("localhost", "127.0.0.1", "::1")
 
-    if host not in local_hosts and "is_local" not in lowered:
+    if host not in local_hosts:
         if "sslmode=" not in lowered:
             args["sslmode"] = "require"
         if lowered.startswith("postgresql"):

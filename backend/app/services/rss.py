@@ -101,8 +101,8 @@ def extract_rss_items(text: str, *, include_identity: bool = False) -> list[str]
     # XML prolog like encoding="ISO-8859-1" is not re-applied to UTF-8 bytes).
     if text.startswith("\ufeff"):
         text = text[1:]
-    head_lower = text[:16384].lower()
-    if "<!doctype" in head_lower or "<!entity" in head_lower:
+    text_lower = text.lower()
+    if "<!doctype" in text_lower or "<!entity" in text_lower:
         raise ExtractionError(
             "extraction_failed", "RSS/Atom XML must not contain DTD or ENTITY declarations"
         )

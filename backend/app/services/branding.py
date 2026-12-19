@@ -383,8 +383,8 @@ def _parse_feed_brand_meta(xml_text: str, final_url: str) -> tuple[BrandMeta, st
     meta = BrandMeta()
     site_url: str | None = None
     raw_xml = (xml_text or "").strip()
-    head_lower = raw_xml[:16384].lower()
-    if "<!doctype" in head_lower or "<!entity" in head_lower:
+    raw_lower = raw_xml.lower()
+    if "<!doctype" in raw_lower or "<!entity" in raw_lower:
         return meta, None
     try:
         root = ET.fromstring(raw_xml)
@@ -663,8 +663,7 @@ def _is_usable_hero_image(data: bytes) -> bool:
     except Exception as exc:  # noqa: BLE001
         if exc.__class__.__name__ == "DecompressionBombError":
             return False
-        # Synthetic non-image bytes in unit tests fall through here.
-        return True
+        return False
 
 
 def _download_image(url: str, *, max_bytes: int = MAX_IMAGE_BYTES) -> bytes | None:

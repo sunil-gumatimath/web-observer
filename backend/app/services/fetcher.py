@@ -125,6 +125,9 @@ class FetchResult:
     # Set only when a page was fetched by the optional Context.dev fallback.
     # The pipeline consumes it verbatim instead of re-converting Markdown.
     provider_markdown: str | None = None
+    # Set when the worker already attempted Context.dev product_price and fell
+    # back locally so the pipeline does not call the paid provider a second time.
+    price_provider_failed: bool = False
 
 
 @contextmanager
