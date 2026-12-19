@@ -139,7 +139,6 @@ async function fetchCore<T>(
     init?: RequestInit;
     authenticated?: boolean;
     asBlob?: boolean;
-    preserveRawBody?: boolean;
   },
 ): Promise<T> {
   const { init, authenticated = true, asBlob = false } = opts ?? {};
@@ -291,11 +290,6 @@ function runLogQuery(opts?: RunLogFilters, format?: ExportFormat): string {
 
 export const api = {
   health: () => publicGet<{ status: string; version: string }>("/health"),
-
-  authStatus: () =>
-    fetchCore<AuthStatusResponse>("/api/v1/auth/status", {
-      authenticated: false,
-    }),
 
   logout: () =>
     fetchCore<{ status: string }>("/api/v1/auth/logout", {

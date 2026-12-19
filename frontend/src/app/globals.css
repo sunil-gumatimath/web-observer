@@ -147,7 +147,6 @@
   --nav-active-bg: var(--surface-2);
   --nav-active-text: var(--ink);
   --nav-active-ring: var(--hairline-strong);
-  --hero-grid: transparent;
   --diff-bg: var(--surface-1);
   --diff-text: var(--ink-muted);
 }
