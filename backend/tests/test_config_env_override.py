@@ -91,6 +91,9 @@ def test_non_ascii_public_variable_does_not_crash_the_guard(monkeypatch) -> None
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "stable-test-secret-key-1234567890")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "owner-secret-token-9876543210abcdef")
+    monkeypatch.setenv("FRONTEND_URL", "https://app.example.com")
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "gh-id")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "gh-secret")
     monkeypatch.setenv("NEXT_PUBLIC_SITE_NAME", "Café — Observateur")
     get_settings.cache_clear()
     try:

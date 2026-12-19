@@ -4,6 +4,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.auth import (
@@ -14,8 +15,10 @@ from app.auth import (
     require_role,
     require_workspace_member,
 )
+from app.config import get_settings
 from app.db import get_db
 from app.models import (
+    User,
     Workspace,
     WorkspaceMember,
 )
@@ -72,6 +75,25 @@ def create_workspace(body: WorkspaceCreate, principal: HumanPrincipal, db: Db) -
 
     if principal.user is None:
         raise HTTPException(status_code=401, detail="Unauthenticated")
+
+    cap = get_settings().max_workspaces_per_user
+    if cap > 0:
+        # Serialize concurrent creates for this user, so two requests cannot
+        # both pass the count below.
+        db.scalar(select(User.id).where(User.id == principal.user.id).with_for_update())
+        owned = (
+            db.scalar(
+                select(func.count())
+                .select_from(WorkspaceMember)
+                .where(WorkspaceMember.user_id == principal.user.id)
+            )
+            or 0
+        )
+        if owned >= cap:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Workspace limit reached ({cap}). Leave or delete a workspace first.",
+            )
 
     workspace = Workspace(name=body.name)
     db.add(workspace)

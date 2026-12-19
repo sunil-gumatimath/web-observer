@@ -293,6 +293,9 @@ def test_migrate_main_respects_skip_migrations_flag(monkeypatch, tmp_path) -> No
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token-0123456789abcdef")
+    monkeypatch.setenv("FRONTEND_URL", "https://app.example.com")
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "gh-id")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "gh-secret")
     monkeypatch.setenv("WEB_OBSERVER_SKIP_MIGRATIONS", "true")
     called: list[bool] = []
     monkeypatch.setattr(migrate, "run_migrations", lambda **_kw: called.append(True) or True)
@@ -319,6 +322,9 @@ def test_migrate_handles_percent_encoded_database_password(monkeypatch, tmp_path
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token-0123456789abcdef")
+    monkeypatch.setenv("FRONTEND_URL", "https://app.example.com")
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "gh-id")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "gh-secret")
     monkeypatch.setenv("DATABASE_URL", encoded_url)
     get_settings.cache_clear()
 
@@ -374,6 +380,9 @@ def test_migrate_main_redacts_database_credentials_on_failure(
     monkeypatch.setenv("APP_ENV", "production")
     monkeypatch.setenv("SECRET_KEY", "test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
     monkeypatch.setenv("INTERNAL_API_TOKEN", "prod-internal-token-0123456789abcdef")
+    monkeypatch.setenv("FRONTEND_URL", "https://app.example.com")
+    monkeypatch.setenv("GITHUB_CLIENT_ID", "gh-id")
+    monkeypatch.setenv("GITHUB_CLIENT_SECRET", "gh-secret")
     monkeypatch.setenv(
         "DATABASE_URL",
         "postgresql+psycopg://dbuser:super%40secret@db.example.com:5432/app",

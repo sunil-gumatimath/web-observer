@@ -267,7 +267,7 @@ def test_redeem_invite_existing_member_does_not_consume_use() -> None:
     invite = SimpleNamespace(
         workspace_id=ws_id,
         role="member",
-        expires_at=None,
+        expires_at=datetime.now(UTC) + timedelta(days=1),
         use_count=0,
         max_uses=1,
     )
@@ -355,6 +355,10 @@ def test_upsert_github_user_recovers_from_integrity_error() -> None:
             self.calls += 1
             # First two calls (by github_user_id, by email) see nothing; after IntegrityError, return winner
             return None if self.calls <= 2 else winner
+
+        def scalars(self, stmt):
+            self.calls += 1
+            return SimpleNamespace(all=lambda: [] if self.calls <= 2 else [winner])
 
         def add(self, obj):
             return None

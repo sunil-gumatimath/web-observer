@@ -54,6 +54,8 @@ alembic upgrade head
 
 Revision `031_github_oauth_sessions` replaces `users.clerk_user_id` with `github_user_id`, `github_login`, and `avatar_url`, and adds the `user_sessions` table. Existing `users` rows are automatically linked the first time their owner signs in with a matching **verified** GitHub email.
 
+Revision `033_normalize_user_emails` lowercases stored emails so linking is case-insensitive; rows whose lowercased email would collide with another user are skipped for manual resolution. Recovery path for stranded accounts: `POST /api/v1/internal/users/relink?from_user_id=<old>&to_user_id=<new>` (internal token) moves the old account's workspace memberships to the current one, keeping the higher role on conflicts and revoking the old account's sessions.
+
 ## 5. Auth Endpoints
 
 | Method | Path | Purpose |

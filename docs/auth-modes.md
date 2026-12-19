@@ -8,7 +8,7 @@ integrations.
 
 | Mode | Credential | Header / Cookie | Notes |
 |---|---|---|---|
-| **Dev (internal token)** | `INTERNAL_API_TOKEN` | `X-Internal-Token: <token>` | Local development without GitHub OAuth configured. Grants **owner-equivalent** access. |
+| **Internal token (break-glass)** | `INTERNAL_API_TOKEN` | `X-Internal-Token: <token>` | Owner-equivalent in **every** environment, including production: it bypasses workspace membership and plan caps. Server-side only (admin, seed, tools); the browser uses it only in development when GitHub OAuth is not configured. |
 | **GitHub OAuth** | Opaque DB-backed session | `wo_session` (`HttpOnly; SameSite=Lax` cookie) | The web UI when `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` are set (and always in production). |
 | **API key** | Workspace-scoped `mtw_...` key | `Authorization: Bearer mtw_...` | Programmatic API access scoped to one workspace and role (`viewer` / `member` / `admin`). |
 

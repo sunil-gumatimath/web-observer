@@ -15,7 +15,7 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 from fastapi import BackgroundTasks, Depends, Header, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -66,7 +66,11 @@ def github_oauth_configured(settings: Settings | None = None) -> bool:
 def _normalize_origin(raw: str | None) -> str | None:
     if not raw:
         return None
-    parts = urlsplit(raw.strip())
+    try:
+        parts = urlsplit(raw.strip())
+    except ValueError:
+        # Malformed authority (e.g. an unclosed IPv6 literal) is untrusted input.
+        return None
     if parts.scheme not in ("http", "https") or not parts.netloc:
         return None
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}"
@@ -102,7 +106,21 @@ def _link_email_user(
     *,
     require_unlinked: bool = False,
 ) -> User | None:
-    by_email = db.scalar(select(User).where(User.email == email))
+    # Case-insensitive: GitHub lowercases emails, stored rows may predate that.
+    normalized = email.strip().lower()
+    matches = db.scalars(select(User).where(func.lower(User.email) == normalized)).all()
+    if not matches:
+        return None
+    by_email = matches[0]
+    if len(matches) > 1:
+        # Case variants of one email can be different accounts. Never guess.
+        exact = [candidate for candidate in matches if candidate.email == email]
+        if len(exact) != 1:
+            raise HTTPException(
+                status_code=409,
+                detail="This email matches multiple accounts. An administrator must resolve it.",
+            )
+        by_email = exact[0]
     if by_email is None:
         return None
     if by_email.github_user_id:

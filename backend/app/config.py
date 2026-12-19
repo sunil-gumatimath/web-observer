@@ -4,6 +4,7 @@ import os
 import secrets
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from dotenv import dotenv_values
 from pydantic import Field
@@ -200,6 +201,9 @@ class Settings(BaseSettings):
     scheduler_batch_size: int = 50
     scheduler_jitter_seconds: int = 30
     digest_poll_seconds: float = 300.0
+    # Per-user cap on user-created workspaces, so per-workspace quotas are not
+    # multiplied by unlimited workspace creation. 0 disables the cap.
+    max_workspaces_per_user: int = 5
 
     # Cloudflare URL Scanner / Radar (optional, Phase 9 "security_scan" mode).
     # A free API token with URL Scanner permissions
@@ -384,4 +388,37 @@ def get_settings() -> Settings:
             raise RuntimeError(
                 "S3_ACCESS_KEY and S3_SECRET_KEY must be set when S3_ENDPOINT_URL is configured outside development"
             )
+    if not settings.github_oauth_configured:
+        raise RuntimeError(
+            "GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET are required outside development: "
+            "the browser UI has no other sign-in path."
+        )
+    frontend = settings.resolved_frontend_url
+    if not frontend.startswith("https://"):
+        raise RuntimeError(
+            f"FRONTEND_URL must be an https:// URL outside development (got {frontend!r})"
+        )
+    try:
+        frontend_parts = urlsplit(frontend)
+        explicit_redirect = (settings.github_redirect_uri or "").strip()
+        redirect_parts = urlsplit(explicit_redirect) if explicit_redirect else None
+    except ValueError as exc:
+        raise RuntimeError(
+            f"FRONTEND_URL or GITHUB_REDIRECT_URI is not a valid URL ({exc}). "
+            "Check for an unclosed IPv6 bracket or a missing host."
+        ) from exc
+    if settings.session_cookie_secure is False:
+        raise RuntimeError("SESSION_COOKIE_SECURE=false is not allowed outside development")
+    if not 1 <= settings.session_ttl_days <= 90:
+        raise RuntimeError("SESSION_TTL_DAYS must be between 1 and 90 outside development")
+    if redirect_parts is not None and (redirect_parts.scheme, redirect_parts.netloc) != (
+        frontend_parts.scheme,
+        frontend_parts.netloc,
+    ):
+        raise RuntimeError(
+            "GITHUB_REDIRECT_URI must be same-origin with FRONTEND_URL: the OAuth "
+            "state cookie is SameSite=Lax and is not sent on cross-site callbacks, "
+            "so split-origin deployments cannot complete login. Serve the API and "
+            "UI from one origin, or remove GITHUB_REDIRECT_URI."
+        )
     return settings

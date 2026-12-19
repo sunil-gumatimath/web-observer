@@ -140,7 +140,9 @@ def _exchange_github_code(
     code: str,
     code_verifier: str,
 ) -> str:
-    with httpx.Client(timeout=10.0, verify=get_ssl_context()) as client:
+    # trust_env=False: this request carries the OAuth client secret, so proxy
+    # settings from the environment must not intercept it.
+    with httpx.Client(timeout=10.0, verify=get_ssl_context(), trust_env=False) as client:
         resp = client.post(
             _GITHUB_TOKEN_URL,
             headers={"Accept": "application/json"},
@@ -166,7 +168,7 @@ def _fetch_github_identity(access_token: str) -> tuple[str, str | None, str | No
         "Accept": "application/vnd.github+json",
         "X-GitHub-Api-Version": "2022-11-28",
     }
-    with httpx.Client(timeout=10.0, verify=get_ssl_context()) as client:
+    with httpx.Client(timeout=10.0, verify=get_ssl_context(), trust_env=False) as client:
         profile_resp = client.get(_GITHUB_USER_URL, headers=headers)
         profile_resp.raise_for_status()
         profile = profile_resp.json()

@@ -470,7 +470,7 @@ flowchart TB
 
 ## Notes
 
-* **Auth modes** (`auth.py`): GitHub OAuth session cookie (`wo_session`), workspace API keys (`mtw_...`), and internal token (`X-Internal-Token`) for dev/smoke tests. RBAC via `require_workspace_member` / `require_role(min_role)`.
+* **Auth modes** (`auth.py`): GitHub OAuth session cookie (`wo_session`), workspace API keys (`mtw_...`), and internal token (`X-Internal-Token`), which is owner-equivalent in every environment and meant for server-side admin/tools. RBAC via `require_workspace_member` / `require_role(min_role)`.
 * **Mode routing** (`models/entities.py:96-110`, `workers/enqueue.py:38-46`, `schemas.py:35-47`): `needs_browser()` decides the queue, so a visual monitor always runs on `browser_checks` and every plain-HTTP mode stays on `http_checks` even if the stored `js_required` flag is set. `enqueue_check()` only dispatches that boolean; the schema rejects `js_required` for all five plain-HTTP modes (`site_links`, `rss_feed`, `readme`, `security_scan`, `html_meta`).
 * **Outbox pattern**: change detection writes `NotificationOutbox` + `WebhookDelivery` rows, then workers fan out. This decouples detection from delivery and gives at-least-once send with retry (`max_retries=5`).
 * **Rate limiting** (`app/rate_limit.py`): default 60/min per verified principal (or IP), enforced on every route by `SlowAPIMiddleware` (decorated endpoints keep stricter limits). Counters are shared via Redis; when Redis is unreachable the limiter **fails open** to per-process in-memory counters with automatic recovery (`in_memory_fallback_enabled`), so a Redis outage cannot turn unrelated requests into 500s.

@@ -119,6 +119,20 @@ async function authHeaders(): Promise<Record<string, string>> {
 
 const FETCH_TIMEOUT_MS = 30_000;
 
+type UnauthorizedListener = () => void;
+const unauthorizedListeners = new Set<UnauthorizedListener>();
+
+/**
+ * Subscribe to 401 responses from authenticated requests (revoked or expired
+ * session). Returns an unsubscribe function.
+ */
+export function onUnauthorized(listener: UnauthorizedListener): () => void {
+  unauthorizedListeners.add(listener);
+  return () => {
+    unauthorizedListeners.delete(listener);
+  };
+}
+
 async function fetchCore<T>(
   path: string,
   opts?: {
@@ -190,6 +204,9 @@ async function fetchCore<T>(
   }
 
   if (!res.ok) {
+    if (res.status === 401 && authenticated) {
+      for (const listener of unauthorizedListeners) listener();
+    }
     const message =
       authenticated && typeof body === "object" && body && "detail" in body
         ? JSON.stringify((body as { detail: unknown }).detail)
