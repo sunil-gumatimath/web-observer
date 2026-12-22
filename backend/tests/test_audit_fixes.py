@@ -8,8 +8,8 @@ from datetime import UTC, datetime
 import pytest
 from pydantic import ValidationError
 
-from app.schemas import MonitorCreate, MonitorUpdate
 from app.scheduler import _MAX_INTERVAL_MINUTES, _claim_slot, _next_run_for_slot
+from app.schemas import MonitorCreate, MonitorUpdate
 from app.services import branding, html_meta, rss, sitemap
 from app.services.branding import BrandMeta, is_brand_preview_asset_key, store_brand_assets
 from app.services.extract import ExtractionError, extract_markdown
