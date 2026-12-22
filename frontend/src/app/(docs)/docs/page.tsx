@@ -345,8 +345,10 @@ export default function DocsPage() {
                 enterprise plan tiers define a 5-minute floor when server config permits).
               </li>
               <li>
-                <strong className="text-[var(--fg)]">Alert email</strong> — optional
-                per-monitor override; workspace channels still apply when set in Settings.
+                <strong className="text-[var(--fg)]">Alert email</strong> — optional. Adding one
+                creates a workspace email channel (admins and owners only), and every enabled
+                workspace channel receives alerts for all monitors; there is no per-monitor
+                channel override.
               </li>
               <li>
                 <strong className="text-[var(--fg)]">Mode-specific input</strong> — list items needs a CSS selector; JSON field needs a JSON path (e.g. <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">$.data.price</code>); GitHub README accepts <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">owner/repo</code> or the full GitHub URL; RSS feed takes the feed URL.
@@ -385,7 +387,7 @@ export default function DocsPage() {
                 content differed from the previous hash. Open one for the full diff.
               </li>
               <li>
-                <strong className="text-[var(--fg)]">Text diffs</strong> — GitHub-style added/removed line views (split + unified) for every content change via <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">GithubDiff</code> + <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">unified_diff</code>.
+                <strong className="text-[var(--fg)]">Text diffs</strong> — GitHub-style added/removed line views (split + unified) for every content change via <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">GithubDiff</code> + <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">unifiedDiff</code>.
               </li>
               <li>
                 <strong className="text-[var(--fg)]">Opt-in screenshots</strong> — when <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">screenshots_enabled</code> is on for non-visual monitors, browser runs and signal changes capture an advisory Playwright screenshot (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">screenshots/{"{monitor_id}/{change.run_id}.png"}</code>) asynchronously off the critical path — off by default to avoid forcing Playwright on text monitors. By contrast, <strong>Visual diff</strong> mode captures and hashes (pHash) the screenshot synchronously during the check before the run can complete.
@@ -414,7 +416,7 @@ export default function DocsPage() {
             <p>
               Configure channels under{" "}
               <Link href="/settings" className="text-[var(--primary)] hover:opacity-80">
-                Settings → Alert channels
+                Settings → Notifications
               </Link>
               :
             </p>
@@ -453,31 +455,32 @@ export default function DocsPage() {
           <DocSection id="settings" title="Settings">
             <ul className="list-disc space-y-1.5 pl-5">
               <li>
-                <strong className="text-[var(--fg)]">API health</strong> — confirms
-                the frontend can reach the backend.
+                <strong className="text-[var(--fg)]">Preferences</strong> — digest cadence and
+                hour (UTC) plus AI summaries (heuristic if no LLM key is set; toggle <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">ai_summaries_enabled</code>).
               </li>
               <li>
-                <strong className="text-[var(--fg)]">Workspace</strong> — your
-                active workspace ID (usually created automatically after sign-in).
+                <strong className="text-[var(--fg)]">AI and email providers</strong> — run managed (the server provides <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">LLM_API_KEY</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">LLM_API_BASE</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">LLM_MODEL</code> and <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">RESEND_API_KEY</code>) or let each workspace bring its own keys here (workspace keys override the global ones). One OpenAI-compatible provider is supported out of the box: <strong className="text-[var(--fg)]">Kilo Gateway</strong> (the default, with free models). Any other OpenAI-compatible base URL works too via <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">LLM_API_BASE</code>.
               </li>
               <li>
-                <strong className="text-[var(--fg)]">Preferences</strong> — digests
-                and AI summaries (heuristic if no LLM key is set; toggle <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">ai_summaries_enabled</code>).
+                <strong className="text-[var(--fg)]">Notifications</strong> — the workspace&apos;s
+                email, Slack and Discord channels, each with a{" "}
+                <strong className="text-[var(--fg)]">Send test</strong> button.
               </li>
               <li>
-                <strong className="text-[var(--fg)]">Managed or self-serve keys</strong> — run managed (the server provides <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">LLM_API_KEY</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">LLM_API_BASE</code>, <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">LLM_MODEL</code> and <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">RESEND_API_KEY</code>) or let each workspace bring its own keys in Settings → Workspace keys (workspace keys override the global ones). One OpenAI-compatible provider is supported out of the box: <strong className="text-[var(--fg)]">Kilo Gateway</strong> (the default, with free models). Any other OpenAI-compatible base URL works too via <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">LLM_API_BASE</code>.
+                <strong className="text-[var(--fg)]">Team access</strong> — invite members with expiring multi-use links (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">/invite/{"{token}"}</code>) and manage existing members&apos; roles. The workspace switcher lives in the app header.
               </li>
               <li>
-                <strong className="text-[var(--fg)]">Teams</strong> — invite members with expiring multi-use links (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">/invite/{"{token}"}</code>) and switch between workspaces you belong to.
+                <strong className="text-[var(--fg)]">Integrations</strong> — optional automation hooks for external tools: <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">mtw_*</code> API keys and signed webhooks with <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">X-MTW-Signature</code>.
               </li>
               <li>
-                <strong className="text-[var(--fg)]">Public share links</strong> — generate a read-only public page per monitor (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">/share/{"{token}"}</code> — unguessable, hashed at rest, no login required). Summaries only — see <a href="#share" className="text-[var(--primary)] hover:opacity-80">Share links</a>.
-              </li>
-              <li>
-                <strong className="text-[var(--fg)]">API keys & webhooks</strong> —
-                optional automation hooks for external tools (<code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">mtw_*</code> + <code className="rounded bg-[var(--surface-2)] px-1 py-0.5 text-xs text-[var(--ink)] border border-[var(--hairline)]">X-MTW-Signature</code>).
+                <strong className="text-[var(--fg)]">Advanced</strong> — API base URL and health,
+                the active auth mode, and (in internal-token dev mode) the workspace ID editor.
               </li>
             </ul>
+            <p>
+              Public share links are created on the monitor detail page, not in Settings — see{" "}
+              <a href="#share" className="text-[var(--primary)] hover:opacity-80">Share links</a>.
+            </p>
           </DocSection>
 
           <DocSection id="import" title="Bulk import">
