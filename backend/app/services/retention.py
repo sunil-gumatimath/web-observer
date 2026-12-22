@@ -362,9 +362,11 @@ def purge_expired_snapshots(
     # Old runs (keep recent history) in bounded batches
     runs_deleted = 0
     if use_bulk:
+        last_run_created_at: datetime | None = None
+        last_run_id: uuid.UUID | None = None
         while True:
             run_q = (
-                select(MonitorRun.id, MonitorRun.monitor_id)
+                select(MonitorRun.id, MonitorRun.monitor_id, MonitorRun.created_at)
                 .where(
                     MonitorRun.created_at < run_cutoff,
                     MonitorRun.status.in_(["succeeded", "failed", "cancelled", "skipped"]),
@@ -374,14 +376,24 @@ def purge_expired_snapshots(
             )
             if workspace_id is not None:
                 run_q = run_q.where(MonitorRun.workspace_id == workspace_id)
+            if last_run_created_at is not None and last_run_id is not None:
+                run_q = run_q.where(
+                    (MonitorRun.created_at > last_run_created_at)
+                    | (
+                        (MonitorRun.created_at == last_run_created_at)
+                        & (MonitorRun.id > last_run_id)
+                    )
+                )
             old_runs = list(db.execute(run_q).all())
             if not old_runs:
                 break
 
+            last_run_id, _last_mon_id, last_run_created_at = old_runs[-1]
+
             old_run_ids: list[uuid.UUID] = []
             run_screenshot_keys: list[str] = []
             run_key_map: dict[uuid.UUID, list[str]] = {}
-            for run_id, monitor_id in old_runs:
+            for run_id, monitor_id, _created_at in old_runs:
                 if run_id is None:
                     continue
                 keys_for_run: list[str] = []

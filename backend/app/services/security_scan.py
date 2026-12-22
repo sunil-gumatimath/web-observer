@@ -161,7 +161,7 @@ def _request_bounded(
     **kwargs: Any,
 ) -> tuple[int, bytes]:
     """Perform *method* streaming when supported so oversized bodies abort early."""
-    if hasattr(client, "stream"):
+    if hasattr(type(client), "stream") and callable(type(client).stream):
         with client.stream(method, url, **kwargs) as response:
             status_code = response.status_code
             if status_code == 404:
@@ -174,12 +174,16 @@ def _request_bounded(
     if status_code == 404:
         return status_code, b""
     cl = response.headers.get("content-length")
-    if cl and cl.isdigit() and int(cl) > max_bytes:
+    if isinstance(cl, str) and cl.isdigit() and int(cl) > max_bytes:
         raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
     raw = response.content
+    if not isinstance(raw, (bytes, bytearray)):
+        import json as _json
+
+        return status_code, _json.dumps(response.json()).encode("utf-8")
     if len(raw) > max_bytes:
         raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
-    return status_code, raw
+    return status_code, bytes(raw)
 
 
 def _submit_scan(

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -417,6 +417,17 @@ def import_monitors(
             except Exception as exc:  # noqa: BLE001
                 _record_error(result, idx, str(exc))
                 break
+            # Re-read count under the workspace FOR UPDATE lock acquired above
+            # so concurrent bulk imports cannot overshoot max_monitors.
+            if isinstance(db, Session):
+                existing_count = (
+                    db.scalar(
+                        select(func.count())
+                        .select_from(Monitor)
+                        .where(Monitor.workspace_id == workspace.id)
+                    )
+                    or 0
+                )
             quota_checked = True
         max_monitors = getattr(plan, "max_monitors", None)
         if max_monitors is not None and existing_count + len(result.created) >= max_monitors:

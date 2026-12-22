@@ -351,6 +351,9 @@ def _cancel_failed_enqueue(run_id: uuid.UUID, exc: Exception) -> None:
             run.error_code = "enqueue_failed"
             run.error_message = str(exc)[:500]
             run.finished_at = now
+            # Free the slot idempotency key so the next scheduler pass retries
+            # the same slot instead of skipping the entire interval.
+            run.idempotency_key = f"enqueue_failed:{run.id}"
             monitor = db.get(Monitor, run.monitor_id)
             if monitor is not None:
                 monitor.next_run_at = now

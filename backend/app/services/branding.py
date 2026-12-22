@@ -816,19 +816,6 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
     if not brand["hero_path"] and previous.get("hero_path"):
         brand["hero_path"] = previous["hero_path"]
         brand["hero_url"] = previous.get("hero_url")
-    # Clean up superseded keys (e.g. logo.svg -> logo.png) best-effort.
-    try:
-        from app.services.storage import delete_object
-
-        old_keys = set(brand_asset_keys(previous))
-        new_keys = set(brand_asset_keys(brand))
-        for stale_key in old_keys - new_keys:
-            try:
-                delete_object(stale_key)
-            except Exception as exc:  # noqa: BLE001
-                logger.debug("brand_stale_asset_delete_failed key=%s error=%s", stale_key, exc)
-    except Exception:  # noqa: BLE001
-        pass
     return brand
 
 
