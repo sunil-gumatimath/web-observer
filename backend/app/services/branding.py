@@ -991,8 +991,8 @@ def _screenshot_hmac(object_key: str, expires_at: int) -> str:
 
 
 def sign_screenshot_asset_url(object_key: str, *, expires_in: int = 3600) -> str:
-    """Return an expiring HMAC-signed API URL for a ``screenshots/`` object key."""
-    if not is_screenshot_asset_key(object_key):
+    """Return an expiring HMAC-signed API URL for a screenshot or brand-preview key."""
+    if not (is_screenshot_asset_key(object_key) or is_brand_preview_asset_key(object_key)):
         raise ValueError(f"Invalid screenshot object key: {object_key!r}")
     ttl = max(1, int(expires_in))
     exp = int(time.time()) + ttl
@@ -1008,8 +1008,11 @@ def verify_screenshot_signature(
     sig: str | None,
     now: int | None = None,
 ) -> bool:
-    """Verify an HMAC-signed screenshot URL's signature and expiration."""
-    if not is_screenshot_asset_key(object_key) or object_key is None:
+    """Verify an HMAC-signed screenshot or brand-preview URL's signature and expiration."""
+    if (
+        not (is_screenshot_asset_key(object_key) or is_brand_preview_asset_key(object_key))
+        or object_key is None
+    ):
         return False
     if exp is None or isinstance(exp, bool) or not sig or not isinstance(sig, str):
         return False

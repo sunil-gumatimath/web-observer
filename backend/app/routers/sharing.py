@@ -593,6 +593,29 @@ def _share_token_allows_screenshot(
     return False
 
 
+def _session_allows_brand_preview(request: Request, db, object_key: str) -> bool:
+    parts = object_key.split("/")
+    if len(parts) != 3 or parts[0] != "brand-assets" or not parts[2].startswith("preview."):
+        return False
+    try:
+        monitor_id = uuid.UUID(parts[1])
+    except ValueError:
+        return False
+    try:
+        from app.auth import get_current_principal, require_workspace_member
+
+        principal = get_current_principal(request, db)
+        monitor = db.get(Monitor, monitor_id)
+        if monitor is None:
+            return False
+        require_workspace_member(monitor.workspace_id, principal, db)
+        return True
+    except HTTPException:
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def _share_token_allows_brand_preview(db, object_key: str, share_token: str) -> bool:
     scalar_fn = getattr(db, "scalar", None)
     if scalar_fn is None:
@@ -679,15 +702,18 @@ def get_public_brand_asset(
         sig = request.query_params.get("sig")
         share_token = request.query_params.get("share_token")
         authorized = verify_screenshot_signature(object_key, exp=exp, sig=sig)
-        if not authorized and share_token:
+        if not authorized and (share_token or is_brand_preview):
             dep = request.app.dependency_overrides.get(get_db, get_db)
             gen = dep()
             db = next(gen)
             try:
                 if is_brand_preview:
-                    authorized = _share_token_allows_brand_preview(db, object_key, share_token)
+                    if share_token:
+                        authorized = _share_token_allows_brand_preview(db, object_key, share_token)
+                    if not authorized:
+                        authorized = _session_allows_brand_preview(request, db, object_key)
                 else:
-                    authorized = _share_token_allows_screenshot(db, object_key, share_token)
+                    authorized = _share_token_allows_screenshot(db, object_key, share_token or "")
             finally:
                 try:
                     next(gen)

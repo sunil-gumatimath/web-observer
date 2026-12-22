@@ -52,12 +52,20 @@ export function sanitizeExternalBrandUrl(url: string | null | undefined): string
   return trimmed;
 }
 
-export function livePreviewUrl(brand: MonitorBrand | null | undefined): string | null {
+export function livePreviewUrl(
+  brand: MonitorBrand | null | undefined,
+  shareToken?: string,
+): string | null {
   const url = brandAssetUrl(brand?.preview_path);
   if (!url) return null;
-  // The object key is stable across captures; version the URL so browsers and
-  // CDNs fetch the new screenshot instead of serving the cached one.
-  return brand?.preview_at ? `${url}?v=${encodeURIComponent(brand.preview_at)}` : url;
+  // The object key is stable across captures; version the URL so browsers fetch
+  // the new screenshot instead of serving the cached one, and attach share_token
+  // on public share pages so preview authorization tracks share link revocation.
+  const params = new URLSearchParams();
+  if (brand?.preview_at) params.set("v", brand.preview_at);
+  if (shareToken) params.set("share_token", shareToken);
+  const qs = params.toString();
+  return qs ? `${url}?${qs}` : url;
 }
 
 /** The site's own social/brand image (og:image) — the best brand preview. */

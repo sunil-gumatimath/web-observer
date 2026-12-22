@@ -76,7 +76,7 @@ export default function PublicSharePage() {
   const brand = data.monitor.brand;
   const previewCandidates = [
     brandHeroUrl(brand),
-    livePreviewUrl(brand),
+    livePreviewUrl(brand, token),
     sanitizeExternalBrandUrl(brand?.hero_url),
   ];
   const hostname = brandHostname(data.monitor.url);
