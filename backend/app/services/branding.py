@@ -980,11 +980,7 @@ def is_brand_preview_asset_key(object_key: str | None) -> bool:
     if not (_safe_object_key(object_key) and object_key):
         return False
     parts = object_key.split("/")
-    return (
-        len(parts) == 3
-        and parts[0] == "brand-assets"
-        and parts[2].startswith("preview.")
-    )
+    return len(parts) == 3 and parts[0] == "brand-assets" and parts[2].startswith("preview.")
 
 
 def brand_asset_allowed(object_key: str | None) -> bool:

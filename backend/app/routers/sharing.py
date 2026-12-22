@@ -698,7 +698,8 @@ def get_public_brand_asset(
 
     # Do not let attacker-supplied arbitrary ?v= query strings multiply cache keys.
     version = ""
-    cached = _get_cached_brand_asset(object_key, version) if is_brand else None
+    is_public_brand = is_brand and not is_brand_preview
+    cached = _get_cached_brand_asset(object_key, version) if is_public_brand else None
     if cached is not None:
         data, media_type, etag = cached
     else:
@@ -710,7 +711,7 @@ def get_public_brand_asset(
         # returned 200 but rendered as a broken image in the browser.
         _ext, media_type = sniff_image_type(data)
         etag = f'"{hashlib.sha256(data).hexdigest()[:16]}"'
-        if is_brand:
+        if is_public_brand:
             _put_cached_brand_asset(object_key, version, data, media_type, etag)
 
     # Brand assets come from arbitrary third-party pages. An SVG is an active
@@ -718,14 +719,16 @@ def get_public_brand_asset(
     # under a locked-down CSP: a script smuggled into a re-hosted SVG cannot
     # execute in the application origin. Browsers ignore Content-Disposition
     # for <img src>, so dashboard/share-page rendering is unaffected.
-    cache_control = "private, no-store" if is_screenshot else "public, max-age=86400"
+    cache_control = (
+        "private, no-store" if (is_screenshot or is_brand_preview) else "public, max-age=86400"
+    )
     headers = {
         "Cache-Control": cache_control,
         "Content-Disposition": "attachment",
         "Content-Security-Policy": "sandbox; default-src 'none'; base-uri 'none'",
         "X-Content-Type-Options": "nosniff",
     }
-    if is_brand:
+    if is_public_brand:
         headers["ETag"] = etag
         if_none_match = request.headers.get("if-none-match")
         if if_none_match and etag in if_none_match:

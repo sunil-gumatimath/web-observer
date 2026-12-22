@@ -41,9 +41,14 @@ def test_extract_markdown_deep_nesting_raises_extraction_error():
 
 
 def test_malformed_urls_do_not_raise_value_error():
-    rss.extract_rss_items("<rss><channel><item><title>x</title><link>http://[</link></item></channel></rss>")
+    rss.extract_rss_items(
+        "<rss><channel><item><title>x</title><link>http://[</link></item></channel></rss>"
+    )
     branding._abs("https://example.com/", "http://[")
-    assert sitemap._same_origin("https://example.com:99999/sitemap.xml", "https://example.com/") is False
+    assert (
+        sitemap._same_origin("https://example.com:99999/sitemap.xml", "https://example.com/")
+        is False
+    )
     html_meta.extract_html_meta_items(
         '<html><head><meta property="og:image" content="http://["></head></html>',
         "https://example.com/",
