@@ -127,6 +127,7 @@ decision is recorded as an ADR.
 - Redact page content from default logs  
 - When configured, page/diff content leaves the host to third-party AI providers (the workspace/server LLM gateway, optional SubQ Decisions, optional Context.dev failover); treat those providers' retention/logging terms as part of your data exposure (e.g. the Kilo free tier may log prompts), and keep secrets out of monitored-page diffs sent for summarization  
 - Correlation IDs only (workspace, monitor, run, etc.)  
+- Slack/Discord channel destinations are redacted to `webhook://<host>` in `notification_sent` logs (their URLs carry the secret in the path); Slack `mrkdwn` escapes `&`, `<`, and `>` to block control sequences, mentions, and injected links, and triple-backtick code fences are neutralized (with `\u200b`) inside non-list diffs and Discord code blocks  
 - Sentry drops credential headers and sets send_default_pii=False  
 - Webhook deliveries carry HMAC signatures (X-MTW-Signature, X-MTW-Timestamp), and webhook secrets are encrypted at rest with dual-read of legacy plaintext  
 - HKDF domain separation for Fernet, API-key HMAC, and token HMAC keys, with dual-read of legacy schemes  

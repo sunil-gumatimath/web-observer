@@ -87,10 +87,10 @@ describe("MonitorsPage mode query validation (#150)", () => {
 
 		await waitFor(() => {
 			expect(screen.getByText("2 of 2 monitors")).toBeTruthy();
+			expect(window.location.search).toBe("");
 		});
 		const select = screen.getByLabelText("Filter by mode") as HTMLSelectElement;
 		expect(select.value).toBe("all");
-		expect(window.location.search).toBe("");
 	});
 
 	it("keeps valid ?mode= filters active", async () => {
