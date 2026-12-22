@@ -22,7 +22,7 @@ from app.db import SessionLocal
 from app.models import Monitor, MonitorRun
 from app.models.entities import RunStatus, needs_browser
 from app.services.run_reaper import reap_stuck_runs
-from app.services.usage import try_reserve_check_slot
+from app.services.usage import release_check_slot, try_reserve_check_slot
 from app.services.webhooks import reap_stuck_webhook_deliveries
 from app.workers.ai_enrich import recover_stale_ai_enrichments
 from app.workers.broker import redis_broker  # noqa: F401
@@ -354,6 +354,9 @@ def _cancel_failed_enqueue(run_id: uuid.UUID, exc: Exception) -> None:
             # Free the slot idempotency key so the next scheduler pass retries
             # the same slot instead of skipping the entire interval.
             run.idempotency_key = f"enqueue_failed:{run.id}"
+            if getattr(run, "quota_reserved", False):
+                release_check_slot(db, run.workspace_id)
+                run.quota_reserved = False
             monitor = db.get(Monitor, run.monitor_id)
             if monitor is not None:
                 monitor.next_run_at = now

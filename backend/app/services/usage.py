@@ -254,6 +254,20 @@ def try_reserve_check_slot(db: Session, workspace_id: uuid.UUID) -> bool:
     return res.rowcount == 1  # type: ignore[attr-defined]
 
 
+def release_check_slot(db: Session, workspace_id: uuid.UUID) -> None:
+    """Refund one previously reserved daily check slot (never below zero)."""
+    start = period_start_utc()
+    db.execute(
+        sa_update(UsageCounter)
+        .where(
+            UsageCounter.workspace_id == workspace_id,
+            UsageCounter.period_start == start,
+            UsageCounter.checks_count > 0,
+        )
+        .values(checks_count=UsageCounter.checks_count - 1)
+    )
+
+
 def assert_can_run_check(db: Session, workspace_id: uuid.UUID) -> None:
     from app.models import Workspace
     from app.services.plans import assert_can_run_check_for_workspace
