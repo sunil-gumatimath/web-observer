@@ -254,9 +254,14 @@ def try_reserve_check_slot(db: Session, workspace_id: uuid.UUID) -> bool:
     return res.rowcount == 1  # type: ignore[attr-defined]
 
 
-def release_check_slot(db: Session, workspace_id: uuid.UUID) -> None:
+def release_check_slot(
+    db: Session,
+    workspace_id: uuid.UUID,
+    *,
+    reserved_at: datetime | None = None,
+) -> None:
     """Refund one previously reserved daily check slot (never below zero)."""
-    start = period_start_utc()
+    start = period_start_utc(reserved_at)
     db.execute(
         sa_update(UsageCounter)
         .where(

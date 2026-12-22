@@ -355,7 +355,12 @@ def _cancel_failed_enqueue(run_id: uuid.UUID, exc: Exception) -> None:
             # the same slot instead of skipping the entire interval.
             run.idempotency_key = f"enqueue_failed:{run.id}"
             if getattr(run, "quota_reserved", False):
-                release_check_slot(db, run.workspace_id)
+                reserved_at = (
+                    getattr(run, "queued_at", None)
+                    or getattr(run, "scheduled_at", None)
+                    or getattr(run, "created_at", None)
+                )
+                release_check_slot(db, run.workspace_id, reserved_at=reserved_at)
                 run.quota_reserved = False
             monitor = db.get(Monitor, run.monitor_id)
             if monitor is not None:
