@@ -334,13 +334,14 @@ def monitor_events(
 
         try:
             waiter = MonitorEventWaiter(monitor_id)
+            last_db_read = 0.0
             yield 'event: connected\ndata: {"ok": true}\n\n'
             while _time.monotonic() - started < SSE_MAX_LIFETIME_SECONDS:
                 if await request.is_disconnected():
                     disconnected = True
                     break
 
-                await waiter.wait(SSE_POLL_TICK_SECONDS)
+                woke = await waiter.wait(SSE_POLL_TICK_SECONDS)
 
                 now = _time.monotonic()
                 if now - last_beat >= SSE_HEARTBEAT_SECONDS:
@@ -349,6 +350,17 @@ def monitor_events(
                     # can distinguish "idle but alive" from a half-open or
                     # proxy-buffered connection and resume polling.
                     yield "event: ping\ndata: {}\n\n"
+
+                # When Redis pub/sub is live and no wakeup arrived, avoid two DB
+                # queries every 1.5s; keep a 15s safety poll as a backstop.
+                if (
+                    not woke
+                    and waiter.is_live
+                    and last_db_read > 0.0
+                    and (now - last_db_read) < 15.0
+                ):
+                    continue
+                last_db_read = now
 
                 try:
                     with SessionLocal() as s:
@@ -673,7 +685,7 @@ def create_monitor(
     try:
         # Imported under an alias: this module also defines a route handler
         # named `enrich_monitor_brand`.
-        enqueue_brand_enrichment.send(str(monitor.id))
+        enqueue_brand_enrichment.send(str(monitor.id), False)
     except Exception as exc:  # noqa: BLE001 - brand is optional enrichment
         logger.warning("brand_enrich_enqueue_failed monitor_id=%s error=%s", monitor.id, exc)
 
@@ -2199,6 +2211,7 @@ def list_alerts(
     _workspace: AnyWs,
     unread_only: bool = Query(default=False),
     include_noise: bool = Query(default=False),
+    noise_only: bool = Query(default=False),
     limit: int = Query(default=50, ge=1, le=200),
 ) -> list[AlertInboxItem]:
     """Workspace-wide change inbox (all monitors)."""
@@ -2209,7 +2222,9 @@ def list_alerts(
     )
     if unread_only:
         q = q.where(ChangeEvent.is_read.is_(False))
-    if not include_noise:
+    if noise_only:
+        q = q.where(ChangeEvent.is_noise.is_(True))
+    elif not include_noise:
         q = q.where(ChangeEvent.is_noise.is_(False))
     q = q.order_by(ChangeEvent.created_at.desc()).limit(limit)
     # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound

@@ -76,8 +76,11 @@ def _stable_url(value: str, base_url: str, *, keep_query: bool = False) -> str:
     images) where it carries the image's real identity (resize/format params,
     signed-URL tokens) rather than cache-busting noise.
     """
-    absolute = urljoin(base_url, _clean(value))
-    parts = urlsplit(absolute)
+    try:
+        absolute = urljoin(base_url, _clean(value))
+        parts = urlsplit(absolute)
+    except ValueError:
+        return ""
     query = parts.query if keep_query else ""
     return urlunsplit((parts.scheme, parts.netloc, parts.path, query, ""))[:MAX_VALUE_CHARS]
 

@@ -329,7 +329,7 @@ export default function LogsPage() {
 			>
 			{/* Run table */}
 			{rows.length === 0 ? (
-				hasFilters ? (
+				error ? null : hasFilters ? (
 					<EmptyState
 						title="No matching runs"
 						body="No runs match your current filters. Try clearing them."

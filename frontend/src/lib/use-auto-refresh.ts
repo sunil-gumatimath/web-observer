@@ -19,7 +19,7 @@ import { useEffect, useRef } from "react";
  */
 export function useAutoRefresh(
 	onTick: () => void,
-	intervalMs = 30_000,
+	intervalMs = 15_000,
 	minRefreshGapMs = 10_000,
 ): void {
 	const tickRef = useRef(onTick);

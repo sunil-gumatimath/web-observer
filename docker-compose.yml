@@ -32,13 +32,16 @@ services:
       - path: ./backend/.env
         required: false
     environment:
+      # Fail closed in containers even if backend/.env was copied from .env.example.
+      # Set APP_ENV=development explicitly in the shell only for local debugging.
+      APP_ENV: ${APP_ENV:-production}
       # Redis runs inside this same container.
       REDIS_URL: redis://127.0.0.1:6379/0
       # Server-side Next.js rewrite + requireSession target.
       API_PROXY_TARGET: http://127.0.0.1:8002
-      # Docker Desktop forbids user namespaces for Chromium's OS sandbox;
-      # override to "false" on container runtimes that allow them.
-      WEB_OBSERVER_CHROMIUM_NO_SANDBOX: ${WEB_OBSERVER_CHROMIUM_NO_SANDBOX:-true}
+      # Chromium's OS sandbox is enabled by default; override to "true" only on
+      # container runtimes that forbid user namespaces.
+      WEB_OBSERVER_CHROMIUM_NO_SANDBOX: ${WEB_OBSERVER_CHROMIUM_NO_SANDBOX:-false}
     ports:
       - "127.0.0.1:3000:3000"
       - "127.0.0.1:8002:8002"

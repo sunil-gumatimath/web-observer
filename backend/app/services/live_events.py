@@ -265,6 +265,10 @@ class MonitorEventWaiter:
             except Exception:  # noqa: BLE001
                 logger.debug("live-events: client close failed", exc_info=True)
 
+    @property
+    def is_live(self) -> bool:
+        return not self._broken and self._pubsub is not None
+
     async def wait(self, timeout: float) -> bool:
         """Block until a wakeup arrives or ``timeout`` elapses.
 

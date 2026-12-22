@@ -939,7 +939,7 @@ function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 						</div>
 						<div className="flex flex-wrap items-center gap-2">
 							<a
-								href={monitor.url}
+								href={/^https?:\/\//i.test(monitor.url) ? monitor.url : undefined}
 								target="_blank"
 								rel="noreferrer"
 								className={buttonClass({ variant: "secondary", size: "sm" })}
@@ -1038,10 +1038,10 @@ function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 									loading="lazy"
 								/>
 							) : null}
-							{sseConnected ? <span className="h-2 w-2 rounded-full bg-[var(--semantic-success)] animate-pulse" title="live" /> : null}
+							{sseConnected ? <span role="status" aria-label="Live updates connected" className="h-2 w-2 rounded-full bg-[var(--semantic-success)] animate-pulse" title="Live updates connected" /> : null}
 						</div>
 						<a
-							href={monitor.url}
+							href={/^https?:\/\//i.test(monitor.url) ? monitor.url : undefined}
 							target="_blank"
 							rel="noreferrer"
 							className="mt-1 inline-block truncate font-mono text-xs text-[var(--ink-subtle)] hover:text-[var(--primary)]"

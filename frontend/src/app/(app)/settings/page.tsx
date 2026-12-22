@@ -72,6 +72,7 @@ export default function SettingsPage() {
   const [aiEnabled, setAiEnabled] = useState(initialWorkspace ? initialWorkspace.ai_summaries_enabled !== false : true);
   const [savingPrefs, setSavingPrefs] = useState(false);
   const [keySettings, setKeySettings] = useState<WorkspaceSettings | null>(initialKeySettings);
+  const [wsError, setWsError] = useState<string | null>(null);
   useEffect(() => {
     let cancelled = false;
     fetchCached(
@@ -88,10 +89,15 @@ export default function SettingsPage() {
 
     ensureWorkspace()
       .then((id) => {
-        if (!cancelled) setWorkspaceId(id);
+        if (!cancelled) {
+          setWsError(null);
+          setWorkspaceId(id);
+        }
       })
-      .catch(() => {
-        /* keep stored id */
+      .catch((e) => {
+        if (!cancelled) {
+          setWsError(e instanceof Error ? e.message : "Could not load workspace.");
+        }
       });
     return () => {
       cancelled = true;
@@ -259,7 +265,15 @@ export default function SettingsPage() {
 
         <section className="space-y-3">
           <SectionTitle>AI and email providers</SectionTitle>
-          <WorkspaceKeys key={workspaceId} workspaceId={workspaceId} />
+          {workspaceId ? (
+            <WorkspaceKeys key={workspaceId} workspaceId={workspaceId} />
+          ) : wsError ? (
+            <ErrorBox message={wsError} />
+          ) : (
+            <Card>
+              <p className="text-sm text-[var(--ink-subtle)]">Loading workspace…</p>
+            </Card>
+          )}
         </section>
 
         {workspaceId ? (
@@ -401,12 +415,13 @@ async function fetchCachedPanelList<T>(
   force: boolean,
   setLoading: (loading: boolean) => void,
   setData: (items: T) => void,
+  onError?: (message: string) => void,
 ) {
   setLoading(true);
   try {
     setData(await fetchCached(key, fetcher, { force, maxAgeMs: force ? 0 : 5_000 }));
-  } catch {
-    /* non-fatal */
+  } catch (e) {
+    onError?.(e instanceof Error ? e.message : "Could not load data.");
   } finally {
     setLoading(false);
   }
@@ -447,6 +462,7 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
         force,
         setApiKeysLoading,
         setApiKeys,
+        setErr,
       ),
     [workspaceId],
   );
@@ -475,6 +491,7 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
         force,
         setWebhooksLoading,
         setWebhooks,
+        setErr,
       ),
     [workspaceId],
   );

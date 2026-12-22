@@ -156,14 +156,18 @@ export default function RunLogDetailPage() {
 							<SectionTitle>Check details</SectionTitle>
 							<InfoRow label="URL">
 								{run.monitor_url ? (
-									<a
-										href={run.monitor_url}
-										target="_blank"
-										rel="noopener noreferrer"
-										className="text-[var(--primary)] underline"
-									>
-										{run.monitor_url}
-									</a>
+									/^https?:\/\//i.test(run.monitor_url) ? (
+										<a
+											href={run.monitor_url}
+											target="_blank"
+											rel="noopener noreferrer"
+											className="text-[var(--primary)] underline"
+										>
+											{run.monitor_url}
+										</a>
+									) : (
+										<span>{run.monitor_url}</span>
+									)
 								) : (
 									"—"
 								)}

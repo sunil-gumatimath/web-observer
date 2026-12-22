@@ -405,6 +405,7 @@ export default function DashboardPage() {
       </SectionTitle>
 
       {monitors.length === 0 ? (
+        error ? null : (
         <EmptyState
           title="No monitors yet"
           body="Create a monitor for a public URL — page content, site links, product price, list items, JSON field, RSS feed, GitHub README, visual diff, or security scan."
@@ -417,6 +418,7 @@ export default function DashboardPage() {
             </Link>
           }
         />
+        )
       ) : viewMode === "grid" ? (
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
           {recentMonitors.map((m) => {

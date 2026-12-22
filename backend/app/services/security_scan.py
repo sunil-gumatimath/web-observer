@@ -137,24 +137,78 @@ def _scan_headers(token: str) -> dict[str, str]:
     }
 
 
+def _read_stream_bounded(response: httpx.Response, *, max_bytes: int, context: str) -> bytes:
+    cl = response.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > max_bytes:
+        raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
+    chunks: list[bytes] = []
+    total = 0
+    for chunk in response.iter_bytes():
+        total += len(chunk)
+        if total > max_bytes:
+            raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def _request_bounded(
+    client: httpx.Client,
+    method: str,
+    url: str,
+    *,
+    max_bytes: int,
+    context: str,
+    **kwargs: Any,
+) -> tuple[int, bytes]:
+    """Perform *method* streaming when supported so oversized bodies abort early."""
+    if hasattr(client, "stream"):
+        with client.stream(method, url, **kwargs) as response:
+            status_code = response.status_code
+            if status_code == 404:
+                return status_code, b""
+            limit = max_bytes if status_code == 200 else 4096
+            body = _read_stream_bounded(response, max_bytes=limit, context=context)
+            return status_code, body
+    response = getattr(client, method.lower())(url, **kwargs)
+    status_code = response.status_code
+    if status_code == 404:
+        return status_code, b""
+    cl = response.headers.get("content-length")
+    if cl and cl.isdigit() and int(cl) > max_bytes:
+        raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
+    raw = response.content
+    if len(raw) > max_bytes:
+        raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
+    return status_code, raw
+
+
 def _submit_scan(
     client: httpx.Client,
     account_id: str,
     token: str,
     url: str,
 ) -> str:
-    response = client.post(
+    status_code, raw = _request_bounded(
+        client,
+        "POST",
         f"{CF_API_BASE}/accounts/{account_id}/urlscanner/v2/scan",
+        max_bytes=_MAX_SCAN_JSON_BYTES,
+        context="submit",
         headers=_scan_headers(token),
         json={"url": url, "visibility": "unlisted"},
         timeout=_SUBMIT_TIMEOUT_SECONDS,
     )
-    if response.status_code != 200:
+    if status_code != 200:
         raise UrlScannerError(
             "scan_error",
-            f"URL Scanner submit returned {response.status_code}: {response.text[:200]}",
+            f"URL Scanner submit returned {status_code}: {raw.decode('utf-8', errors='replace')[:200]}",
         )
-    payload = _read_bounded_json(response, max_bytes=_MAX_SCAN_JSON_BYTES, context="submit")
+    import json as _json
+
+    try:
+        payload = _json.loads(raw)
+    except Exception as exc:  # noqa: BLE001
+        raise UrlScannerError("scan_error", "URL Scanner submit returned invalid JSON") from exc
     scan_uuid = str((payload or {}).get("uuid") or "").strip()
     if not scan_uuid:
         raise UrlScannerError("scan_error", "URL Scanner submit returned no scan id")
@@ -176,24 +230,36 @@ def _poll_result(
 ) -> dict[str, Any]:
     started = time.perf_counter()
     while True:
-        response = client.get(
+        status_code, raw_result = _request_bounded(
+            client,
+            "GET",
             f"{CF_API_BASE}/accounts/{account_id}/urlscanner/v2/result/{scan_uuid}",
+            max_bytes=_MAX_SCAN_JSON_BYTES,
+            context="result",
             headers=_scan_headers(token),
             timeout=_SUBMIT_TIMEOUT_SECONDS,
         )
-        if response.status_code == 404:
+        if status_code == 404:
             # Result not materialized yet — keep polling until the deadline.
-            pass
-        elif response.status_code != 200:
+            result = None
+        elif status_code != 200:
             raise UrlScannerError(
                 "scan_error",
-                f"URL Scanner result fetch returned {response.status_code}",
+                f"URL Scanner result fetch returned {status_code}",
             )
         else:
+            import json as _json
+
+            try:
+                result = _json.loads(raw_result)
+            except Exception as exc:  # noqa: BLE001
+                raise UrlScannerError(
+                    "scan_error", "URL Scanner result returned invalid JSON"
+                ) from exc
+        if result is not None:
             # Per Cloudflare's docs the result endpoint answers 404 while the
             # scan runs and 200 once it is done. A status field is optional,
             # so only honour it when present, case-insensitively.
-            result = _read_bounded_json(response, max_bytes=_MAX_SCAN_JSON_BYTES, context="result")
             task = (result or {}).get("task") or {}
             status = str(task.get("status") or "").lower()
             if status in ("failed", "aborted", "rejected", "error"):

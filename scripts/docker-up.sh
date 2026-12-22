@@ -56,6 +56,14 @@ for arg in "$@"; do
             if [[ -z $gh_id ]]; then
                 echo "warning: GITHUB_CLIENT_ID is not configured in backend/.env; the container runs with NODE_ENV=production and requires GitHub OAuth credentials for sign-in." >&2
             fi
+            secret_val=$(grep -E '^SECRET_KEY=' backend/.env | tail -n1 | cut -d= -f2- | tr -d '\r"' || true)
+            if [[ $secret_val == "change-me-in-production" ]]; then
+                echo "warning: SECRET_KEY in backend/.env is still the placeholder from .env.example; container startup will fail until replaced." >&2
+            fi
+            internal_val=$(grep -E '^INTERNAL_API_TOKEN=' backend/.env | tail -n1 | cut -d= -f2- | tr -d '\r"' || true)
+            if [[ $internal_val == "dev-internal-token" ]]; then
+                echo "warning: INTERNAL_API_TOKEN in backend/.env is still the dev token from .env.example; container startup will fail until replaced." >&2
+            fi
         fi
         break
     fi

@@ -488,7 +488,11 @@ def _safe_log_target(channel_type: str, address: str) -> str:
 
         host = (urlparse(address).hostname or "").strip()
         return f"webhook://{host or 'redacted'}"
-    return address[:80]
+    if "@" in address:
+        local, _, domain = address.partition("@")
+        prefix = local[:1] if local else ""
+        return f"{prefix}***@{domain[:64]}"
+    return "redacted"
 
 
 def _escape_slack_mrkdwn(text: str) -> str:
@@ -546,7 +550,7 @@ def _send_discord(
     safe_title = title.replace("\r", " ").replace("\n", " ").replace("`", "'")
     safe_body = _neutralize_code_fence(body[:1800])
     content = f"**{safe_title}**\n```\n{safe_body}\n```"
-    payload: dict = {"content": content}
+    payload: dict = {"content": content, "allowed_mentions": {"parse": []}}
     if screenshot_url and screenshot_url.startswith("https://"):
         payload["embeds"] = [{"image": {"url": screenshot_url}}]
     resp = _pinned_post(webhook_url, payload)

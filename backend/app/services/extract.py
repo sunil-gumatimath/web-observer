@@ -333,7 +333,13 @@ def _fragment_to_markdown(
     if markdownify is None:
         return extract_text(fragment_html, ignore_regexes=ignore_regexes)
     converter = _ObserverMarkdownConverter(**_MARKDOWN_CONVERTER_KWARGS)
-    md_text = converter.convert(fragment_html)
+    try:
+        md_text = converter.convert(fragment_html)
+    except RecursionError as exc:
+        raise ExtractionError(
+            "extraction_failed",
+            "HTML nesting is too deep to convert to Markdown",
+        ) from exc
     text = _normalize_markdown_fragment(md_text)
     return apply_ignore_regexes(text, ignore_regexes or [], preserve_markdown=True)
 
@@ -517,6 +523,20 @@ _BOILERPLATE_SELECTOR = (
 )
 
 
+_MAX_COOKIE_SCAN_DEPTH = 64
+
+
+def _dom_depth(node: Any, limit: int = _MAX_COOKIE_SCAN_DEPTH) -> int:
+    depth = 0
+    cur = node.parent
+    while cur is not None:
+        depth += 1
+        if depth > limit:
+            return depth
+        cur = cur.parent
+    return depth
+
+
 def _strip_cookie_banners(tree: HTMLParser) -> None:
     """Remove cookie/consent modals and floating banners without touching articles."""
     # Precompute ancestors of <main>/<article> in O(depth * count) so we never
@@ -541,7 +561,10 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
     candidates = tree.css(
         "dialog, [role], [aria-modal], [id], [class], [aria-label], div, section, aside, p"
     )
-    for node in candidates:
+    # Process deepest candidates first (reversed document order) so an inner
+    # cookie notice is decomposed before any wrapper around it, avoiding
+    # O(N^2) subtree text() + iter() rescans on deeply nested markup.
+    for node in reversed(candidates):
         if node.parent is None:
             continue
         if node.tag in {"html", "body", "main", "article"}:
@@ -550,6 +573,8 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
             continue
 
         is_dialog_or_attr = _is_dialog_node(node) or _has_cookie_attr(node)
+        if not is_dialog_or_attr and _dom_depth(node) > _MAX_COOKIE_SCAN_DEPTH:
+            continue
         if not is_dialog_or_attr and _inside_tags(node, ("main", "article")):
             continue
 
@@ -557,20 +582,6 @@ def _strip_cookie_banners(tree: HTMLParser) -> None:
         limit = 1200 if is_dialog_or_attr else 700
         if len(raw_text) > limit or not _is_cookie_consent_text(raw_text):
             continue
-
-        # Never decompose a wrapper element that encloses unrelated sibling content
-        # alongside a nested cookie notice element.
-        if not is_dialog_or_attr:
-            has_tighter_child = False
-            for child in node.iter(include_text=False):
-                if child is node or child.tag not in {"div", "section", "aside", "dialog", "p"}:
-                    continue
-                child_text = child.text(separator=" ", strip=True)
-                if _is_cookie_consent_text(child_text) and len(child_text) < len(raw_text):
-                    has_tighter_child = True
-                    break
-            if has_tighter_child:
-                continue
 
         node.decompose()
 

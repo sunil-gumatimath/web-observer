@@ -18,9 +18,9 @@ from app.services.digest import due_digest_workspaces, enqueue_workspace_digest
 from app.workers.broker import redis_broker  # noqa: F401
 from app.workers.notifications import deliver_outbox_message
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("digest_job")
 settings = get_settings()
+logging.basicConfig(level=settings.log_level)
+logger = logging.getLogger("digest_job")
 
 
 def run_once() -> int:

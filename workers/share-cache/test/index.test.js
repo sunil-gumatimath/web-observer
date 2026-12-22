@@ -130,3 +130,40 @@ test("skips caching when origin sends private/no-store/vary:cookie and caps TTL"
   );
   assert.deepEqual(stored, ["public, max-age=60"]);
 });
+
+test("honors s-maxage=0 and bypasses cache for /_next/static query strings", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalCaches = globalThis.caches;
+  const stored = [];
+  globalThis.caches = {
+    default: {
+      match: async () => undefined,
+      put: async (req, res) => {
+        stored.push([req.url, res.headers.get("cache-control")]);
+      },
+    },
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.caches = originalCaches;
+  });
+
+  globalThis.fetch = async () =>
+    new Response("ok", {
+      headers: { "Cache-Control": "public, max-age=3600, s-maxage=0" },
+    });
+  await worker.fetch(
+    makeRequest("/share/id"),
+    { CACHE_HOST: "public.example" },
+    { waitUntil: () => {} },
+  );
+  assert.equal(stored.length, 0);
+
+  globalThis.fetch = async () => new Response("js");
+  await worker.fetch(
+    makeRequest("/_next/static/chunks/a.js?x=1"),
+    { CACHE_HOST: "public.example" },
+    { waitUntil: () => {} },
+  );
+  assert.equal(stored.length, 0);
+});

@@ -237,6 +237,8 @@ def import_monitors(
             except SSRFError as exc:
                 return u, str(exc)
 
+        # Bound DNS resolution to the 30s deadline; do not fall back to
+        # sequential blocking getaddrinfo() for uncached rows after timeout.
         deadline = _time.monotonic() + 30.0
         pool = ThreadPoolExecutor(max_workers=min(16, len(candidate_urls)))
         timed_out = False
@@ -251,6 +253,9 @@ def import_monitors(
                     url_validation_cache[u] = err
                 except Exception:  # noqa: BLE001
                     url_validation_cache[futures[fut]] = "dns_error: DNS validation timed out"
+            if timed_out:
+                for u in futures.values():
+                    url_validation_cache.setdefault(u, "dns_error: DNS validation timed out")
         finally:
             pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
 

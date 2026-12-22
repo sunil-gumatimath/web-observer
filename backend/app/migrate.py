@@ -77,10 +77,10 @@ def _redact_url_credentials(message: str) -> str:
 
 
 def main() -> int:
-    logging.basicConfig(level=logging.INFO)
     try:
         settings = get_settings()
     except Exception as exc:  # noqa: BLE001
+        logging.basicConfig(level=logging.INFO)
         print(
             f"ERROR: backend configuration invalid: {_redact_url_credentials(str(exc))}\n"
             "Hint: mount or create backend/.env from .env.example, or set "
@@ -88,6 +88,7 @@ def main() -> int:
             file=sys.stderr,
         )
         return 1
+    logging.basicConfig(level=settings.log_level)
 
     skip = os.environ.get("WEB_OBSERVER_SKIP_MIGRATIONS", "").strip().lower()
     if skip in ("1", "true", "yes"):

@@ -92,7 +92,7 @@ def create_workspace(body: WorkspaceCreate, principal: HumanPrincipal, db: Db) -
         if owned >= cap:
             raise HTTPException(
                 status_code=403,
-                detail=f"Workspace limit reached ({cap}). Leave or delete a workspace first.",
+                detail=f"Workspace limit reached ({cap}). Contact an administrator to increase your limit.",
             )
 
     workspace = Workspace(name=body.name)
@@ -138,6 +138,12 @@ def update_workspace(
         "email_from",
     }
     data = body.model_dump(exclude_unset=True)
+    for required_field in ("name", "digest_cadence", "digest_hour_utc", "ai_summaries_enabled"):
+        if required_field in data and data[required_field] is None:
+            raise HTTPException(
+                status_code=422,
+                detail=f"{required_field} cannot be null",
+            )
     validated_base: str | None = None
     if "llm_api_key" in data and not str(data.get("llm_api_key") or "").strip():
         # Clearing a BYO key atomically clears its provider overrides and falls

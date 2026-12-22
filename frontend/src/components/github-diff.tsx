@@ -335,7 +335,9 @@ export function GithubDiff({
 
 	const host = (() => {
 		try {
-			return baseUrl ? new URL(baseUrl).host : null;
+			if (!baseUrl) return null;
+			const parsed = new URL(baseUrl);
+			return parsed.protocol === "http:" || parsed.protocol === "https:" ? parsed.host : null;
 		} catch {
 			return null;
 		}

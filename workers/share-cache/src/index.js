@@ -39,8 +39,9 @@ export default {
       return fetch(request);
     }
 
-    // Do not cache responses keyed by arbitrary query strings on /share/ pages.
-    if (url.pathname.startsWith("/share/") && url.search) {
+    // Do not cache responses keyed by arbitrary query strings on /share/ or
+    // /_next/static/ routes.
+    if (url.search) {
       return fetch(request);
     }
 
@@ -66,12 +67,16 @@ export default {
         return res;
       }
       const isStatic = url.pathname.startsWith("/_next/static/");
-      const maxAgeMatch = /max-age=(\d+)/.exec(originCc);
+      const sMaxAgeMatch = /(?:^|[,\s])s-maxage=(\d+)/.exec(originCc);
+      const maxAgeMatch = /(?:^|[,\s])max-age=(\d+)/.exec(originCc);
+      const originSmaxAge = sMaxAgeMatch ? Number(sMaxAgeMatch[1]) : null;
       const originMaxAge = maxAgeMatch ? Number(maxAgeMatch[1]) : null;
+      // Honor s-maxage over max-age for shared caches (RFC 9111).
+      const directiveTtl = originSmaxAge !== null ? originSmaxAge : originMaxAge;
       const defaultTtl = isStatic ? 31536000 : 300;
       const effectiveTtl =
-        originMaxAge !== null && Number.isFinite(originMaxAge)
-          ? Math.min(originMaxAge, defaultTtl)
+        directiveTtl !== null && Number.isFinite(directiveTtl)
+          ? Math.min(directiveTtl, defaultTtl)
           : defaultTtl;
       if (effectiveTtl <= 0) return res;
       const cacheRes = new Response(res.clone().body, res);

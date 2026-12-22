@@ -22,7 +22,10 @@ _ENTRY_LINK_RELS = frozenset(("", "alternate"))
 
 def _is_http_url(value: str) -> bool:
     """Return True when *value* is a usable http(s) URL (not an opaque GUID)."""
-    parsed = urlparse(value)
+    try:
+        parsed = urlparse(value)
+    except ValueError:
+        return False
     return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
 
 

@@ -52,8 +52,11 @@ def _abs(base_url: str, candidate: str) -> str | None:
     low = candidate.lower()
     if low.startswith("data:") or low.startswith("blob:") or low.startswith("javascript:"):
         return None
-    resolved = urljoin(base_url, candidate)
-    if urlparse(resolved).scheme.lower() not in ("http", "https"):
+    try:
+        resolved = urljoin(base_url, candidate)
+        if urlparse(resolved).scheme.lower() not in ("http", "https"):
+            return None
+    except ValueError:
         return None
     return resolved
 
@@ -742,6 +745,9 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
 
     # Do not overwrite a previously re-hosted logo with a guessed provider
     # fallback when the page fetch failed transiently.
+    import time as _time
+
+    budget_deadline = _time.monotonic() + 60.0
     stored_logo_bytes: bytes | None = None
     if meta.from_fallback and previous.get("logo_path"):
         brand["logo_path"] = previous["logo_path"]
@@ -752,6 +758,9 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
         # icons first, then Google HD 256, Google 128, DuckDuckGo, Unavatar,
         # direct /favicon.ico.
         for logo_src in meta.logo_candidates:
+            if _time.monotonic() >= budget_deadline:
+                logger.info("brand_asset_budget_exhausted stage=logo monitor_id=%s", monitor.id)
+                break
             data = _download_image(logo_src)
             if data and len(data) <= MAX_ASSET_OBJECT_SIZE:
                 ext, content_type = sniff_image_type(data)
@@ -777,6 +786,9 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
             brand["logo_path"] = previous["logo_path"]
             brand["logo_url"] = previous.get("logo_url")
     for hero_src in meta.hero_candidates[:10]:
+        if _time.monotonic() >= budget_deadline:
+            logger.info("brand_asset_budget_exhausted stage=hero monitor_id=%s", monitor.id)
+            break
         if (
             hero_src == brand.get("logo_url")
             and brand["logo_path"]
@@ -799,11 +811,24 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
                 break
             except Exception as exc:  # noqa: BLE001
                 logger.debug("brand_hero_store_failed error=%s", exc)
-    # A degraded re-discovery (e.g. only fallback logos) can clear a
-    # previously stored hero; keep the old hero when nothing new was found.
-    if (meta.from_fallback or not meta.hero_candidates) and previous.get("hero_path"):
+    # Keep the previous hero whenever no replacement hero was stored, even if
+    # hero_candidates was non-empty and every download failed transiently.
+    if not brand["hero_path"] and previous.get("hero_path"):
         brand["hero_path"] = previous["hero_path"]
         brand["hero_url"] = previous.get("hero_url")
+    # Clean up superseded keys (e.g. logo.svg -> logo.png) best-effort.
+    try:
+        from app.services.storage import delete_object
+
+        old_keys = set(brand_asset_keys(previous))
+        new_keys = set(brand_asset_keys(brand))
+        for stale_key in old_keys - new_keys:
+            try:
+                delete_object(stale_key)
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("brand_stale_asset_delete_failed key=%s error=%s", stale_key, exc)
+    except Exception:  # noqa: BLE001
+        pass
     return brand
 
 
@@ -949,6 +974,17 @@ def _safe_object_key(object_key: str | None) -> bool:
     if any(part in ("", ".", "..") for part in parts):
         return False
     return True
+
+
+def is_brand_preview_asset_key(object_key: str | None) -> bool:
+    if not (_safe_object_key(object_key) and object_key):
+        return False
+    parts = object_key.split("/")
+    return (
+        len(parts) == 3
+        and parts[0] == "brand-assets"
+        and parts[2].startswith("preview.")
+    )
 
 
 def brand_asset_allowed(object_key: str | None) -> bool:

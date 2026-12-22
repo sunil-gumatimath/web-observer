@@ -299,6 +299,7 @@ def purge_expired_snapshots(
             snap_keys.append((snap, raw_key, text_key, shot_keys, is_ref))
 
         deleted_ok = _delete_objects_batch(candidate_keys)
+        failed_snap_ids: set[Any] = set()
         for snap, raw_key, text_key, shot_keys, clear_keys in snap_keys:
             if raw_key and raw_key in deleted_ok:
                 objects_deleted += 1
@@ -313,6 +314,17 @@ def purge_expired_snapshots(
             for shot_key in shot_keys:
                 if shot_key in deleted_ok:
                     objects_deleted += 1
+            if not clear_keys:
+                snap_all_keys = [k for k in (raw_key, text_key, *shot_keys) if k]
+                if any(k not in deleted_ok for k in snap_all_keys):
+                    failed_snap_ids.add(snap.id)
+
+        if failed_snap_ids:
+            logger.warning(
+                "retention_keeping_snapshots_with_failed_object_delete count=%d",
+                len(failed_snap_ids),
+            )
+            purged = [s for s in purged if s.id not in failed_snap_ids]
 
         if purged:
             for i in range(0, len(purged), _IN_CHUNK_SIZE):
@@ -368,19 +380,36 @@ def purge_expired_snapshots(
 
             old_run_ids: list[uuid.UUID] = []
             run_screenshot_keys: list[str] = []
+            run_key_map: dict[uuid.UUID, list[str]] = {}
             for run_id, monitor_id in old_runs:
                 if run_id is None:
                     continue
+                keys_for_run: list[str] = []
                 if monitor_id is not None:
                     for suffix in (".png", ".diff.png"):
                         screenshot_key = f"screenshots/{monitor_id}/{run_id}{suffix}"
                         if object_exists(screenshot_key):
                             run_screenshot_keys.append(screenshot_key)
+                            keys_for_run.append(screenshot_key)
+                run_key_map[run_id] = keys_for_run
                 old_run_ids.append(run_id)
 
+            deleted_run_ok: set[str] = set()
             if run_screenshot_keys:
                 deleted_run_ok = _delete_objects_batch(run_screenshot_keys)
                 objects_deleted += sum(1 for k in run_screenshot_keys if k in deleted_run_ok)
+                kept_runs = [
+                    rid
+                    for rid in old_run_ids
+                    if any(k not in deleted_run_ok for k in run_key_map.get(rid, ()))
+                ]
+                if kept_runs:
+                    logger.warning(
+                        "retention_keeping_runs_with_failed_object_delete count=%d",
+                        len(kept_runs),
+                    )
+                    kept_set = set(kept_runs)
+                    old_run_ids = [rid for rid in old_run_ids if rid not in kept_set]
 
             for i in range(0, len(old_run_ids), _IN_CHUNK_SIZE):
                 batch_run_ids = old_run_ids[i : i + _IN_CHUNK_SIZE]
@@ -461,3 +490,47 @@ def purge_expired_sessions(
     if sessions_deleted:
         logger.info("retention_sessions_deleted count=%s", sessions_deleted)
     return sessions_deleted
+
+
+def purge_expired_delivery_logs(
+    db: Session,
+    *,
+    now: datetime | None = None,
+    retention_days: int | None = None,
+) -> int:
+    """Purge terminal notification_outbox, notification_deliveries and webhook_deliveries rows."""
+    from app.models import NotificationDelivery, NotificationOutbox, WebhookDelivery
+
+    settings = get_settings()
+    days = (
+        int(retention_days)
+        if retention_days is not None
+        else max(int(getattr(settings, "retention_days", 90)), 1)
+    )
+    cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
+    deleted = 0
+    if not isinstance(db, Session):
+        return 0
+
+    for model, status_col, allowed_statuses in (
+        (NotificationDelivery, None, None),
+        (NotificationOutbox, NotificationOutbox.status, ("sent", "failed")),
+        (WebhookDelivery, WebhookDelivery.status, ("sent", "failed", "delivered")),
+    ):
+        while True:
+            id_q = select(model.id).where(model.created_at < cutoff)
+            if status_col is not None and allowed_statuses is not None:
+                id_q = id_q.where(status_col.in_(allowed_statuses))
+            batch_ids = list(db.scalars(id_q.limit(_RETENTION_BATCH_SIZE)).all())
+            if not batch_ids:
+                break
+            res = db.execute(
+                sa_delete(model)
+                .where(model.id.in_(batch_ids))
+                .execution_options(synchronize_session=False)
+            )
+            deleted += int(res.rowcount or len(batch_ids))  # type: ignore[attr-defined]
+            db.commit()
+            if len(batch_ids) < _RETENTION_BATCH_SIZE:
+                break
+    return deleted
