@@ -320,6 +320,7 @@ export default function MonitorsPage() {
 				</div>
 			)}
 			{monitors.length === 0 ? (
+				error ? null : (
 				<EmptyState
 					title="No monitors"
 					body="Create a monitor for a public URL or CSS selector section."
@@ -329,6 +330,7 @@ export default function MonitorsPage() {
 						</Link>
 					}
 				/>
+				)
 			) : (
 				<>
 					<div className="mb-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">

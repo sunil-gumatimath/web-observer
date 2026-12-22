@@ -593,6 +593,50 @@ def _share_token_allows_screenshot(
     return False
 
 
+def _session_allows_brand_preview(request: Request, db, object_key: str) -> bool:
+    parts = object_key.split("/")
+    if len(parts) != 3 or parts[0] != "brand-assets" or not parts[2].startswith("preview."):
+        return False
+    try:
+        monitor_id = uuid.UUID(parts[1])
+    except ValueError:
+        return False
+    try:
+        from app.auth import get_current_principal, require_workspace_member
+
+        principal = get_current_principal(request, db)
+        monitor = db.get(Monitor, monitor_id)
+        if monitor is None:
+            return False
+        require_workspace_member(monitor.workspace_id, principal, db)
+        return True
+    except HTTPException:
+        return False
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _share_token_allows_brand_preview(db, object_key: str, share_token: str) -> bool:
+    scalar_fn = getattr(db, "scalar", None)
+    if scalar_fn is None:
+        return False
+    parts = object_key.split("/")
+    if len(parts) != 3 or parts[0] != "brand-assets" or not parts[2].startswith("preview."):
+        return False
+    try:
+        monitor_id = uuid.UUID(parts[1])
+    except ValueError:
+        return False
+    row = scalar_fn(
+        select(ShareLink).where(ShareLink.token_hash.in_(candidate_hashes(share_token)))
+    )
+    if row is None or not getattr(row, "enabled", False):
+        return False
+    if _is_expired(getattr(row, "expires_at", None), datetime.now(UTC)):
+        return False
+    return getattr(row, "monitor_id", None) == monitor_id
+
+
 _BRAND_ASSET_CACHE_MAX_ITEMS = 128
 _BRAND_ASSET_CACHE_MAX_BYTES = 2 * 1024 * 1024
 _BRAND_ASSET_CACHE_TTL_SECONDS = 300.0
@@ -645,22 +689,31 @@ def get_public_brand_asset(
     request: Request,
     object_key: str,
 ) -> Response:
+    from app.services.branding import is_brand_preview_asset_key
+
     is_brand = brand_asset_allowed(object_key)
+    is_brand_preview = is_brand_preview_asset_key(object_key)
     is_screenshot = is_screenshot_asset_key(object_key)
     if not is_brand and not is_screenshot:
         return Response(status_code=404)
 
-    if is_screenshot:
+    if is_screenshot or is_brand_preview:
         exp = request.query_params.get("exp")
         sig = request.query_params.get("sig")
         share_token = request.query_params.get("share_token")
         authorized = verify_screenshot_signature(object_key, exp=exp, sig=sig)
-        if not authorized and share_token:
+        if not authorized and (share_token or is_brand_preview):
             dep = request.app.dependency_overrides.get(get_db, get_db)
             gen = dep()
             db = next(gen)
             try:
-                authorized = _share_token_allows_screenshot(db, object_key, share_token)
+                if is_brand_preview:
+                    if share_token:
+                        authorized = _share_token_allows_brand_preview(db, object_key, share_token)
+                    if not authorized:
+                        authorized = _session_allows_brand_preview(request, db, object_key)
+                else:
+                    authorized = _share_token_allows_screenshot(db, object_key, share_token or "")
             finally:
                 try:
                     next(gen)
@@ -671,7 +724,8 @@ def get_public_brand_asset(
 
     # Do not let attacker-supplied arbitrary ?v= query strings multiply cache keys.
     version = ""
-    cached = _get_cached_brand_asset(object_key, version) if is_brand else None
+    is_public_brand = is_brand and not is_brand_preview
+    cached = _get_cached_brand_asset(object_key, version) if is_public_brand else None
     if cached is not None:
         data, media_type, etag = cached
     else:
@@ -683,7 +737,7 @@ def get_public_brand_asset(
         # returned 200 but rendered as a broken image in the browser.
         _ext, media_type = sniff_image_type(data)
         etag = f'"{hashlib.sha256(data).hexdigest()[:16]}"'
-        if is_brand:
+        if is_public_brand:
             _put_cached_brand_asset(object_key, version, data, media_type, etag)
 
     # Brand assets come from arbitrary third-party pages. An SVG is an active
@@ -691,14 +745,16 @@ def get_public_brand_asset(
     # under a locked-down CSP: a script smuggled into a re-hosted SVG cannot
     # execute in the application origin. Browsers ignore Content-Disposition
     # for <img src>, so dashboard/share-page rendering is unaffected.
-    cache_control = "private, no-store" if is_screenshot else "public, max-age=86400"
+    cache_control = (
+        "private, no-store" if (is_screenshot or is_brand_preview) else "public, max-age=86400"
+    )
     headers = {
         "Cache-Control": cache_control,
         "Content-Disposition": "attachment",
         "Content-Security-Policy": "sandbox; default-src 'none'; base-uri 'none'",
         "X-Content-Type-Options": "nosniff",
     }
-    if is_brand:
+    if is_public_brand:
         headers["ETag"] = etag
         if_none_match = request.headers.get("if-none-match")
         if if_none_match and etag in if_none_match:

@@ -181,13 +181,17 @@ _MAX_CHILD_SITEMAPS = 20
 
 
 def _same_origin(candidate: str, base_url: str) -> bool:
-    c = urlparse(candidate)
-    b = urlparse(base_url)
+    try:
+        c = urlparse(candidate)
+        b = urlparse(base_url)
+        c_port = c.port or (443 if c.scheme.lower() == "https" else 80)
+        b_port = b.port or (443 if b.scheme.lower() == "https" else 80)
+    except ValueError:
+        return False
     return (
         c.scheme.lower() in ("http", "https")
         and (c.hostname or "").lower().rstrip(".") == (b.hostname or "").lower().rstrip(".")
-        and (c.port or (443 if c.scheme.lower() == "https" else 80))
-        == (b.port or (443 if b.scheme.lower() == "https" else 80))
+        and c_port == b_port
     )
 
 
@@ -255,6 +259,7 @@ def discover_sitemap_urls(
     empty_leaf_documents = 0
     empty_index_documents = 0
     failed_child_sitemaps = 0
+    timed_out_children = False
 
     def _record_leaf(root_tag: str | None, locs: list[str]) -> None:
         nonlocal leaf_documents, empty_leaf_documents
@@ -326,6 +331,7 @@ def discover_sitemap_urls(
                 continue
             req_timeout = _remaining_timeout()
             if req_timeout is None:
+                timed_out_children = True
                 break
             if sm in seen:
                 continue
@@ -341,12 +347,14 @@ def discover_sitemap_urls(
             _file_document(doc)
 
     # 3) Recurse into child sitemaps (sitemapindex), bounded by depth and budget.
+    truncated_children = False
     if child_sitemaps:
         fetched_children = 0
         for child, child_depth in child_sitemaps:
             if not _same_origin(child, base_url):
                 continue
             if fetched_children >= _MAX_CHILD_SITEMAPS:
+                truncated_children = True
                 break
             if child_depth > limits.max_depth:
                 failed_child_sitemaps += 1
@@ -355,7 +363,7 @@ def discover_sitemap_urls(
                 break
             req_timeout = _remaining_timeout()
             if req_timeout is None:
-                failed_child_sitemaps += 1
+                timed_out_children = True
                 break
             if child in seen:
                 continue
@@ -404,7 +412,11 @@ def discover_sitemap_urls(
         # removed" after a baseline.
         all_leaves_empty = bool(leaf_documents and empty_leaf_documents == leaf_documents)
         only_empty_indexes = bool(empty_index_documents and leaf_documents == 0)
-        if (all_leaves_empty or only_empty_indexes) and failed_child_sitemaps == 0:
+        if (
+            (all_leaves_empty or only_empty_indexes)
+            and failed_child_sitemaps == 0
+            and not timed_out_children
+        ):
             raise SitemapError(
                 "sitemap_empty",
                 "The site's sitemap parsed but lists no page URLs.",
@@ -413,6 +425,12 @@ def discover_sitemap_urls(
         raise SitemapError(
             "no_sitemap",
             f"No sitemap found for this site (tried {tried}, and robots.txt).",
+        )
+    if failed_child_sitemaps > 0 or truncated_children:
+        raise SitemapError(
+            "sitemap_partial",
+            "Sitemap index discovery was incomplete "
+            f"(failed_children={failed_child_sitemaps}, truncated={truncated_children}).",
         )
     return parsed
 

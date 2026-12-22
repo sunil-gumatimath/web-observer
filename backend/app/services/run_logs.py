@@ -67,7 +67,12 @@ def build_run_log_filters(
         conds.append(MonitorRun.created_at >= parse_log_date(date_from, "date_from"))
     if date_to:
         to_day = parse_log_date(date_to, "date_to")
-        conds.append(MonitorRun.created_at < to_day + timedelta(days=1))
+        try:
+            upper_bound = to_day + timedelta(days=1)
+        except OverflowError:
+            upper_bound = None
+        if upper_bound is not None:
+            conds.append(MonitorRun.created_at < upper_bound)
     return conds
 
 

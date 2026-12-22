@@ -156,14 +156,14 @@ describe("SelectorPicker component (#113, #123)", () => {
 
 		fireEvent.click(screen.getByRole("button", { name: "Load preview" }));
 
-		await waitFor(() => {
+		const previewHost = await waitFor(() => {
 			expect(screen.getByText(/Hover to highlight, click to select/i)).toBeTruthy();
+			const host = document.querySelector(".max-h-\\[45vh\\]") as HTMLDivElement;
+			expect(host).toBeTruthy();
+			expect(host.shadowRoot).toBeTruthy();
+			return host;
 		});
-
-		const previewHost = document.querySelector(".max-h-\\[45vh\\]") as HTMLDivElement;
-		expect(previewHost).toBeTruthy();
 		const shadow = previewHost.shadowRoot;
-		expect(shadow).toBeTruthy();
 		expect(shadow!.querySelector("script")).toBeNull();
 
 		const link = shadow!.querySelector("a.post-link") as HTMLAnchorElement;

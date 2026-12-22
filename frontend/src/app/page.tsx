@@ -106,7 +106,7 @@ export default function HomePage() {
                 <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#23252a]" />
                 <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#23252a]" />
                 <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-[#23252a]" />
-                <span className="ml-2 truncate font-mono text-[11px] text-[#62666d]">app.webobserver.dev/monitors/mon_stripe_pricing</span>
+                <span className="ml-2 truncate font-mono text-[11px] text-[#8a8f98]">app.webobserver.dev/monitors/mon_stripe_pricing</span>
               </div>
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1 rounded-full bg-[#141516] px-2 py-0.5 text-[11px] font-medium text-[#d0d6e0] border border-[#23252a]">
@@ -157,12 +157,12 @@ export default function HomePage() {
                 </div>
                 <div className="divide-y divide-[#23252a] p-3 text-[11px] leading-relaxed">
                   <div className="flex items-start gap-3 text-rose-400">
-                    <span className="w-6 shrink-0 select-none text-right text-[#62666d]">42</span>
+                    <span className="w-6 shrink-0 select-none text-right text-[#8a8f98]">42</span>
                     <span className="select-none">-</span>
                     <span>&lt;span class=&quot;price&quot;&gt;2.9% + 30¢ per transaction&lt;/span&gt;</span>
                   </div>
                   <div className="flex items-start gap-3 pt-1 text-[#27a644]">
-                    <span className="w-6 shrink-0 select-none text-right text-[#62666d]">42</span>
+                    <span className="w-6 shrink-0 select-none text-right text-[#8a8f98]">42</span>
                     <span className="select-none">+</span>
                     <span>&lt;span class=&quot;price&quot;&gt;2.9% + 35¢ per transaction&lt;/span&gt;</span>
                   </div>
@@ -217,7 +217,7 @@ export default function HomePage() {
               Read documentation
             </Link>
           </div>
-          <div className="mx-auto mt-8 flex max-w-3xl flex-wrap items-center justify-center gap-x-6 gap-y-2 border-t border-[#23252a] pt-6 font-mono text-[11px] uppercase tracking-[0.1em] text-[#62666d]">
+          <div className="mx-auto mt-8 flex max-w-3xl flex-wrap items-center justify-center gap-x-6 gap-y-2 border-t border-[#23252a] pt-6 font-mono text-[11px] uppercase tracking-[0.1em] text-[#8a8f98]">
             {trustBar.map((t) => (
               <span key={t}>{t}</span>
             ))}

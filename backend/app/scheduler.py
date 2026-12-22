@@ -22,16 +22,16 @@ from app.db import SessionLocal
 from app.models import Monitor, MonitorRun
 from app.models.entities import RunStatus, needs_browser
 from app.services.run_reaper import reap_stuck_runs
-from app.services.usage import try_reserve_check_slot
+from app.services.usage import release_check_slot, try_reserve_check_slot
 from app.services.webhooks import reap_stuck_webhook_deliveries
 from app.workers.ai_enrich import recover_stale_ai_enrichments
 from app.workers.broker import redis_broker  # noqa: F401
 from app.workers.enqueue import enqueue_check
 from app.workers.notifications import reap_stuck_outbox_messages
 
-logging.basicConfig(level=logging.INFO)
-logger = logging.getLogger("scheduler")
 settings = get_settings()
+logging.basicConfig(level=settings.log_level)
+logger = logging.getLogger("scheduler")
 
 _running = True
 _INSTANCE_ID = f"scheduler-{uuid.uuid4().hex[:10]}"
@@ -58,6 +58,13 @@ def _resolve_timezone(tz_name: str | None) -> tzinfo:
         return UTC
 
 
+_MAX_INTERVAL_MINUTES = 525_600  # 1 year; prevents timedelta OverflowError
+
+
+def _clamp_interval_minutes(interval_minutes: int | None) -> int:
+    return min(max(int(interval_minutes or 60), 1), _MAX_INTERVAL_MINUTES)
+
+
 def _claim_slot(now: datetime, interval_minutes: int, timezone: str | None = None) -> datetime:
     """Truncate *now* down to the monitor's schedule grid in *timezone*.
 
@@ -69,7 +76,7 @@ def _claim_slot(now: datetime, interval_minutes: int, timezone: str | None = Non
     slots (and distinct idempotency keys) rather than colliding on ``fold=0``.
     """
     tz = _resolve_timezone(timezone)
-    interval_seconds = max(int(interval_minutes or 60), 1) * 60
+    interval_seconds = _clamp_interval_minutes(interval_minutes) * 60
     if tz is UTC:
         epoch = int(now.timestamp())
         return datetime.fromtimestamp(epoch - (epoch % interval_seconds), tz=UTC)
@@ -99,7 +106,7 @@ def _next_run_for_slot(
     now: datetime, interval_minutes: int, timezone: str | None = None
 ) -> datetime:
     """Return the next schedule boundary after *now* in *timezone* (as UTC)."""
-    minutes = max(int(interval_minutes or 60), 1)
+    minutes = _clamp_interval_minutes(interval_minutes)
     tz = _resolve_timezone(timezone)
     slot = _claim_slot(now, minutes, timezone=timezone)
     if tz is not UTC and minutes >= 1440 and minutes % 1440 == 0:
@@ -331,13 +338,49 @@ def release_expired_logic() -> None:
         db.commit()
 
 
+def _cancel_failed_enqueue(run_id: uuid.UUID, exc: Exception) -> None:
+    """Mark a run cancelled when the broker rejects it so the reaper does not
+    count an infrastructure outage as a monitor failure or emit a false alert."""
+    now = datetime.now(UTC)
+    try:
+        with SessionLocal() as db:
+            run = db.get(MonitorRun, run_id)
+            if run is None or run.status != RunStatus.QUEUED.value:
+                return
+            run.status = RunStatus.CANCELLED.value
+            run.error_code = "enqueue_failed"
+            run.error_message = str(exc)[:500]
+            run.finished_at = now
+            # Free the slot idempotency key so the next scheduler pass retries
+            # the same slot instead of skipping the entire interval.
+            run.idempotency_key = f"enqueue_failed:{run.id}"
+            if getattr(run, "quota_reserved", False):
+                reserved_at = (
+                    getattr(run, "queued_at", None)
+                    or getattr(run, "scheduled_at", None)
+                    or getattr(run, "created_at", None)
+                )
+                release_check_slot(db, run.workspace_id, reserved_at=reserved_at)
+                run.quota_reserved = False
+            monitor = db.get(Monitor, run.monitor_id)
+            if monitor is not None:
+                monitor.next_run_at = now
+                monitor.lease_owner = None
+                monitor.lease_expires_at = None
+            db.commit()
+    except Exception as db_exc:  # noqa: BLE001
+        logger.warning("scheduler_enqueue_cancel_failed run_id=%s error=%s", run_id, db_exc)
+
+
 def _enqueue_batch(jobs: list[tuple[uuid.UUID, bool]]) -> None:
-    """Best-effort enqueue per job so one broker failure does not strand the batch."""
+    """Best-effort enqueue per job; cancel stranded runs on broker failure so the
+    reaper does not count an infrastructure outage as a monitor failure."""
     for run_id, browser_required in jobs:
         try:
             enqueue_check(str(run_id), needs_browser=browser_required)
         except Exception as exc:  # noqa: BLE001 - isolate broker failures per job
             logger.warning("scheduler_enqueue_failed run_id=%s error=%s", run_id, exc)
+            _cancel_failed_enqueue(run_id, exc)
 
 
 def run_once() -> int:

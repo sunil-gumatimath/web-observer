@@ -81,12 +81,13 @@ RUN python -m playwright install --with-deps chromium \
 # the version matches the one that produced the build above.
 COPY --from=node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070 /usr/local/bin/node /usr/local/bin/node
 
-# Docker Desktop and default container runtimes forbid user namespaces for
-# Chromium's OS sandbox; override to "false" on runtimes that allow them.
+# Chromium's OS sandbox is enabled by default. On runtimes that forbid user
+# namespaces (such as some Docker Desktop configs), set
+# WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true explicitly.
 ENV NEXT_TELEMETRY_DISABLED=1 \
     NODE_ENV=production \
     REDIS_URL=redis://127.0.0.1:6379/0 \
-    WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true
+    WEB_OBSERVER_CHROMIUM_NO_SANDBOX=false
 
 # Create the unprivileged runtime user before copying application files so
 # COPY --chown avoids duplicating the /app layer.
@@ -120,7 +121,7 @@ EXPOSE 3000 8002
 USER app
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=90s --retries=3 \
-    CMD curl -fsS http://127.0.0.1:8002/health >/dev/null \
+    CMD curl -fsS http://127.0.0.1:8002/ready >/dev/null \
         && curl -fsS -o /dev/null http://127.0.0.1:3000/ \
         || exit 1
 

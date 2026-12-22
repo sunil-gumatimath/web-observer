@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -237,6 +237,8 @@ def import_monitors(
             except SSRFError as exc:
                 return u, str(exc)
 
+        # Bound DNS resolution to the 30s deadline; do not fall back to
+        # sequential blocking getaddrinfo() for uncached rows after timeout.
         deadline = _time.monotonic() + 30.0
         pool = ThreadPoolExecutor(max_workers=min(16, len(candidate_urls)))
         timed_out = False
@@ -251,6 +253,9 @@ def import_monitors(
                     url_validation_cache[u] = err
                 except Exception:  # noqa: BLE001
                     url_validation_cache[futures[fut]] = "dns_error: DNS validation timed out"
+            if timed_out:
+                for u in futures.values():
+                    url_validation_cache.setdefault(u, "dns_error: DNS validation timed out")
         finally:
             pool.shutdown(wait=not timed_out, cancel_futures=timed_out)
 
@@ -412,6 +417,17 @@ def import_monitors(
             except Exception as exc:  # noqa: BLE001
                 _record_error(result, idx, str(exc))
                 break
+            # Re-read count under the workspace FOR UPDATE lock acquired above
+            # so concurrent bulk imports cannot overshoot max_monitors.
+            if isinstance(db, Session):
+                existing_count = (
+                    db.scalar(
+                        select(func.count())
+                        .select_from(Monitor)
+                        .where(Monitor.workspace_id == workspace.id)
+                    )
+                    or 0
+                )
             quota_checked = True
         max_monitors = getattr(plan, "max_monitors", None)
         if max_monitors is not None and existing_count + len(result.created) >= max_monitors:

@@ -615,7 +615,7 @@ class MonitorCreate(_MonitorValidationMixin, BaseModel):
     mode: str = "page_content"
     css_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
     wait_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
-    schedule_interval_minutes: int | None = Field(default=None, ge=1)
+    schedule_interval_minutes: int | None = Field(default=None, ge=1, le=525_600)
     timezone: str = Field(default="UTC", max_length=64)
     timeout_seconds: int = Field(default=30, ge=5, le=120)
     max_response_bytes: int = Field(default=2_000_000, ge=1024, le=10_000_000)
@@ -689,7 +689,7 @@ class MonitorUpdate(_MonitorValidationMixin, BaseModel):
     mode: str | None = None
     css_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
     wait_selector: str | None = Field(default=None, max_length=MAX_SELECTOR_LEN)
-    schedule_interval_minutes: int | None = Field(default=None, ge=1)
+    schedule_interval_minutes: int | None = Field(default=None, ge=1, le=525_600)
     timezone: str | None = Field(default=None, max_length=64)
     timeout_seconds: int | None = Field(default=None, ge=5, le=120)
     max_response_bytes: int | None = Field(default=None, ge=1024, le=10_000_000)

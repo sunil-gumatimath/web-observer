@@ -74,6 +74,7 @@ async function fetchAlertsTabData(ws: string, f: Filter, lim: number, force = fa
 			() =>
 				api.listAlerts(ws, {
 					unread_only: f === "unread",
+					noise_only: f === "noise",
 					include_noise: f === "noise",
 					limit: lim,
 				}),
@@ -642,7 +643,7 @@ export default function AlertsPage() {
 
 			{/* Alerts Feed */}
 			{alerts.length === 0 ? (
-				filter === "unread" && summary && summary.total > summary.noise ? (
+				error ? null : filter === "unread" && summary && summary.total > summary.noise ? (
 					<EmptyState
 						title="All caught up"
 						body="You have no unread alerts. Switch to Signal to review past changes."

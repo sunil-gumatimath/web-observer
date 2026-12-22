@@ -103,6 +103,10 @@ def get_plan(workspace: Workspace) -> PlanLimits:
 
 
 def assert_can_create_monitor(db: Session, workspace: Workspace) -> None:
+    # Lock the workspace row so concurrent creates serialize the count check.
+    ws_id = getattr(workspace, "id", None)
+    if ws_id is not None and isinstance(db, Session):
+        db.scalar(select(Workspace.id).where(Workspace.id == ws_id).with_for_update())
     limits = get_plan(workspace)
     count = db.scalar(
         select(func.count()).select_from(Monitor).where(Monitor.workspace_id == workspace.id)

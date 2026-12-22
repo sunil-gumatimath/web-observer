@@ -1,0 +1,3 @@
+# Keep shell scripts LF-only so WSL / Linux bash executes them cleanly
+# even on Windows checkouts with core.autocrlf=true.
+*.sh text eol=lf

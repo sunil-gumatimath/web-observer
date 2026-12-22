@@ -92,7 +92,7 @@ export async function isGithubOAuthEnabled(): Promise<boolean> {
         authStatusCache = { value: enabled, fetchedAt: Date.now() };
         return enabled;
       })
-      .catch(() => false)
+      .catch(() => true)
       .finally(() => {
         authStatusPromise = null;
       });
@@ -157,14 +157,34 @@ async function fetchCore<T>(
   }
 
   let res: Response;
+  let body: unknown = null;
+  let blobResult: Blob | null = null;
   try {
     res = await fetch(`${config.apiBaseUrl}${path}`, {
       ...init,
-      credentials: "include",
+      credentials: authenticated ? "include" : "omit",
       signal: controller.signal,
       ...(headers ? { headers: { ...headers, ...(init?.headers ?? {}) } } : {}),
       cache: "no-store",
     });
+
+    if (res.status === 204) {
+      return undefined as T;
+    }
+
+    if (res.ok && asBlob) {
+      blobResult = await res.blob();
+    } else {
+      const text = await res.text();
+      body = authenticated && !asBlob ? null : text;
+      if (text) {
+        try {
+          body = JSON.parse(text);
+        } catch {
+          body = text;
+        }
+      }
+    }
   } catch (err) {
     if (authenticated && err instanceof Error && err.name === "AbortError") {
       if (parentSignal?.aborted) throw err;
@@ -184,22 +204,8 @@ async function fetchCore<T>(
     }
   }
 
-  if (res.status === 204) {
-    return undefined as T;
-  }
-
-  if (res.ok && asBlob) {
-    return (await res.blob()) as T;
-  }
-
-  const text = await res.text();
-  let body: unknown = authenticated && !asBlob ? null : text;
-  if (text) {
-    try {
-      body = JSON.parse(text);
-    } catch {
-      body = text;
-    }
+  if (blobResult !== null) {
+    return blobResult as T;
   }
 
   if (!res.ok) {
@@ -440,10 +446,11 @@ export const api = {
 
   listAlerts: (
     workspaceId: string,
-    opts?: { unread_only?: boolean; include_noise?: boolean; limit?: number },
+    opts?: { unread_only?: boolean; include_noise?: boolean; noise_only?: boolean; limit?: number },
   ) => {
     const q = new URLSearchParams();
     if (opts?.unread_only) q.set("unread_only", "true");
+    if (opts?.noise_only) q.set("noise_only", "true");
     if (opts?.include_noise) q.set("include_noise", "true");
     if (opts?.limit) q.set("limit", String(opts.limit));
     const qs = q.toString();
