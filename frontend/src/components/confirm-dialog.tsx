@@ -99,6 +99,9 @@ export function ConfirmButton({
 		try {
 			await onConfirm();
 			setOpen(false);
+		} catch {
+			// Callers report the failure through `error` / their own state; keep the
+			// dialog open rather than leaving an unhandled rejection behind.
 		} finally {
 			pendingRef.current = false;
 			setPending(false);

@@ -816,20 +816,23 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
     if not brand["hero_path"] and previous.get("hero_path"):
         brand["hero_path"] = previous["hero_path"]
         brand["hero_url"] = previous.get("hero_url")
-    _delete_superseded_assets(previous, brand)
     return brand
 
 
-def _delete_superseded_assets(previous: dict, brand: dict) -> None:
-    """Delete objects this refresh replaced (e.g. ``logo.svg`` -> ``logo.png``).
+def prune_superseded_brand_assets(previous: dict | None, saved: dict | None) -> None:
+    """Delete objects the saved brand dict no longer references.
 
     Keys are extension-bearing, so a format change wrote a new object and left
     the old one behind: ``brand_asset_keys`` only reports the current dict, so
-    neither a later refresh nor monitor deletion ever collected it. Only keys
-    no longer referenced by the new brand are removed (a logo reused as hero
-    stays). Best-effort: losing a delete must never fail enrichment.
+    neither a later refresh nor monitor deletion ever collected it. Callers must
+    invoke this *after* the dict they persist is final, because a caller may
+    deliberately keep a previous field (``capture_brand_preview`` only backfills
+    missing values), and pruning earlier would delete an object the saved record
+    still points at. Keys the final dict keeps (a logo reused as hero, a live
+    preview owned by the monitor) are never removed. Best-effort: losing a
+    delete must never fail enrichment.
     """
-    keep = set(brand_asset_keys(brand))
+    keep = set(brand_asset_keys(saved))
     for old_key in brand_asset_keys(previous):
         if old_key in keep:
             continue

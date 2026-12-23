@@ -175,6 +175,15 @@ def test_workspace_patch_rejects_explicit_nulls():
 
 
 def test_import_monitors_marks_slow_dns_candidates_as_errors(monkeypatch):
+    """A resolver that misses the 30s deadline must not block the import.
+
+    The clock jumps past the deadline after the first future is inspected, so
+    the code takes its timeout branch and marks every remaining candidate as a
+    DNS error instead of waiting on the pool.
+    """
+    import concurrent.futures
+    import time as time_module
+
     from app.services import bulk_import
 
     class _SlowFuture:
@@ -195,11 +204,8 @@ def test_import_monitors_marks_slow_dns_candidates_as_errors(monkeypatch):
         def scalars(self, _stmt):
             return SimpleNamespace(all=lambda: [])
 
-    # ``import_monitors`` imports these names inside the function, so patch the
-    # standard-library module. ``result()`` raises for every future, which is
-    # how the deadline branch sees a resolver that never answers.
-    import concurrent.futures
-
+    ticks = iter([0.0, 31.0, 31.0, 31.0])
+    monkeypatch.setattr(time_module, "monotonic", lambda: next(ticks, 31.0))
     monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _FakePool)
     monkeypatch.setattr(concurrent.futures, "as_completed", lambda futures: iter(list(futures)))
 

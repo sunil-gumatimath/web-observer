@@ -55,6 +55,7 @@ from app.services.audit import write_audit
 from app.services.branding import (
     brand_asset_keys,
     fetch_brand_info,
+    prune_superseded_brand_assets,
     store_brand_assets,
 )
 from app.services.bulk_import import import_monitors
@@ -543,6 +544,7 @@ def enrich_monitor_brand(
 ) -> Monitor:
     """Discover and re-host brand assets (logo/hero/title/description) for a monitor."""
     monitor = _get_monitor(db, workspace_id, monitor_id)
+    previous_brand = dict(getattr(monitor, "brand", None) or {})
     meta = fetch_brand_info(monitor.url, backfill_homepage=True)
     brand = store_brand_assets(monitor, meta)
     # Re-read in case capture_brand_preview committed a newer preview while we were fetching.
@@ -554,6 +556,7 @@ def enrich_monitor_brand(
     monitor.brand = brand
     db.commit()
     db.refresh(monitor)
+    prune_superseded_brand_assets(previous_brand, brand)
     # Explicit user refresh: bypass the cooldown (the route is rate-limited).
     _enqueue_live_preview(monitor.id, force=True)
     return monitor

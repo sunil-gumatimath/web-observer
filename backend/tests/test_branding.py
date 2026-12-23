@@ -723,7 +723,7 @@ def test_fetch_brand_info_skips_homepage_backfill_on_shared_hosts(monkeypatch):
     assert calls == ["https://docs.google.com/document/d/123"]
 
 
-def test_store_brand_assets_deletes_superseded_extension_keys(monkeypatch):
+def test_store_brand_assets_leaves_pruning_to_the_caller(monkeypatch):
     """A logo/hero re-stored with a different extension must not orphan the old object."""
     from types import SimpleNamespace
     from uuid import uuid4
@@ -755,9 +755,38 @@ def test_store_brand_assets_deletes_superseded_extension_keys(monkeypatch):
 
     assert brand["logo_path"] == f"brand-assets/{monitor_id}/logo.png"
     assert brand["hero_path"] == f"brand-assets/{monitor_id}/hero.png"
+    # The live preview belongs to the monitor, not this refresh.
+    assert brand["preview_path"] == f"brand-assets/{monitor_id}/preview.png"
+    # Saving must not delete anything: callers merge first and may keep a field.
+    assert deleted == []
+
+    branding.prune_superseded_brand_assets(monitor.brand, brand)
     assert deleted == [
         f"brand-assets/{monitor_id}/logo.svg",
         f"brand-assets/{monitor_id}/hero.svg",
     ]
-    # The live preview belongs to the monitor, not this refresh.
-    assert brand["preview_path"] == f"brand-assets/{monitor_id}/preview.png"
+
+
+def test_prune_keeps_objects_the_saved_brand_still_references(monkeypatch):
+    """A backfill that keeps the existing logo must not delete that object."""
+    from uuid import uuid4
+
+    monitor_id = uuid4()
+    previous = {
+        "logo_path": f"brand-assets/{monitor_id}/logo.png",
+        "preview_path": f"brand-assets/{monitor_id}/preview.png",
+        "preview_at": "2026-01-01T00:00:00+00:00",
+    }
+    # capture_brand_preview only backfills missing values, so its saved dict
+    # still points at the old logo while the preview is replaced.
+    saved = {
+        **previous,
+        "description": "backfilled",
+        "preview_path": f"brand-assets/{monitor_id}/preview.jpg",
+    }
+    deleted: list[str] = []
+    monkeypatch.setattr(branding, "delete_object", lambda key: deleted.append(key) or True)
+
+    branding.prune_superseded_brand_assets(previous, saved)
+
+    assert deleted == [f"brand-assets/{monitor_id}/preview.png"]

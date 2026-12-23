@@ -62,10 +62,26 @@ describe("ConfirmButton", () => {
 		await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 	});
 
-	it("keeps the dialog open and surfaces an error when confirm rejects", async () => {
+	it("keeps the dialog open when confirm rejects", async () => {
 		const onConfirm = vi.fn(() => Promise.reject(new Error("nope")));
+		render(<ConfirmButton onConfirm={onConfirm}>Delete</ConfirmButton>);
+
+		fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+		fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+
+		expect(onConfirm).toHaveBeenCalledTimes(1);
+		// A rejected confirm must leave the dialog and its actions usable.
+		await waitFor(() =>
+			expect((screen.getByRole("button", { name: "Cancel" }) as HTMLButtonElement).disabled).toBe(
+				false,
+			),
+		);
+		expect(screen.getByRole("dialog")).toBeTruthy();
+	});
+
+	it("shows a caller-supplied error inside the dialog", () => {
 		render(
-			<ConfirmButton onConfirm={onConfirm} error="Could not delete the monitor">
+			<ConfirmButton onConfirm={vi.fn()} error="Could not delete the monitor">
 				Delete
 			</ConfirmButton>,
 		);
@@ -74,7 +90,6 @@ describe("ConfirmButton", () => {
 
 		expect(screen.getByRole("alert").textContent).toContain("Could not delete the monitor");
 		expect(screen.getByRole("dialog")).toBeTruthy();
-		expect(screen.getByRole("button", { name: "Cancel" })).toBeTruthy();
 	});
 
 	it("closes on Escape and on a backdrop click", () => {
