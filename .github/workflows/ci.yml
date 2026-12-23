@@ -260,7 +260,8 @@ jobs:
             echo "GITHUB_CLIENT_ID=$(openssl rand -hex 8)"
             echo "GITHUB_CLIENT_SECRET=$(openssl rand -hex 16)"
             echo "FRONTEND_URL=https://ci.example.com"
-            echo "DATABASE_URL=postgresql+psycopg://monitor:monitor@host.docker.internal:5432/web_observer_test"
+            # sslmode=disable: the CI Postgres service has no TLS; db.py forces require elsewhere.
+            echo "DATABASE_URL=postgresql+psycopg://monitor:monitor@host.docker.internal:5432/web_observer_test?sslmode=disable"
           } > "$RUNNER_TEMP/smoke.env"
           args=(-d --name web-observer-smoke)
           args+=(--add-host=host.docker.internal:host-gateway)
