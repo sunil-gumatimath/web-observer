@@ -140,7 +140,6 @@ def capture_brand_preview(monitor_id: str) -> None:
             return
         previous_brand = dict(monitor.brand or {})
         current_brand = dict(previous_brand)
-        updated_brand: dict | None = None
         needs_meta_backfill = rendered_meta is not None and (
             not current_brand.get("title")
             or (not current_brand.get("description") and bool(rendered_meta.description))
@@ -148,8 +147,21 @@ def capture_brand_preview(monitor_id: str) -> None:
             or (not current_brand.get("hero_path") and bool(rendered_meta.hero_candidates))
         )
         if needs_meta_backfill and rendered_meta is not None:
+            from dataclasses import replace
+
+            # Skip downloading/uploading assets we will keep from previous_brand so a
+            # backfill never overwrites or deletes a concurrent refresh's shared key.
+            backfill_meta = replace(
+                rendered_meta,
+                logo_candidates=(
+                    [] if current_brand.get("logo_path") else rendered_meta.logo_candidates
+                ),
+                hero_candidates=(
+                    [] if current_brand.get("hero_path") else rendered_meta.hero_candidates
+                ),
+            )
             try:
-                updated_brand = store_brand_assets(monitor, rendered_meta)
+                updated_brand = store_brand_assets(monitor, backfill_meta)
                 merged_brand = {**current_brand}
                 if not merged_brand.get("title") and updated_brand.get("title"):
                     merged_brand["title"] = updated_brand["title"]
@@ -174,5 +186,5 @@ def capture_brand_preview(monitor_id: str) -> None:
         }
         monitor.brand = final_brand
         db.commit()
-        delete_superseded_brand_assets(previous_brand, final_brand, updated_brand)
+        delete_superseded_brand_assets(previous_brand, final_brand)
     logger.info("brand_preview_done monitor_id=%s", monitor_id)
