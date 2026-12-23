@@ -765,8 +765,8 @@ def test_store_brand_assets_deletes_superseded_extension_keys(monkeypatch):
     ]
 
 
-def test_capture_brand_preview_keeps_existing_logo_and_cleans_unused_upload(monkeypatch):
-    """Backfilling a description must not delete the preserved logo_path."""
+def test_capture_brand_preview_keeps_existing_logo_without_touching_shared_key(monkeypatch):
+    """Backfilling a description must not upload or delete a shared logo.png key."""
     from types import SimpleNamespace
     from uuid import uuid4
 
@@ -774,7 +774,6 @@ def test_capture_brand_preview_keeps_existing_logo_and_cleans_unused_upload(monk
 
     monitor_id = uuid4()
     old_logo = f"brand-assets/{monitor_id}/logo.svg"
-    new_logo = f"brand-assets/{monitor_id}/logo.png"
     preview_key = f"brand-assets/{monitor_id}/preview.png"
     monitor = SimpleNamespace(
         id=monitor_id,
@@ -786,7 +785,8 @@ def test_capture_brand_preview_keeps_existing_logo_and_cleans_unused_upload(monk
             "logo_url": "https://example.com/logo.svg",
         },
     )
-    events: list[tuple[str, str]] = []
+    uploads: list[str] = []
+    deletes: list[str] = []
 
     class _FakeDB:
         def __enter__(self):
@@ -802,7 +802,7 @@ def test_capture_brand_preview_keeps_existing_logo_and_cleans_unused_upload(monk
             return monitor
 
         def commit(self):
-            events.append(("commit", monitor.brand["logo_path"]))
+            pass
 
     rendered_meta = branding.BrandMeta(
         title="Example",
@@ -814,17 +814,14 @@ def test_capture_brand_preview_keeps_existing_logo_and_cleans_unused_upload(monk
     monkeypatch.setattr(
         branding, "store_live_preview_with_meta", lambda *_a, **_k: (preview_key, rendered_meta)
     )
-    monkeypatch.setattr(branding, "put_bytes", lambda **_k: None)
+    monkeypatch.setattr(branding, "put_bytes", lambda **k: uploads.append(k["key"]))
     monkeypatch.setattr(branding, "_download_image", lambda *_a, **_k: png)
-    monkeypatch.setattr(
-        branding,
-        "delete_object",
-        lambda key: events.append(("delete", key)) or True,
-    )
+    monkeypatch.setattr(branding, "delete_object", lambda key: deletes.append(key) or True)
 
     worker.capture_brand_preview.fn(str(monitor_id))
 
     assert monitor.brand["logo_path"] == old_logo
     assert monitor.brand["description"] == "Backfilled description"
     assert monitor.brand["preview_path"] == preview_key
-    assert events == [("commit", old_logo), ("delete", new_logo)]
+    assert uploads == []
+    assert deletes == []

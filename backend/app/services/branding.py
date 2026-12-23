@@ -822,7 +822,6 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
 def delete_superseded_brand_assets(
     previous: dict | None,
     current: dict | None,
-    *extra: dict | None,
 ) -> None:
     """Delete brand objects no longer referenced by the committed ``current`` dict.
 
@@ -830,19 +829,13 @@ def delete_superseded_brand_assets(
     would otherwise orphan the old one. Call this only *after* committing the
     final merged brand dict so a rollback or partial backfill (e.g.
     ``capture_brand_preview`` keeping an existing ``logo_path``) never deletes
-    an object that is still referenced. Pass any intermediate brand dict via
-    ``extra`` so freshly written assets dropped during merging are also
-    cleaned up. Best-effort: losing a delete must never fail enrichment.
+    an object that is still referenced. Best-effort: losing a delete must never
+    fail enrichment.
     """
     keep = set(brand_asset_keys(current))
-    candidates: list[str] = []
-    for source in (previous, *extra):
-        candidates.extend(brand_asset_keys(source))
-    seen: set[str] = set()
-    for old_key in candidates:
-        if old_key in keep or old_key in seen:
+    for old_key in brand_asset_keys(previous):
+        if old_key in keep:
             continue
-        seen.add(old_key)
         try:
             delete_object(old_key)
         except StorageError as exc:
