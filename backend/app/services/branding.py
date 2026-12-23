@@ -816,23 +816,33 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
     if not brand["hero_path"] and previous.get("hero_path"):
         brand["hero_path"] = previous["hero_path"]
         brand["hero_url"] = previous.get("hero_url")
-    _delete_superseded_assets(previous, brand)
     return brand
 
 
-def _delete_superseded_assets(previous: dict, brand: dict) -> None:
-    """Delete objects this refresh replaced (e.g. ``logo.svg`` -> ``logo.png``).
+def delete_superseded_brand_assets(
+    previous: dict | None,
+    current: dict | None,
+    *extra: dict | None,
+) -> None:
+    """Delete brand objects no longer referenced by the committed ``current`` dict.
 
-    Keys are extension-bearing, so a format change wrote a new object and left
-    the old one behind: ``brand_asset_keys`` only reports the current dict, so
-    neither a later refresh nor monitor deletion ever collected it. Only keys
-    no longer referenced by the new brand are removed (a logo reused as hero
-    stays). Best-effort: losing a delete must never fail enrichment.
+    Keys are extension-bearing, so a format change writes a new object and
+    would otherwise orphan the old one. Call this only *after* committing the
+    final merged brand dict so a rollback or partial backfill (e.g.
+    ``capture_brand_preview`` keeping an existing ``logo_path``) never deletes
+    an object that is still referenced. Pass any intermediate brand dict via
+    ``extra`` so freshly written assets dropped during merging are also
+    cleaned up. Best-effort: losing a delete must never fail enrichment.
     """
-    keep = set(brand_asset_keys(brand))
-    for old_key in brand_asset_keys(previous):
-        if old_key in keep:
+    keep = set(brand_asset_keys(current))
+    candidates: list[str] = []
+    for source in (previous, *extra):
+        candidates.extend(brand_asset_keys(source))
+    seen: set[str] = set()
+    for old_key in candidates:
+        if old_key in keep or old_key in seen:
             continue
+        seen.add(old_key)
         try:
             delete_object(old_key)
         except StorageError as exc:

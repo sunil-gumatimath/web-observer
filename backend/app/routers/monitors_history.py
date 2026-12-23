@@ -66,11 +66,6 @@ logger = logging.getLogger(__name__)
 MAX_RESPONSE_TEXT_CHARS = 1_000_000
 _TEXT_TRUNCATED_MARKER = "\n…[text truncated]\n"
 
-# Cap how much snapshot text is decoded and returned / diffed in one response so
-# a very large page cannot balloon memory or produce a multi-MB payload.
-MAX_RESPONSE_TEXT_CHARS = 1_000_000
-_TEXT_TRUNCATED_MARKER = "\n…[text truncated]\n"
-
 
 def _cap_text(text: str | None) -> str | None:
     """Truncate snapshot text before it is diffed / returned in a response."""

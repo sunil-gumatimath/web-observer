@@ -54,6 +54,7 @@ from app.security.ssrf import SSRFError, validate_url_for_fetch
 from app.services.audit import write_audit
 from app.services.branding import (
     brand_asset_keys,
+    delete_superseded_brand_assets,
     fetch_brand_info,
     store_brand_assets,
 )
@@ -547,12 +548,13 @@ def enrich_monitor_brand(
     brand = store_brand_assets(monitor, meta)
     # Re-read in case capture_brand_preview committed a newer preview while we were fetching.
     db.refresh(monitor)
-    latest_brand = getattr(monitor, "brand", None) or {}
+    latest_brand = dict(getattr(monitor, "brand", None) or {})
     for preview_key in ("preview_path", "preview_at"):
         if latest_brand.get(preview_key):
             brand[preview_key] = latest_brand[preview_key]
     monitor.brand = brand
     db.commit()
+    delete_superseded_brand_assets(latest_brand, brand)
     db.refresh(monitor)
     # Explicit user refresh: bypass the cooldown (the route is rate-limited).
     _enqueue_live_preview(monitor.id, force=True)

@@ -55,7 +55,11 @@ def enqueue_brand_enrichment_for(monitor_ids: list[str], *, capture_preview: boo
 
 
 def _enrich_brand_meta(monitor_id: str) -> None:
-    from app.services.branding import fetch_brand_info, store_brand_assets
+    from app.services.branding import (
+        delete_superseded_brand_assets,
+        fetch_brand_info,
+        store_brand_assets,
+    )
 
     with SessionLocal() as db:
         monitor = db.get(Monitor, uuid.UUID(monitor_id))
@@ -73,14 +77,17 @@ def _enrich_brand_meta(monitor_id: str) -> None:
             logger.info("brand_enrich_no_meta monitor_id=%s", monitor_id)
             return
 
+        previous_brand = dict(monitor.brand or {})
         try:
-            monitor.brand = store_brand_assets(monitor, meta)
+            new_brand = store_brand_assets(monitor, meta)
+            monitor.brand = new_brand
             db.commit()
         except Exception as exc:  # noqa: BLE001 - optional enrichment
             db.rollback()
             logger.warning("brand_enrich_store_failed monitor_id=%s error=%s", monitor_id, exc)
             return
 
+        delete_superseded_brand_assets(previous_brand, new_brand)
         logger.info("brand_enrich_done monitor_id=%s", monitor_id)
 
 
@@ -97,7 +104,11 @@ def capture_brand_preview(monitor_id: str) -> None:
 
     from sqlalchemy import select
 
-    from app.services.branding import store_brand_assets, store_live_preview_with_meta
+    from app.services.branding import (
+        delete_superseded_brand_assets,
+        store_brand_assets,
+        store_live_preview_with_meta,
+    )
 
     try:
         monitor_uuid = uuid.UUID(monitor_id)
@@ -127,7 +138,9 @@ def capture_brand_preview(monitor_id: str) -> None:
         monitor = db.scalar(select(Monitor).where(Monitor.id == monitor_uuid).with_for_update())
         if monitor is None or monitor.url != url:
             return
-        current_brand = dict(monitor.brand or {})
+        previous_brand = dict(monitor.brand or {})
+        current_brand = dict(previous_brand)
+        updated_brand: dict | None = None
         needs_meta_backfill = rendered_meta is not None and (
             not current_brand.get("title")
             or (not current_brand.get("description") and bool(rendered_meta.description))
@@ -154,10 +167,12 @@ def capture_brand_preview(monitor_id: str) -> None:
                     "brand_preview_meta_backfill_failed monitor_id=%s error=%s", monitor_id_str, exc
                 )
         # Assign a new dict so SQLAlchemy detects the JSONB change.
-        monitor.brand = {
+        final_brand = {
             **current_brand,
             "preview_path": key,
             "preview_at": datetime.now(UTC).isoformat(),
         }
+        monitor.brand = final_brand
         db.commit()
+        delete_superseded_brand_assets(previous_brand, final_brand, updated_brand)
     logger.info("brand_preview_done monitor_id=%s", monitor_id)

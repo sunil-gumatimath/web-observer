@@ -175,34 +175,33 @@ def test_workspace_patch_rejects_explicit_nulls():
 
 
 def test_import_monitors_marks_slow_dns_candidates_as_errors(monkeypatch):
+    import concurrent.futures
+    import time
+
     from app.services import bulk_import
 
-    class _SlowFuture:
-        def result(self, timeout=None):
-            raise TimeoutError("dns did not answer within the slice")
+    shutdown_calls: list[tuple[bool | None, bool | None]] = []
 
     class _FakePool:
         def __init__(self, **_kwargs) -> None:
             pass
 
         def submit(self, _fn, _url):
-            return _SlowFuture()
+            # Return a real Future that never completes so real as_completed()
+            # actually waits until its timeout expires.
+            return concurrent.futures.Future()
 
-        def shutdown(self, **_kwargs) -> None:
-            return None
+        def shutdown(self, wait=True, cancel_futures=False) -> None:
+            shutdown_calls.append((wait, cancel_futures))
 
     class _FakeDB:
         def scalars(self, _stmt):
             return SimpleNamespace(all=lambda: [])
 
-    # ``import_monitors`` imports these names inside the function, so patch the
-    # standard-library module. ``result()`` raises for every future, which is
-    # how the deadline branch sees a resolver that never answers.
-    import concurrent.futures
-
+    monkeypatch.setattr(bulk_import, "_DNS_VALIDATION_TIMEOUT_SECONDS", 0.05)
     monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _FakePool)
-    monkeypatch.setattr(concurrent.futures, "as_completed", lambda futures: iter(list(futures)))
 
+    start = time.monotonic()
     result = bulk_import.import_monitors(
         _FakeDB(),
         SimpleNamespace(id=uuid.uuid4(), plan="free"),
@@ -211,7 +210,10 @@ def test_import_monitors_marks_slow_dns_candidates_as_errors(monkeypatch):
             {"name": "Two", "url": "https://slow-2.example.com"},
         ],
     )
+    elapsed = time.monotonic() - start
 
+    assert elapsed < 2.0
+    assert shutdown_calls == [(False, True)]
     assert result.created == []
     assert [e["error"] for e in result.errors] == [
         "dns_error: DNS validation timed out",
