@@ -206,7 +206,8 @@ def test_store_live_preview_stores_viewport_screenshot(monkeypatch):
 
     key = branding.store_live_preview_with_meta(monitor_id, "https://blog.cloudflare.com")[0]
 
-    assert key == f"brand-assets/{monitor_id}/preview.png"
+    assert key.startswith(f"brand-assets/{monitor_id}/preview-")
+    assert key.endswith(".png")
     assert calls["capture"][0] == "https://blog.cloudflare.com"
     assert calls["capture"][1]["full_page"] is False
     assert calls["put"] == (key, b"png-bytes", "image/png")
@@ -486,7 +487,8 @@ def test_store_brand_assets_rejects_tiny_icon_hero_and_keeps_wide_hero(monkeypat
             hero_candidates=["https://example.com/200.png", "https://example.com/banner.png"],
         ),
     )
-    assert brand_wide["hero_path"] == f"brand-assets/{m_wide.id}/hero.png"
+    assert brand_wide["hero_path"].startswith(f"brand-assets/{m_wide.id}/hero-")
+    assert brand_wide["hero_path"].endswith(".png")
     assert brand_wide["hero_url"] == "https://example.com/banner.png"
 
 
@@ -721,3 +723,180 @@ def test_fetch_brand_info_skips_homepage_backfill_on_shared_hosts(monkeypatch):
     assert meta.title == "Q3 Roadmap Doc"
     assert meta.description is None
     assert calls == ["https://docs.google.com/document/d/123"]
+
+
+def test_store_brand_assets_deletes_superseded_extension_keys(monkeypatch):
+    """Superseded keys are cleaned up only after the caller commits the merged brand."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    png = _png_bytes(1200, 630)
+    monitor_id = uuid4()
+    previous = {
+        "logo_path": f"brand-assets/{monitor_id}/logo.svg",
+        "hero_path": f"brand-assets/{monitor_id}/hero.svg",
+        "preview_path": f"brand-assets/{monitor_id}/preview.png",
+        "preview_at": "2026-01-01T00:00:00+00:00",
+    }
+    monitor = SimpleNamespace(id=monitor_id, brand=dict(previous))
+    deleted: list[str] = []
+    monkeypatch.setattr(branding, "put_bytes", lambda **_k: None)
+    monkeypatch.setattr(branding, "_download_image", lambda *_a, **_k: png)
+    monkeypatch.setattr(branding, "delete_object", lambda key: deleted.append(key) or True)
+
+    brand = branding.store_brand_assets(
+        monitor,
+        branding.BrandMeta(
+            title="New",
+            logo_candidates=["https://example.com/logo.png"],
+            hero_candidates=["https://example.com/hero.png"],
+        ),
+    )
+
+    assert brand["logo_path"].startswith(f"brand-assets/{monitor_id}/logo-")
+    assert brand["hero_path"].startswith(f"brand-assets/{monitor_id}/hero-")
+    # Uploads use per-write keys so a concurrent writer cannot be deleted.
+    assert brand["logo_path"] != f"brand-assets/{monitor_id}/logo.pdf"
+    # store_brand_assets must not delete old objects before commit/merge.
+    assert deleted == []
+    # The live preview belongs to the monitor, not this refresh.
+    assert brand["preview_path"] == f"brand-assets/{monitor_id}/preview.png"
+
+    branding.delete_superseded_brand_assets(previous, brand)
+    assert deleted == [
+        f"brand-assets/{monitor_id}/logo.svg",
+        f"brand-assets/{monitor_id}/hero.svg",
+    ]
+
+
+def test_capture_brand_preview_keeps_existing_logo_without_touching_shared_key(monkeypatch):
+    """Backfilling a description must not upload or delete a shared logo.png key."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.workers import branding as worker
+
+    monitor_id = uuid4()
+    old_logo = f"brand-assets/{monitor_id}/logo.svg"
+    preview_key = f"brand-assets/{monitor_id}/preview.png"
+    monitor = SimpleNamespace(
+        id=monitor_id,
+        url="https://example.com",
+        mode="text",
+        brand={
+            "title": "Example",
+            "logo_path": old_logo,
+            "logo_url": "https://example.com/logo.svg",
+        },
+    )
+    uploads: list[str] = []
+    deletes: list[str] = []
+
+    class _FakeDB:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def get(self, _model, _id):
+            return monitor
+
+        def scalar(self, _stmt):
+            return monitor
+
+        def commit(self):
+            pass
+
+    rendered_meta = branding.BrandMeta(
+        title="Example",
+        description="Backfilled description",
+        logo_candidates=["https://example.com/logo.png"],
+    )
+    png = _png_bytes(1200, 630)
+    monkeypatch.setattr(worker, "SessionLocal", _FakeDB)
+    monkeypatch.setattr(
+        branding, "store_live_preview_with_meta", lambda *_a, **_k: (preview_key, rendered_meta)
+    )
+    monkeypatch.setattr(branding, "put_bytes", lambda **k: uploads.append(k["key"]))
+    monkeypatch.setattr(branding, "_download_image", lambda *_a, **_k: png)
+    monkeypatch.setattr(branding, "delete_object", lambda key: deletes.append(key) or True)
+
+    worker.capture_brand_preview.fn(str(monitor_id))
+
+    assert monitor.brand["logo_path"] == old_logo
+    assert monitor.brand["description"] == "Backfilled description"
+    assert monitor.brand["preview_path"] == preview_key
+    # The backfill uploads nothing for a field the monitor already has, and it
+    # never deletes the object the saved dict still points at.
+    assert uploads == []
+    assert deletes == []
+
+
+def test_enrich_brand_meta_locks_the_row_before_replacing_the_brand(monkeypatch):
+    """Overlapping enrichment jobs must serialize around the brand dict.
+
+    Each upload gets its own storage key, so a job that commits second has to
+    treat the dict the first job committed as ``previous``; otherwise the first
+    job's uploads stay unreferenced in the bucket.
+    """
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.workers import branding as worker
+
+    monitor_id = uuid4()
+    old_logo = f"brand-assets/{monitor_id}/logo-old.png"
+    new_logo = f"brand-assets/{monitor_id}/logo-new.png"
+    monitor = SimpleNamespace(
+        id=monitor_id,
+        url="https://example.com",
+        brand={"logo_path": old_logo},
+    )
+    events: list[tuple[str, object]] = []
+
+    class _FakeDB:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def get(self, _model, _id):
+            return monitor
+
+        def refresh(self, _obj, *, with_for_update: bool = False):
+            events.append(("refresh", with_for_update))
+
+        def commit(self):
+            events.append(("commit", monitor.brand.get("logo_path")))
+
+        def rollback(self):
+            events.append(("rollback", None))
+
+    monkeypatch.setattr(worker, "SessionLocal", _FakeDB)
+    monkeypatch.setattr(
+        branding,
+        "fetch_brand_info",
+        lambda *_a, **_k: branding.BrandMeta(title="New title"),
+    )
+    monkeypatch.setattr(
+        branding,
+        "store_brand_assets",
+        lambda _m, _meta: {"title": "New title", "logo_path": new_logo},
+    )
+    monkeypatch.setattr(
+        branding,
+        "delete_superseded_brand_assets",
+        lambda previous, current: events.append(
+            ("prune", (previous.get("logo_path"), current.get("logo_path")))
+        ),
+    )
+
+    worker._enrich_brand_meta(str(monitor_id))
+
+    # The row is locked (and re-read) before the brand dict is replaced.
+    assert events[0] == ("refresh", True)
+    assert events[1] == ("commit", new_logo)
+    assert events[2] == ("prune", (old_logo, new_logo))
+    assert monitor.brand == {"title": "New title", "logo_path": new_logo}

@@ -149,10 +149,17 @@ def increment_ai_tokens(db: Session, workspace_id: uuid.UUID, *, n: int = 1) -> 
     return _increment(db, counter, "ai_tokens", n)
 
 
+def _free_plan():
+    """Plan used when there is no workspace row (seed tools, defensive paths)."""
+    from app.services.plans import PLANS
+
+    return PLANS["free"]
+
+
 def ai_token_limit(workspace) -> int:
     """Daily AI token ceiling for a workspace (0 means unlimited)."""
     if workspace is None:
-        return int(get_settings().max_ai_tokens_per_day)
+        return int(_free_plan().ai_tokens_per_day)
     from app.services.plans import get_plan
 
     return int(get_plan(workspace).ai_tokens_per_day)
@@ -171,7 +178,7 @@ def assert_can_use_ai(db: Session, workspace) -> None:
 def notification_limit(workspace) -> int:
     """Daily notification ceiling for a workspace (0 means unlimited)."""
     if workspace is None or isinstance(workspace, uuid.UUID):
-        return int(get_settings().max_notifications_per_day)
+        return int(_free_plan().max_notifications_per_day)
     from app.services.plans import get_plan
 
     return int(get_plan(workspace).max_notifications_per_day)
@@ -221,7 +228,7 @@ class QuotaExceeded(Exception):
 def check_limit(workspace) -> int:
     """Daily check ceiling for a workspace (0 means unlimited)."""
     if workspace is None or isinstance(workspace, uuid.UUID):
-        return int(get_settings().max_checks_per_day)
+        return int(_free_plan().max_checks_per_day)
     from app.services.plans import get_plan
 
     return int(get_plan(workspace).max_checks_per_day)
@@ -281,19 +288,16 @@ def assert_can_run_check(db: Session, workspace_id: uuid.UUID) -> None:
     if workspace is not None:
         assert_can_run_check_for_workspace(db, workspace)
         return
-    settings = get_settings()
+    limit = _free_plan().max_checks_per_day
     counter = get_or_create_counter(db, workspace_id)
-    if counter.checks_count >= settings.max_checks_per_day:
-        raise QuotaExceeded(
-            f"Daily check quota exceeded ({settings.max_checks_per_day} checks/day)"
-        )
+    if counter.checks_count >= limit:
+        raise QuotaExceeded(f"Daily check quota exceeded ({limit} checks/day)")
 
 
 def usage_snapshot(db: Session, workspace_id: uuid.UUID, *, workspace=None) -> dict:
     from app.models import Workspace
     from app.services.plans import get_plan
 
-    settings = get_settings()
     start = period_start_utc()
     # Read-only lookup: avoid INSERT ON CONFLICT + second SELECT on GET /usage
     # when no billable activity has happened yet today.
@@ -310,16 +314,16 @@ def usage_snapshot(db: Session, workspace_id: uuid.UUID, *, workspace=None) -> d
         "workspace_id": str(workspace_id),
         "period_start": (counter.period_start if counter is not None else start).isoformat(),
         "checks_count": counter.checks_count if counter is not None else 0,
-        "checks_limit": plan.max_checks_per_day if plan else settings.max_checks_per_day,
+        "checks_limit": plan.max_checks_per_day if plan else _free_plan().max_checks_per_day,
         "notifications_count": counter.notifications_count if counter is not None else 0,
         "notifications_limit": notification_limit(workspace),
         "storage_bytes": counter.storage_bytes if counter is not None else 0,
         "ai_tokens": (getattr(counter, "ai_tokens", 0) or 0) if counter is not None else 0,
         "ai_tokens_limit": ai_token_limit(workspace),
-        "max_monitors": plan.max_monitors if plan else settings.max_monitors_per_workspace,
+        "max_monitors": plan.max_monitors if plan else _free_plan().max_monitors,
         "min_check_interval_minutes": plan.min_interval_minutes
         if plan
-        else settings.min_check_interval_minutes,
+        else get_settings().min_check_interval_minutes,
         "plan": workspace.plan if workspace else "free",
         "plan_status": workspace.plan_status if workspace else "active",
     }

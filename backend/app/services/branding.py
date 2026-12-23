@@ -25,7 +25,7 @@ from urllib.parse import quote, urljoin
 from app.security.ssrf import SSRFError
 from app.services.crypto import derive_purpose_key
 from app.services.fetcher import FetchError, FetchResult, fetch_binary, fetch_url
-from app.services.storage import put_bytes
+from app.services.storage import StorageError, delete_object, put_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -719,7 +719,14 @@ def sniff_image_type(data: bytes) -> tuple[str, str]:
 
 
 def _brand_object_key(monitor_id: uuid.UUID, kind: str, ext: str = "png") -> str:
-    return f"brand-assets/{monitor_id}/{kind}.{ext}"
+    """A storage key no concurrent writer can collide with.
+
+    Keys are unique per upload because two brand writers (the enrichment
+    worker, a preview backfill, a user refresh) can run at once: with a shared
+    ``logo.png`` one writer's cleanup could delete the object another writer
+    had uploaded but not yet saved.
+    """
+    return f"brand-assets/{monitor_id}/{kind}-{uuid.uuid4().hex[:12]}.{ext}"
 
 
 def store_brand_assets(monitor, meta: BrandMeta) -> dict:
@@ -817,6 +824,29 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
         brand["hero_path"] = previous["hero_path"]
         brand["hero_url"] = previous.get("hero_url")
     return brand
+
+
+def delete_superseded_brand_assets(
+    previous: dict | None,
+    current: dict | None,
+) -> None:
+    """Delete brand objects no longer referenced by the committed ``current`` dict.
+
+    Keys are extension-bearing, so a format change writes a new object and
+    would otherwise orphan the old one. Call this only *after* committing the
+    final merged brand dict so a rollback or partial backfill (e.g.
+    ``capture_brand_preview`` keeping an existing ``logo_path``) never deletes
+    an object that is still referenced. Best-effort: losing a delete must never
+    fail enrichment.
+    """
+    keep = set(brand_asset_keys(current))
+    for old_key in brand_asset_keys(previous):
+        if old_key in keep:
+            continue
+        try:
+            delete_object(old_key)
+        except StorageError as exc:
+            logger.debug("brand_asset_superseded_delete_failed key=%s error=%s", old_key, exc)
 
 
 def _probe_html_preview_candidate(candidate_url: str, *, timeout_seconds: int) -> str | None:
@@ -967,7 +997,12 @@ def is_brand_preview_asset_key(object_key: str | None) -> bool:
     if not (_safe_object_key(object_key) and object_key):
         return False
     parts = object_key.split("/")
-    return len(parts) == 3 and parts[0] == "brand-assets" and parts[2].startswith("preview.")
+    if len(parts) != 3 or parts[0] != "brand-assets":
+        return False
+    # Both the current token-suffixed form and the older ``preview.png`` keys
+    # already written to storage must stay servable to signed-in members.
+    name = parts[2]
+    return name.startswith("preview.") or name.startswith("preview-")
 
 
 def brand_asset_allowed(object_key: str | None) -> bool:

@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
-from app.routers.monitors import _bucket_activity, change_activity
+from app.routers.monitors_history import _bucket_activity, change_activity
 
 
 def _now():
@@ -142,7 +142,7 @@ def test_change_activity_buckets_utc_boundaries_on_sqlite(monkeypatch):
 
     from app.db import Base
     from app.models import ChangeEvent, Monitor, Workspace
-    from app.routers import monitors as monitors_router
+    from app.routers import monitors_history as monitors_router
 
     # Pin current UTC time to 2026-12-03T12:00:00Z so start_day for days=2 is 2026-12-02.
     fixed_now = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)

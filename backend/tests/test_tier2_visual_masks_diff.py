@@ -232,7 +232,7 @@ def test_store_visual_diff_overlay_writes_diff_png(tmp_path, monkeypatch) -> Non
 def test_get_change_exposes_diff_screenshot_url_when_diff_object_exists(
     tmp_path, monkeypatch
 ) -> None:
-    from app.routers.monitors import get_change
+    from app.routers.monitors_history import get_change
 
     monkeypatch.setattr(storage, "_use_local", lambda: True)
     monkeypatch.setattr(storage, "_local_root", lambda: tmp_path)
@@ -292,7 +292,7 @@ def test_get_change_exposes_diff_screenshot_url_when_diff_object_exists(
         prev_snap if pk == prev_snap.id else curr_snap if pk == curr_snap.id else monitor
     )
     with patch(
-        "app.routers.monitors.presigned_get_url",
+        "app.routers.monitors_history.presigned_get_url",
         side_effect=storage.StorageError("local", "no s3"),
     ):
         detail = get_change(workspace_id=ws_id, change_id=change_id, db=db, _workspace=MagicMock())
