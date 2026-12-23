@@ -719,7 +719,14 @@ def sniff_image_type(data: bytes) -> tuple[str, str]:
 
 
 def _brand_object_key(monitor_id: uuid.UUID, kind: str, ext: str = "png") -> str:
-    return f"brand-assets/{monitor_id}/{kind}.{ext}"
+    """A storage key no concurrent writer can collide with.
+
+    Keys are unique per upload because two brand writers (the enrichment
+    worker, a preview backfill, a user refresh) can run at once: with a shared
+    ``logo.png`` one writer's cleanup could delete the object another writer
+    had uploaded but not yet saved.
+    """
+    return f"brand-assets/{monitor_id}/{kind}-{uuid.uuid4().hex[:12]}.{ext}"
 
 
 def store_brand_assets(monitor, meta: BrandMeta) -> dict:
@@ -997,7 +1004,12 @@ def is_brand_preview_asset_key(object_key: str | None) -> bool:
     if not (_safe_object_key(object_key) and object_key):
         return False
     parts = object_key.split("/")
-    return len(parts) == 3 and parts[0] == "brand-assets" and parts[2].startswith("preview.")
+    if len(parts) != 3 or parts[0] != "brand-assets":
+        return False
+    # Both the current token-suffixed form and the older ``preview.png`` keys
+    # already written to storage must stay servable to signed-in members.
+    name = parts[2]
+    return name.startswith("preview.") or name.startswith("preview-")
 
 
 def brand_asset_allowed(object_key: str | None) -> bool:

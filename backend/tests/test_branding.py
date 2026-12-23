@@ -206,7 +206,8 @@ def test_store_live_preview_stores_viewport_screenshot(monkeypatch):
 
     key = branding.store_live_preview_with_meta(monitor_id, "https://blog.cloudflare.com")[0]
 
-    assert key == f"brand-assets/{monitor_id}/preview.png"
+    assert key.startswith(f"brand-assets/{monitor_id}/preview-")
+    assert key.endswith(".png")
     assert calls["capture"][0] == "https://blog.cloudflare.com"
     assert calls["capture"][1]["full_page"] is False
     assert calls["put"] == (key, b"png-bytes", "image/png")
@@ -486,7 +487,8 @@ def test_store_brand_assets_rejects_tiny_icon_hero_and_keeps_wide_hero(monkeypat
             hero_candidates=["https://example.com/200.png", "https://example.com/banner.png"],
         ),
     )
-    assert brand_wide["hero_path"] == f"brand-assets/{m_wide.id}/hero.png"
+    assert brand_wide["hero_path"].startswith(f"brand-assets/{m_wide.id}/hero-")
+    assert brand_wide["hero_path"].endswith(".png")
     assert brand_wide["hero_url"] == "https://example.com/banner.png"
 
 
@@ -751,8 +753,10 @@ def test_store_brand_assets_deletes_superseded_extension_keys(monkeypatch):
         ),
     )
 
-    assert brand["logo_path"] == f"brand-assets/{monitor_id}/logo.png"
-    assert brand["hero_path"] == f"brand-assets/{monitor_id}/hero.png"
+    assert brand["logo_path"].startswith(f"brand-assets/{monitor_id}/logo-")
+    assert brand["hero_path"].startswith(f"brand-assets/{monitor_id}/hero-")
+    # Uploads use per-write keys so a concurrent writer cannot be deleted.
+    assert brand["logo_path"] != f"brand-assets/{monitor_id}/logo.pdf"
     # store_brand_assets must not delete old objects before commit/merge.
     assert deleted == []
     # The live preview belongs to the monitor, not this refresh.
@@ -774,8 +778,8 @@ def test_capture_brand_preview_keeps_existing_logo_and_cleans_unused_upload(monk
 
     monitor_id = uuid4()
     old_logo = f"brand-assets/{monitor_id}/logo.svg"
-    new_logo = f"brand-assets/{monitor_id}/logo.png"
-    preview_key = f"brand-assets/{monitor_id}/preview.png"
+    preview_key = f"brand-assets/{monitor_id}/preview-old.png"
+    uploaded: list[str] = []
     monitor = SimpleNamespace(
         id=monitor_id,
         url="https://example.com",
@@ -814,7 +818,7 @@ def test_capture_brand_preview_keeps_existing_logo_and_cleans_unused_upload(monk
     monkeypatch.setattr(
         branding, "store_live_preview_with_meta", lambda *_a, **_k: (preview_key, rendered_meta)
     )
-    monkeypatch.setattr(branding, "put_bytes", lambda **_k: None)
+    monkeypatch.setattr(branding, "put_bytes", lambda **k: uploaded.append(k["key"]))
     monkeypatch.setattr(branding, "_download_image", lambda *_a, **_k: png)
     monkeypatch.setattr(
         branding,
@@ -827,4 +831,7 @@ def test_capture_brand_preview_keeps_existing_logo_and_cleans_unused_upload(monk
     assert monitor.brand["logo_path"] == old_logo
     assert monitor.brand["description"] == "Backfilled description"
     assert monitor.brand["preview_path"] == preview_key
+    # The discarded logo upload is cleaned up; the preserved one never is.
+    new_logo = next(key for key in uploaded if "/logo-" in key)
     assert events == [("commit", old_logo), ("delete", new_logo)]
+    assert ("delete", old_logo) not in events
