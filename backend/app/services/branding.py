@@ -819,23 +819,30 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
     return brand
 
 
-def prune_superseded_brand_assets(previous: dict | None, saved: dict | None) -> None:
-    """Delete objects the saved brand dict no longer references.
+def delete_superseded_brand_assets(
+    previous: dict | None,
+    current: dict | None,
+    *extra: dict | None,
+) -> None:
+    """Delete brand objects no longer referenced by the committed ``current`` dict.
 
-    Keys are extension-bearing, so a format change wrote a new object and left
-    the old one behind: ``brand_asset_keys`` only reports the current dict, so
-    neither a later refresh nor monitor deletion ever collected it. Callers must
-    invoke this *after* the dict they persist is final, because a caller may
-    deliberately keep a previous field (``capture_brand_preview`` only backfills
-    missing values), and pruning earlier would delete an object the saved record
-    still points at. Keys the final dict keeps (a logo reused as hero, a live
-    preview owned by the monitor) are never removed. Best-effort: losing a
-    delete must never fail enrichment.
+    Keys are extension-bearing, so a format change writes a new object and
+    would otherwise orphan the old one. Call this only *after* committing the
+    final merged brand dict so a rollback or partial backfill (e.g.
+    ``capture_brand_preview`` keeping an existing ``logo_path``) never deletes
+    an object that is still referenced. Pass any intermediate brand dict via
+    ``extra`` so freshly written assets dropped during merging are also
+    cleaned up. Best-effort: losing a delete must never fail enrichment.
     """
-    keep = set(brand_asset_keys(saved))
-    for old_key in brand_asset_keys(previous):
-        if old_key in keep:
+    keep = set(brand_asset_keys(current))
+    candidates: list[str] = []
+    for source in (previous, *extra):
+        candidates.extend(brand_asset_keys(source))
+    seen: set[str] = set()
+    for old_key in candidates:
+        if old_key in keep or old_key in seen:
             continue
+        seen.add(old_key)
         try:
             delete_object(old_key)
         except StorageError as exc:

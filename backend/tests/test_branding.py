@@ -723,22 +723,20 @@ def test_fetch_brand_info_skips_homepage_backfill_on_shared_hosts(monkeypatch):
     assert calls == ["https://docs.google.com/document/d/123"]
 
 
-def test_store_brand_assets_leaves_pruning_to_the_caller(monkeypatch):
-    """A logo/hero re-stored with a different extension must not orphan the old object."""
+def test_store_brand_assets_deletes_superseded_extension_keys(monkeypatch):
+    """Superseded keys are cleaned up only after the caller commits the merged brand."""
     from types import SimpleNamespace
     from uuid import uuid4
 
     png = _png_bytes(1200, 630)
     monitor_id = uuid4()
-    monitor = SimpleNamespace(
-        id=monitor_id,
-        brand={
-            "logo_path": f"brand-assets/{monitor_id}/logo.svg",
-            "hero_path": f"brand-assets/{monitor_id}/hero.svg",
-            "preview_path": f"brand-assets/{monitor_id}/preview.png",
-            "preview_at": "2026-01-01T00:00:00+00:00",
-        },
-    )
+    previous = {
+        "logo_path": f"brand-assets/{monitor_id}/logo.svg",
+        "hero_path": f"brand-assets/{monitor_id}/hero.svg",
+        "preview_path": f"brand-assets/{monitor_id}/preview.png",
+        "preview_at": "2026-01-01T00:00:00+00:00",
+    }
+    monitor = SimpleNamespace(id=monitor_id, brand=dict(previous))
     deleted: list[str] = []
     monkeypatch.setattr(branding, "put_bytes", lambda **_k: None)
     monkeypatch.setattr(branding, "_download_image", lambda *_a, **_k: png)
@@ -755,38 +753,78 @@ def test_store_brand_assets_leaves_pruning_to_the_caller(monkeypatch):
 
     assert brand["logo_path"] == f"brand-assets/{monitor_id}/logo.png"
     assert brand["hero_path"] == f"brand-assets/{monitor_id}/hero.png"
+    # store_brand_assets must not delete old objects before commit/merge.
+    assert deleted == []
     # The live preview belongs to the monitor, not this refresh.
     assert brand["preview_path"] == f"brand-assets/{monitor_id}/preview.png"
-    # Saving must not delete anything: callers merge first and may keep a field.
-    assert deleted == []
 
-    branding.prune_superseded_brand_assets(monitor.brand, brand)
+    branding.delete_superseded_brand_assets(previous, brand)
     assert deleted == [
         f"brand-assets/{monitor_id}/logo.svg",
         f"brand-assets/{monitor_id}/hero.svg",
     ]
 
 
-def test_prune_keeps_objects_the_saved_brand_still_references(monkeypatch):
-    """A backfill that keeps the existing logo must not delete that object."""
+def test_capture_brand_preview_keeps_existing_logo_and_cleans_unused_upload(monkeypatch):
+    """Backfilling a description must not delete the preserved logo_path."""
+    from types import SimpleNamespace
     from uuid import uuid4
 
+    from app.workers import branding as worker
+
     monitor_id = uuid4()
-    previous = {
-        "logo_path": f"brand-assets/{monitor_id}/logo.png",
-        "preview_path": f"brand-assets/{monitor_id}/preview.png",
-        "preview_at": "2026-01-01T00:00:00+00:00",
-    }
-    # capture_brand_preview only backfills missing values, so its saved dict
-    # still points at the old logo while the preview is replaced.
-    saved = {
-        **previous,
-        "description": "backfilled",
-        "preview_path": f"brand-assets/{monitor_id}/preview.jpg",
-    }
-    deleted: list[str] = []
-    monkeypatch.setattr(branding, "delete_object", lambda key: deleted.append(key) or True)
+    old_logo = f"brand-assets/{monitor_id}/logo.svg"
+    new_logo = f"brand-assets/{monitor_id}/logo.png"
+    preview_key = f"brand-assets/{monitor_id}/preview.png"
+    monitor = SimpleNamespace(
+        id=monitor_id,
+        url="https://example.com",
+        mode="text",
+        brand={
+            "title": "Example",
+            "logo_path": old_logo,
+            "logo_url": "https://example.com/logo.svg",
+        },
+    )
+    events: list[tuple[str, str]] = []
 
-    branding.prune_superseded_brand_assets(previous, saved)
+    class _FakeDB:
+        def __enter__(self):
+            return self
 
-    assert deleted == [f"brand-assets/{monitor_id}/preview.png"]
+        def __exit__(self, *_exc):
+            return False
+
+        def get(self, _model, _id):
+            return monitor
+
+        def scalar(self, _stmt):
+            return monitor
+
+        def commit(self):
+            events.append(("commit", monitor.brand["logo_path"]))
+
+    rendered_meta = branding.BrandMeta(
+        title="Example",
+        description="Backfilled description",
+        logo_candidates=["https://example.com/logo.png"],
+    )
+    png = _png_bytes(1200, 630)
+    monkeypatch.setattr(worker, "SessionLocal", _FakeDB)
+    monkeypatch.setattr(
+        branding, "store_live_preview_with_meta", lambda *_a, **_k: (preview_key, rendered_meta)
+    )
+    monkeypatch.setattr(branding, "put_bytes", lambda **_k: None)
+    monkeypatch.setattr(branding, "_download_image", lambda *_a, **_k: png)
+    monkeypatch.setattr(
+        branding,
+        "delete_object",
+        lambda key: events.append(("delete", key)) or True,
+    )
+
+    worker.capture_brand_preview.fn(str(monitor_id))
+
+    assert monitor.brand["logo_path"] == old_logo
+    assert monitor.brand["description"] == "Backfilled description"
+    assert monitor.brand["preview_path"] == preview_key
+    assert events == [("commit", old_logo), ("delete", new_logo)]
