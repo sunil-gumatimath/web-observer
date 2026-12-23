@@ -1249,3 +1249,33 @@ def test_browser_check_real_lifecycle_redis_outage_domain_blocked_and_post_fetch
         assert shots == []
     finally:
         engine.dispose()
+
+
+def test_delete_monitor_storage_sweeps_orphaned_brand_assets(monkeypatch, tmp_path):
+    """Deleting a monitor removes brand-assets objects that left the brand dict."""
+    from app.routers import monitors as monitors_router
+    from app.services import storage
+
+    monitor_id = uuid4()
+    brand_dir = tmp_path / "brand-assets" / str(monitor_id)
+    brand_dir.mkdir(parents=True)
+    (brand_dir / "logo.png").write_bytes(b"png")
+    (brand_dir / "logo.svg").write_bytes(b"<svg/>")
+    shots_dir = tmp_path / "screenshots" / str(monitor_id)
+    shots_dir.mkdir(parents=True)
+    (shots_dir / "run.png").write_bytes(b"png")
+
+    monkeypatch.setattr(storage, "_use_local", lambda: True)
+    monkeypatch.setattr(storage, "_local_root", lambda: tmp_path)
+    deleted: list[str] = []
+    monkeypatch.setattr(monitors_router, "delete_object", lambda key: deleted.append(key) or True)
+
+    monitors_router._delete_monitor_storage_objects(
+        [monitor_id], [f"brand-assets/{monitor_id}/logo.png"]
+    )
+
+    assert deleted == [
+        f"brand-assets/{monitor_id}/logo.png",
+        f"screenshots/{monitor_id}/run.png",
+        f"brand-assets/{monitor_id}/logo.svg",
+    ]

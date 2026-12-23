@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 import pytest
 from pydantic import ValidationError
@@ -129,3 +130,90 @@ def test_discord_payload_disables_allowed_mentions(monkeypatch):
 def test_safe_log_target_redacts_email():
     assert _safe_log_target("email", "alice@example.com") == "a***@example.com"
     assert _safe_log_target("email", "not-an-email") == "redacted"
+
+
+def test_sitemap_index_children_are_capped_at_twenty(monkeypatch):
+    children = [f"https://example.com/sitemap-{i}.xml" for i in range(25)]
+    fetched: list[str] = []
+
+    def fake_read(url: str, **_kwargs):
+        fetched.append(url)
+        if url.endswith("/sitemap.xml"):
+            return ("sitemapindex", children)
+        if url in children:
+            return ("urlset", [f"{url}#page"])
+        return None
+
+    monkeypatch.setattr(sitemap, "_read_sitemap_document", fake_read)
+
+    with pytest.raises(sitemap.SitemapError) as exc_info:
+        sitemap.discover_sitemap_urls("https://example.com/", timeout_seconds=5)
+
+    assert exc_info.value.code == "sitemap_partial"
+    assert sum(1 for url in fetched if url in children) == sitemap._MAX_CHILD_SITEMAPS
+
+
+def test_workspace_patch_rejects_explicit_nulls():
+    from fastapi import HTTPException
+
+    from app.routers import workspaces
+    from app.schemas import WorkspaceUpdate
+
+    workspace = SimpleNamespace(id=uuid.uuid4(), name="Team")
+
+    for field in ("name", "digest_cadence", "digest_hour_utc", "ai_summaries_enabled"):
+        body = WorkspaceUpdate(**{field: None})
+        with pytest.raises(HTTPException) as exc_info:
+            workspaces.update_workspace(
+                workspace_id=workspace.id,
+                body=body,
+                db=None,
+                principal=None,
+                workspace=workspace,
+            )
+        assert exc_info.value.status_code == 422
+
+
+def test_import_monitors_marks_slow_dns_candidates_as_errors(monkeypatch):
+    from app.services import bulk_import
+
+    class _SlowFuture:
+        def result(self, timeout=None):
+            raise TimeoutError("dns did not answer within the slice")
+
+    class _FakePool:
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        def submit(self, _fn, _url):
+            return _SlowFuture()
+
+        def shutdown(self, **_kwargs) -> None:
+            return None
+
+    class _FakeDB:
+        def scalars(self, _stmt):
+            return SimpleNamespace(all=lambda: [])
+
+    # ``import_monitors`` imports these names inside the function, so patch the
+    # standard-library module. ``result()`` raises for every future, which is
+    # how the deadline branch sees a resolver that never answers.
+    import concurrent.futures
+
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", _FakePool)
+    monkeypatch.setattr(concurrent.futures, "as_completed", lambda futures: iter(list(futures)))
+
+    result = bulk_import.import_monitors(
+        _FakeDB(),
+        SimpleNamespace(id=uuid.uuid4(), plan="free"),
+        [
+            {"name": "One", "url": "https://slow-1.example.com"},
+            {"name": "Two", "url": "https://slow-2.example.com"},
+        ],
+    )
+
+    assert result.created == []
+    assert [e["error"] for e in result.errors] == [
+        "dns_error: DNS validation timed out",
+        "dns_error: DNS validation timed out",
+    ]

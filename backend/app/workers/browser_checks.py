@@ -56,13 +56,13 @@ def run_browser_check(run_id: str) -> None:
         # once per message execution. Dramatiq is at-least-once, so a plain
         # INCR would burn quota for every retry of the same run; a per-run
         # receipt key makes the reservation idempotent.
-        from app.services.plans import get_plan
+        from app.services.plans import PLANS, get_plan
 
         workspace = db.get(Workspace, monitor.workspace_id)
         if workspace is not None:
             limit = get_plan(workspace).max_browser_checks_per_day
         else:
-            limit = settings.max_browser_checks_per_day
+            limit = PLANS["free"].max_browser_checks_per_day
         day = datetime.now(UTC).strftime("%Y%m%d")
         bkey = f"browser_quota:{monitor.workspace_id}:{day}"
         rkey = f"browser_quota_run:{run.id}"

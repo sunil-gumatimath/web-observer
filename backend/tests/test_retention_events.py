@@ -300,3 +300,34 @@ def test_retention_batches_s3_delete_objects_and_handles_partial_errors(monkeypa
     deleted_fb = retention._delete_objects_batch(["workspaces/1/c.html"])
     assert deleted_fb == {"workspaces/1/c.html"}
     assert fallback_calls == ["workspaces/1/c.html"]
+
+
+def test_purge_keeps_snapshot_rows_when_object_delete_fails(monkeypatch):
+    """A failed storage delete must not drop the row that points at the object.
+
+    Deleting the row anyway would orphan the object in the bucket with nothing
+    left to find it by, so the snapshot (and its keys) survive the purge pass and
+    are retried next time.
+    """
+
+    from app.services import retention
+
+    monkeypatch.setattr(retention, "get_settings", _settings)
+    monkeypatch.setattr(retention, "delete_object", lambda _key: False)
+
+    old = datetime.now(UTC) - timedelta(days=60)
+    snap = SimpleNamespace(
+        id=uuid4(),
+        monitor_id=uuid4(),
+        run_id=uuid4(),
+        raw_object_key="raw-key-fail",
+        text_object_key="text-key-fail",
+        created_at=old,
+    )
+    db = _FakeDB(snapshots=[snap], runs=[], events=[], referenced_ids=[])
+
+    result = retention.purge_expired_snapshots(db)  # type: ignore[arg-type]
+
+    assert snap not in db.deleted
+    assert result.snapshots_deleted == 0
+    assert result.objects_deleted == 0

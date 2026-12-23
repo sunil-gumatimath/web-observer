@@ -102,14 +102,13 @@ class Settings(BaseSettings):
     # main._cors_origins(). Explicit values only — no regex wildcards.
     frontend_url: str | None = None
 
-    # Quotas (beta defaults)
+    # Scheduling fallback only, for monitors with no stored interval.
+    # Per-workspace quotas (monitors, checks, browser checks, notifications,
+    # AI tokens) come exclusively from the plan catalog in
+    # ``app.services.plans``: they used to be configurable here as well, but
+    # every real workspace resolves to a plan, so these settings silently had
+    # no effect (#210).
     min_check_interval_minutes: int = 15
-    max_monitors_per_workspace: int = 25
-    max_checks_per_day: int = 500
-    max_browser_checks_per_day: int = 50
-    # Daily notification ceiling for workspaces without a plan override.
-    # 0 disables the check.
-    max_notifications_per_day: int = 200
 
     # Domain reliability
     per_domain_rate_per_minute: int = 10
@@ -183,8 +182,6 @@ class Settings(BaseSettings):
     ai_max_output_tokens: int = 200
     ai_async_enrichment: bool = False  # if true, LLM runs in background worker
     ai_dedup_ttl_seconds: int = 600
-    # Daily AI token ceiling for workspaces without a plan override. 0 disables.
-    max_ai_tokens_per_day: int = 100_000
 
     # SubQ Decisions API (System 1 fast decision model)
     subq_enabled: bool = False

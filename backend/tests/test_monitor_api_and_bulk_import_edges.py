@@ -10,7 +10,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.models.entities import Snapshot
-from app.routers import monitors
+from app.routers import monitors, monitors_history
 from app.schemas import MonitorUpdate
 from app.services import bulk_import, storage
 from app.services.pipeline import SNAPSHOT_DB_PREVIEW_CHARS
@@ -133,7 +133,7 @@ def test_get_snapshot_truncation_marker_boundary_without_text_object_key(
     over_text = "x" * (SNAPSHOT_DB_PREVIEW_CHARS + 1)
 
     monkeypatch.setattr(
-        monitors,
+        monitors_history,
         "presigned_get_url",
         lambda *a, **k: (_ for _ in ()).throw(storage.StorageError("local", "no s3")),
     )
@@ -150,7 +150,7 @@ def test_get_snapshot_truncation_marker_boundary_without_text_object_key(
     )
     db = MagicMock()
     db.scalar.return_value = exact_snap
-    res_exact = monitors.get_snapshot(ws_id, snap_id, db, MagicMock())
+    res_exact = monitors_history.get_snapshot(ws_id, snap_id, db, MagicMock())
     assert res_exact.normalized_text == exact_text
     assert "preview truncated" not in res_exact.normalized_text
 
@@ -165,7 +165,7 @@ def test_get_snapshot_truncation_marker_boundary_without_text_object_key(
         created_at=datetime.now(UTC),
     )
     db.scalar.return_value = over_snap
-    res_over = monitors.get_snapshot(ws_id, snap_id, db, MagicMock())
+    res_over = monitors_history.get_snapshot(ws_id, snap_id, db, MagicMock())
     assert "preview truncated" in res_over.normalized_text
 
     miss_snap = Snapshot(
@@ -179,8 +179,8 @@ def test_get_snapshot_truncation_marker_boundary_without_text_object_key(
         created_at=datetime.now(UTC),
     )
     db.scalar.return_value = miss_snap
-    monkeypatch.setattr(monitors, "get_bytes", lambda key: None)
-    res_miss = monitors.get_snapshot(ws_id, snap_id, db, MagicMock())
+    monkeypatch.setattr(monitors_history, "get_bytes", lambda key: None)
+    res_miss = monitors_history.get_snapshot(ws_id, snap_id, db, MagicMock())
     assert "preview truncated" in res_miss.normalized_text
 
 

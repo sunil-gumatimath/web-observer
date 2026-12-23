@@ -86,7 +86,7 @@ def test_redeem_invite_rejects_when_workspace_at_seat_capacity() -> None:
 
 
 def test_change_activity_uses_sql_group_by_without_20k_limit() -> None:
-    from app.routers.monitors import change_activity
+    from app.routers.monitors_history import change_activity
 
     now = datetime.now(UTC).replace(hour=12, minute=0, second=0, microsecond=0)
     today_str = now.date().isoformat()

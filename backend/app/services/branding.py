@@ -25,7 +25,7 @@ from urllib.parse import quote, urljoin
 from app.security.ssrf import SSRFError
 from app.services.crypto import derive_purpose_key
 from app.services.fetcher import FetchError, FetchResult, fetch_binary, fetch_url
-from app.services.storage import put_bytes
+from app.services.storage import StorageError, delete_object, put_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -816,7 +816,27 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
     if not brand["hero_path"] and previous.get("hero_path"):
         brand["hero_path"] = previous["hero_path"]
         brand["hero_url"] = previous.get("hero_url")
+    _delete_superseded_assets(previous, brand)
     return brand
+
+
+def _delete_superseded_assets(previous: dict, brand: dict) -> None:
+    """Delete objects this refresh replaced (e.g. ``logo.svg`` -> ``logo.png``).
+
+    Keys are extension-bearing, so a format change wrote a new object and left
+    the old one behind: ``brand_asset_keys`` only reports the current dict, so
+    neither a later refresh nor monitor deletion ever collected it. Only keys
+    no longer referenced by the new brand are removed (a logo reused as hero
+    stays). Best-effort: losing a delete must never fail enrichment.
+    """
+    keep = set(brand_asset_keys(brand))
+    for old_key in brand_asset_keys(previous):
+        if old_key in keep:
+            continue
+        try:
+            delete_object(old_key)
+        except StorageError as exc:
+            logger.debug("brand_asset_superseded_delete_failed key=%s error=%s", old_key, exc)
 
 
 def _probe_html_preview_candidate(candidate_url: str, *, timeout_seconds: int) -> str | None:

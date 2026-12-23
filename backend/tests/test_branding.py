@@ -721,3 +721,43 @@ def test_fetch_brand_info_skips_homepage_backfill_on_shared_hosts(monkeypatch):
     assert meta.title == "Q3 Roadmap Doc"
     assert meta.description is None
     assert calls == ["https://docs.google.com/document/d/123"]
+
+
+def test_store_brand_assets_deletes_superseded_extension_keys(monkeypatch):
+    """A logo/hero re-stored with a different extension must not orphan the old object."""
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    png = _png_bytes(1200, 630)
+    monitor_id = uuid4()
+    monitor = SimpleNamespace(
+        id=monitor_id,
+        brand={
+            "logo_path": f"brand-assets/{monitor_id}/logo.svg",
+            "hero_path": f"brand-assets/{monitor_id}/hero.svg",
+            "preview_path": f"brand-assets/{monitor_id}/preview.png",
+            "preview_at": "2026-01-01T00:00:00+00:00",
+        },
+    )
+    deleted: list[str] = []
+    monkeypatch.setattr(branding, "put_bytes", lambda **_k: None)
+    monkeypatch.setattr(branding, "_download_image", lambda *_a, **_k: png)
+    monkeypatch.setattr(branding, "delete_object", lambda key: deleted.append(key) or True)
+
+    brand = branding.store_brand_assets(
+        monitor,
+        branding.BrandMeta(
+            title="New",
+            logo_candidates=["https://example.com/logo.png"],
+            hero_candidates=["https://example.com/hero.png"],
+        ),
+    )
+
+    assert brand["logo_path"] == f"brand-assets/{monitor_id}/logo.png"
+    assert brand["hero_path"] == f"brand-assets/{monitor_id}/hero.png"
+    assert deleted == [
+        f"brand-assets/{monitor_id}/logo.svg",
+        f"brand-assets/{monitor_id}/hero.svg",
+    ]
+    # The live preview belongs to the monitor, not this refresh.
+    assert brand["preview_path"] == f"brand-assets/{monitor_id}/preview.png"
