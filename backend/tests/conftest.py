@@ -85,12 +85,16 @@ def _reset_rate_limits() -> Generator[None, None, None]:
     the behavior under test). The limiter still enforces its limits within a
     single test.
     """
+    from limits.storage import MemoryStorage
+
     from app.rate_limit import limiter
 
     yield
-    reset = getattr(getattr(limiter, "_storage", None), "reset", None)
-    if callable(reset):
-        reset()
+    storage = getattr(limiter, "_storage", None)
+    # Only the process-local window is shared between tests; a Redis-backed
+    # storage belongs to the environment and must not be flushed (or dialed).
+    if isinstance(storage, MemoryStorage):
+        storage.reset()
 
 
 @pytest.fixture(scope="session")
