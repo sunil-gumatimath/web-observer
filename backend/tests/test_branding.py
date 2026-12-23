@@ -831,3 +831,72 @@ def test_capture_brand_preview_keeps_existing_logo_without_touching_shared_key(m
     # never deletes the object the saved dict still points at.
     assert uploads == []
     assert deletes == []
+
+
+def test_enrich_brand_meta_locks_the_row_before_replacing_the_brand(monkeypatch):
+    """Overlapping enrichment jobs must serialize around the brand dict.
+
+    Each upload gets its own storage key, so a job that commits second has to
+    treat the dict the first job committed as ``previous``; otherwise the first
+    job's uploads stay unreferenced in the bucket.
+    """
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from app.workers import branding as worker
+
+    monitor_id = uuid4()
+    old_logo = f"brand-assets/{monitor_id}/logo-old.png"
+    new_logo = f"brand-assets/{monitor_id}/logo-new.png"
+    monitor = SimpleNamespace(
+        id=monitor_id,
+        url="https://example.com",
+        brand={"logo_path": old_logo},
+    )
+    events: list[tuple[str, object]] = []
+
+    class _FakeDB:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def get(self, _model, _id):
+            return monitor
+
+        def refresh(self, _obj, *, with_for_update: bool = False):
+            events.append(("refresh", with_for_update))
+
+        def commit(self):
+            events.append(("commit", monitor.brand.get("logo_path")))
+
+        def rollback(self):
+            events.append(("rollback", None))
+
+    monkeypatch.setattr(worker, "SessionLocal", _FakeDB)
+    monkeypatch.setattr(
+        branding,
+        "fetch_brand_info",
+        lambda *_a, **_k: branding.BrandMeta(title="New title"),
+    )
+    monkeypatch.setattr(
+        branding,
+        "store_brand_assets",
+        lambda _m, _meta: {"title": "New title", "logo_path": new_logo},
+    )
+    monkeypatch.setattr(
+        branding,
+        "delete_superseded_brand_assets",
+        lambda previous, current: events.append(
+            ("prune", (previous.get("logo_path"), current.get("logo_path")))
+        ),
+    )
+
+    worker._enrich_brand_meta(str(monitor_id))
+
+    # The row is locked (and re-read) before the brand dict is replaced.
+    assert events[0] == ("refresh", True)
+    assert events[1] == ("commit", new_logo)
+    assert events[2] == ("prune", (old_logo, new_logo))
+    assert monitor.brand == {"title": "New title", "logo_path": new_logo}

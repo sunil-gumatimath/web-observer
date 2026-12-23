@@ -80,21 +80,28 @@ def _truncate_app_tables(engine: Engine) -> None:
 def _reset_rate_limits() -> Generator[None, None, None]:
     """Keep slowapi counters per-test.
 
-    Several suites call rate-limited handlers directly, so a shared in-memory
-    window let earlier tests spend the budget of later ones (a 429 instead of
-    the behavior under test). The limiter still enforces its limits within a
+    Several suites call rate-limited handlers directly, so a window shared
+    across the session let earlier tests spend a later test's budget and fail it
+    with a 429 instead of the behavior under test. Limits still apply within a
     single test.
     """
-    from limits.storage import MemoryStorage
-
     from app.rate_limit import limiter
 
     yield
-    storage = getattr(limiter, "_storage", None)
-    # Only the process-local window is shared between tests; a Redis-backed
-    # storage belongs to the environment and must not be flushed (or dialed).
-    if isinstance(storage, MemoryStorage):
-        storage.reset()
+    # Reset the configured backend and the in-memory one slowapi falls back to
+    # when that backend is unreachable (no Redis in unit-test jobs).
+    storages = [
+        getattr(limiter, "_storage", None),
+        getattr(getattr(limiter, "_fallback_limiter", None), "storage", None),
+    ]
+    for storage in storages:
+        reset = getattr(storage, "reset", None)
+        if not callable(reset):
+            continue
+        try:
+            reset()
+        except Exception:  # noqa: BLE001 - unreachable backend holds no counters
+            pass
 
 
 @pytest.fixture(scope="session")

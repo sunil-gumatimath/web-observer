@@ -77,6 +77,17 @@ def _enrich_brand_meta(monitor_id: str) -> None:
             logger.info("brand_enrich_no_meta monitor_id=%s", monitor_id)
             return
 
+        # Lock the row before reading the brand again: two enrichment jobs (or a
+        # preview backfill) can overlap, and each upload gets its own keys. The
+        # lock makes the second job see the first job's committed dict, so its
+        # cleanup collects the uploads the first job left unreferenced.
+        try:
+            db.refresh(monitor, with_for_update=True)
+        except Exception as exc:  # noqa: BLE001 - optional enrichment
+            db.rollback()
+            logger.warning("brand_enrich_lock_failed monitor_id=%s error=%s", monitor_id, exc)
+            return
+
         previous_brand = dict(monitor.brand or {})
         try:
             new_brand = store_brand_assets(monitor, meta)
