@@ -2080,3 +2080,62 @@ def test_fulfill_pinned_same_origin_route_uses_pinned_stream_and_caps_bytes(
     assert events[-1][0] == "fulfill"
     assert events[-1][1]["status"] == 302
     assert events[-1][1]["headers"]["location"] == "https://example.com/next"  # type: ignore[index]
+
+    # 4. all_headers() forwards Cookie while stripping HTTP/2 pseudo-headers and Host.
+    css_req = SimpleNamespace(
+        url="https://example.com/style.css",
+        method="GET",
+        resource_type="stylesheet",
+        headers={"accept-encoding": "gzip"},
+        all_headers=lambda: {
+            ":authority": "example.com",
+            "host": "example.com",
+            "cookie": "sid=abc",
+            "accept-encoding": "gzip, br",
+        },
+        is_navigation_request=lambda: False,
+        redirected_from=None,
+    )
+    resp_spec[:] = [302, {"location": "/assets/theme/style.css", "set-cookie": "theme=dark"}, []]
+    bf.fulfill_pinned_same_origin_route(
+        fake_route,
+        css_req,
+        pinned_url="https://example.com/",
+        max_response_bytes=32,
+        deadline=bf.time.perf_counter() + 5.0,
+        doc_redirects=[0],
+        timeout_seconds=5.0,
+    )
+    last_headers = calls[-1]["headers"]
+    assert last_headers["cookie"] == "sid=abc"  # type: ignore[index]
+    assert ":authority" not in last_headers  # type: ignore[operator]
+    assert "host" not in last_headers  # type: ignore[operator]
+    assert last_headers["Accept-Encoding"] == "identity"  # type: ignore[index]
+    # Stylesheet redirect is returned to Chromium with Location and Set-Cookie intact.
+    assert events[-1][0] == "fulfill"
+    assert events[-1][1]["status"] == 302
+    assert events[-1][1]["headers"]["location"] == "https://example.com/assets/theme/style.css"  # type: ignore[index]
+    assert events[-1][1]["headers"]["set-cookie"] == "theme=dark"  # type: ignore[index]
+
+    # 5. Subresource redirect chain exceeding _MAX_ROUTE_REDIRECTS aborts.
+    chain = None
+    for _ in range(bf._MAX_ROUTE_REDIRECTS):
+        chain = SimpleNamespace(redirected_from=chain)
+    loop_req = SimpleNamespace(
+        url="https://example.com/style.css",
+        method="GET",
+        resource_type="stylesheet",
+        headers={},
+        is_navigation_request=lambda: False,
+        redirected_from=chain,
+    )
+    bf.fulfill_pinned_same_origin_route(
+        fake_route,
+        loop_req,
+        pinned_url="https://example.com/",
+        max_response_bytes=32,
+        deadline=bf.time.perf_counter() + 5.0,
+        doc_redirects=[0],
+        timeout_seconds=5.0,
+    )
+    assert events[-1][0] == "abort"

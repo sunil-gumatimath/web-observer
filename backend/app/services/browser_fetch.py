@@ -60,15 +60,31 @@ _STRIPPED_RESPONSE_HEADERS = frozenset(
 
 
 def _sanitized_request_headers(request: Any) -> dict[str, str]:
-    raw = getattr(request, "headers", None) or {}
+    # all_headers() includes browser-managed headers such as Cookie that request.headers omits.
+    all_headers_fn = getattr(request, "all_headers", None)
+    raw_all = all_headers_fn() if callable(all_headers_fn) else None
+    raw = raw_all if isinstance(raw_all, dict) else (getattr(request, "headers", None) or {})
     out: dict[str, str] = {}
     for k, v in raw.items():
         lk = str(k).lower()
-        if lk in _STRIPPED_REQUEST_HEADERS:
+        if lk in _STRIPPED_REQUEST_HEADERS or lk.startswith(":"):
             continue
         out[str(k)] = str(v)
     out.setdefault("Accept-Encoding", "identity")
     return out
+
+
+def _redirect_depth(request: Any) -> int:
+    depth = 0
+    seen: set[int] = set()
+    prev = getattr(request, "redirected_from", None)
+    while prev is not None and id(prev) not in seen:
+        seen.add(id(prev))
+        depth += 1
+        if depth > _MAX_ROUTE_REDIRECTS:
+            return depth
+        prev = getattr(prev, "redirected_from", None)
+    return depth
 
 
 def _fulfill_response_headers(
@@ -129,98 +145,86 @@ def fulfill_pinned_same_origin_route(
                 req_body = post_str.encode("utf-8")
 
     try:
-        for hop in range(_MAX_ROUTE_REDIRECTS + 1):
-            if not is_same_browser_origin(current_url, pinned_url):
-                return route.abort()
-            validate_url_for_fetch(current_url, resolve_dns=True)
-            remaining = deadline - time.perf_counter()
-            if remaining <= 0:
-                return route.abort()
-            attempt_cap = min(float(timeout_seconds), remaining)
-            attempt_timeout = httpx.Timeout(
-                attempt_cap,
-                connect=min(10.0, attempt_cap),
-                read=attempt_cap,
-                write=attempt_cap,
-                pool=attempt_cap,
-            )
-            with _pinned_stream(
-                current_url,
-                timeout=attempt_timeout,
-                headers=req_headers,
-                method=req_method,
-                content=req_body,
-                deadline=deadline,
-            ) as resp:
-                status_code = int(getattr(resp, "status_code", 0) or 0)
-                headers = getattr(resp, "headers", None) or {}
-                if status_code in _REDIRECT_STATUSES:
-                    location = headers.get("location")
-                    if not location or hop >= _MAX_ROUTE_REDIRECTS:
-                        return route.abort()
-                    next_url = urljoin(current_url, str(location).strip())
-                    if not is_same_browser_origin(next_url, pinned_url):
-                        return route.abort()
-                    validate_url_for_fetch(next_url, resolve_dns=True)
-                    if is_doc_nav:
-                        if doc_redirects[0] >= _MAX_ROUTE_REDIRECTS:
-                            return route.abort()
-                        doc_redirects[0] += 1
-                        return route.fulfill(
-                            status=status_code,
-                            headers=_fulfill_response_headers(headers, location_override=next_url),
-                            body=b"",
-                        )
-                    if status_code == 303 and req_method != "HEAD":
-                        req_method = "GET"
-                        req_body = None
-                    elif status_code in (301, 302) and req_method == "POST":
-                        req_method = "GET"
-                        req_body = None
-                    if req_method in ("GET", "HEAD"):
-                        req_headers = {
-                            k: v for k, v in req_headers.items() if k.lower() != "content-type"
-                        }
-                    current_url = next_url
-                    continue
-
-                cl_raw = str(headers.get("content-length") or "").strip()
-                if (
-                    req_method != "HEAD"
-                    and cl_raw.isascii()
-                    and cl_raw.isdigit()
-                    and int(cl_raw) > max_response_bytes
-                ):
+        if not is_same_browser_origin(current_url, pinned_url):
+            return route.abort()
+        validate_url_for_fetch(current_url, resolve_dns=True)
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            return route.abort()
+        attempt_cap = min(float(timeout_seconds), remaining)
+        attempt_timeout = httpx.Timeout(
+            attempt_cap,
+            connect=min(10.0, attempt_cap),
+            read=attempt_cap,
+            write=attempt_cap,
+            pool=attempt_cap,
+        )
+        with _pinned_stream(
+            current_url,
+            timeout=attempt_timeout,
+            headers=req_headers,
+            method=req_method,
+            content=req_body,
+            deadline=deadline,
+        ) as resp:
+            status_code = int(getattr(resp, "status_code", 0) or 0)
+            headers = getattr(resp, "headers", None) or {}
+            if status_code in _REDIRECT_STATUSES:
+                location = headers.get("location")
+                if not location or _redirect_depth(request) >= _MAX_ROUTE_REDIRECTS:
                     return route.abort()
-
-                body = b""
-                if req_method != "HEAD":
-                    content_encoding = str(headers.get("content-encoding") or "").strip().lower()
-                    use_raw = content_encoding not in ("", "identity")
-                    iterator = resp.iter_raw() if use_raw else resp.iter_bytes()
-                    chunks: list[bytes] = []
-                    total = 0
-                    for chunk in iterator:
-                        if time.perf_counter() >= deadline:
-                            return route.abort()
-                        total += len(chunk)
-                        if total > max_response_bytes:
-                            return route.abort()
-                        chunks.append(chunk)
-                    body = b"".join(chunks)
-                    if use_raw and body:
-                        body = _decompress_bounded(
-                            body,
-                            content_encoding,
-                            max_response_bytes=max_response_bytes,
-                            status_code=status_code,
-                        )
+                next_url = urljoin(current_url, str(location).strip())
+                if not is_same_browser_origin(next_url, pinned_url):
+                    return route.abort()
+                validate_url_for_fetch(next_url, resolve_dns=True)
+                if is_doc_nav:
+                    if doc_redirects[0] >= _MAX_ROUTE_REDIRECTS:
+                        return route.abort()
+                    doc_redirects[0] += 1
+                # Return validated 3xx directly to Chromium so stylesheet/script base URLs
+                # and intermediate Set-Cookie headers apply naturally; each hop re-enters here.
                 return route.fulfill(
                     status=status_code,
-                    headers=_fulfill_response_headers(headers),
-                    body=body,
+                    headers=_fulfill_response_headers(headers, location_override=next_url),
+                    body=b"",
                 )
-        return route.abort()
+
+            cl_raw = str(headers.get("content-length") or "").strip()
+            if (
+                req_method != "HEAD"
+                and cl_raw.isascii()
+                and cl_raw.isdigit()
+                and int(cl_raw) > max_response_bytes
+            ):
+                return route.abort()
+
+            body = b""
+            if req_method != "HEAD":
+                content_encoding = str(headers.get("content-encoding") or "").strip().lower()
+                use_raw = content_encoding not in ("", "identity")
+                iterator = resp.iter_raw() if use_raw else resp.iter_bytes()
+                chunks: list[bytes] = []
+                total = 0
+                for chunk in iterator:
+                    if time.perf_counter() >= deadline:
+                        return route.abort()
+                    total += len(chunk)
+                    if total > max_response_bytes:
+                        return route.abort()
+                    chunks.append(chunk)
+                body = b"".join(chunks)
+                if use_raw and body:
+                    body = _decompress_bounded(
+                        body,
+                        content_encoding,
+                        max_response_bytes=max_response_bytes,
+                        status_code=status_code,
+                    )
+            return route.fulfill(
+                status=status_code,
+                headers=_fulfill_response_headers(headers),
+                body=body,
+            )
     except Exception:  # noqa: BLE001 - fail closed on SSRF, redirect, or size errors
         return route.abort()
 
