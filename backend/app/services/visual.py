@@ -20,6 +20,7 @@ from app.security.ssrf import (
 from app.services.browser_fetch import (
     _DEFAULT_BROWSER_UA,
     close_browser_quietly,
+    fulfill_pinned_same_origin_route,
     install_browser_context_guards,
     launch_pinned_chromium,
     open_stealth_browser_page,
@@ -32,6 +33,7 @@ from app.services.fetcher import FetchError, FetchResult, detect_bot_challenge
 logger = logging.getLogger(__name__)
 
 _MAX_IMAGE_PIXELS = 25_000_000
+_MAX_VISUAL_SAME_ORIGIN_BYTES = 5 * 1024 * 1024
 
 
 def _open_bounded_image(image_bytes: bytes):
@@ -375,6 +377,8 @@ def _capture_screenshot_inline(
                 asset_count = [0]
                 asset_bytes = [0]
                 asset_deadline = time.monotonic() + _ASSET_FETCH_DEADLINE_SECONDS
+                route_deadline = time.perf_counter() + max(10.0, float(timeout_seconds))
+                doc_redirects = [0]
 
                 def _route_handler(route, request):  # type: ignore[no-untyped-def]
                     req_url = request.url
@@ -394,33 +398,15 @@ def _capture_screenshot_inline(
                                 status, body, ctype = cached
                                 return route.fulfill(status=status, body=body, content_type=ctype)
                         if is_same_browser_origin(req_url, validated.url):
-                            validate_url_for_fetch(req_url, resolve_dns=True)
-                            fetch_fn = getattr(route, "fetch", None)
-                            fulfill_fn = getattr(route, "fulfill", None)
-                            if not (callable(fetch_fn) and callable(fulfill_fn)):
-                                return route.continue_()
-                            from urllib.parse import urljoin as _urljoin
-
-                            resp = fetch_fn(max_redirects=0, timeout=min(timeout_ms, 20_000))
-                            try:
-                                status_code = int(getattr(resp, "status", 0) or 0)
-                                headers = getattr(resp, "headers", None) or {}
-                                if status_code in (301, 302, 303, 307, 308):
-                                    loc = headers.get("location") or headers.get("Location")
-                                    if not loc:
-                                        return route.abort()
-                                    next_url = _urljoin(req_url, str(loc).strip())
-                                    if not is_same_browser_origin(next_url, validated.url):
-                                        return route.abort()
-                                    validate_url_for_fetch(next_url, resolve_dns=True)
-                                return fulfill_fn(response=resp)
-                            finally:
-                                dispose = getattr(resp, "dispose", None)
-                                if callable(dispose):
-                                    try:
-                                        dispose()
-                                    except Exception:  # noqa: BLE001
-                                        pass
+                            return fulfill_pinned_same_origin_route(
+                                route,
+                                request,
+                                pinned_url=validated.url,
+                                max_response_bytes=_MAX_VISUAL_SAME_ORIGIN_BYTES,
+                                deadline=route_deadline,
+                                doc_redirects=doc_redirects,
+                                timeout_seconds=timeout_seconds,
+                            )
                         if is_public_get:
                             if not _is_standard_web_asset_port(req_url):
                                 return route.abort()

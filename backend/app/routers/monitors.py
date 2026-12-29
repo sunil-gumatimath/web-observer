@@ -569,6 +569,7 @@ def enrich_monitor_brand(
         select(Monitor)
         .where(Monitor.id == monitor_id, Monitor.workspace_id == workspace_id)
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if locked is None:
         delete_superseded_brand_assets(brand, initial_brand)

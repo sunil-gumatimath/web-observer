@@ -587,13 +587,14 @@ def check_rate_limits(
 
         from datetime import UTC, datetime, timedelta
 
-        from sqlalchemy import func, select
+        from sqlalchemy import func, or_, select
 
-        from app.models import ChangeEvent, NotificationOutbox
+        from app.models import ChangeEvent, NotificationOutbox, WebhookDelivery
         from app.models.entities import OutboxStatus
 
         now = datetime.now(UTC)
         monitor_id = getattr(monitor, "id", None)
+        workspace_id = getattr(monitor, "workspace_id", None)
 
         def _recent_signal_count(since: datetime, *, include_excluded: bool = False) -> int:
             q = (
@@ -628,6 +629,29 @@ def check_rate_limits(
                 cooldown_q = cooldown_q.where(ChangeEvent.id != exclude_change_id)
             if int(session.scalar(cooldown_q) or 0) > 0:
                 return False, f"cooldown active ({cooldown:g} min quiet period)"
+            if workspace_id is not None:
+                # Workspaces with webhooks and no channels only write WebhookDelivery rows.
+                webhook_cooldown_q = (
+                    select(func.count())
+                    .select_from(WebhookDelivery)
+                    .where(
+                        WebhookDelivery.workspace_id == workspace_id,
+                        WebhookDelivery.event_type == "change.detected",
+                        WebhookDelivery.status != "failed",
+                        WebhookDelivery.created_at >= cutoff,
+                        WebhookDelivery.payload["monitor_id"].as_string() == str(monitor_id),
+                    )
+                )
+                if exclude_change_id is not None:
+                    webhook_cooldown_q = webhook_cooldown_q.where(
+                        or_(
+                            WebhookDelivery.payload["change_id"].as_string().is_(None),
+                            WebhookDelivery.payload["change_id"].as_string()
+                            != str(exclude_change_id),
+                        )
+                    )
+                if int(session.scalar(webhook_cooldown_q) or 0) > 0:
+                    return False, f"cooldown active ({cooldown:g} min quiet period)"
 
         if flap_window and flap_max:
             cutoff = now - timedelta(minutes=flap_window)

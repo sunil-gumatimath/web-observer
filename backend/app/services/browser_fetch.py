@@ -13,6 +13,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin
 
+import httpx
+
 from app.config import get_settings
 from app.security.ssrf import (
     SSRFError,
@@ -21,7 +23,13 @@ from app.security.ssrf import (
     is_same_browser_origin,
     validate_url_for_fetch,
 )
-from app.services.fetcher import FetchError, FetchResult, detect_bot_challenge
+from app.services.fetcher import (
+    FetchError,
+    FetchResult,
+    _decompress_bounded,
+    _pinned_stream,
+    detect_bot_challenge,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +50,179 @@ _LAUNCH_ARGS = [
 
 _MAX_SUBPROCESS_OUTPUT_BYTES = 20 * 1024 * 1024
 _MAX_ROUTE_REDIRECTS = 5
+_REDIRECT_STATUSES = (301, 302, 303, 307, 308)
+_STRIPPED_REQUEST_HEADERS = frozenset(
+    {"host", "content-length", "connection", "transfer-encoding", "accept-encoding"}
+)
+_STRIPPED_RESPONSE_HEADERS = frozenset(
+    {"content-encoding", "transfer-encoding", "content-length", "connection"}
+)
+
+
+def _sanitized_request_headers(request: Any) -> dict[str, str]:
+    raw = getattr(request, "headers", None) or {}
+    out: dict[str, str] = {}
+    for k, v in raw.items():
+        lk = str(k).lower()
+        if lk in _STRIPPED_REQUEST_HEADERS:
+            continue
+        out[str(k)] = str(v)
+    out.setdefault("Accept-Encoding", "identity")
+    return out
+
+
+def _fulfill_response_headers(
+    raw_headers: Any, *, location_override: str | None = None
+) -> dict[str, str]:
+    items = (
+        list(raw_headers.multi_items())
+        if hasattr(raw_headers, "multi_items")
+        else list((raw_headers or {}).items())
+    )
+    out: dict[str, str] = {}
+    for k, v in items:
+        lk = str(k).lower()
+        if lk in _STRIPPED_RESPONSE_HEADERS:
+            continue
+        if lk == "location" and location_override is not None:
+            continue
+        if lk == "set-cookie":
+            out["set-cookie"] = f"{out['set-cookie']}\n{v}" if "set-cookie" in out else str(v)
+        elif lk in out:
+            out[lk] = f"{out[lk]}, {v}"
+        else:
+            out[lk] = str(v)
+    if location_override is not None:
+        out["location"] = location_override
+    return out
+
+
+def fulfill_pinned_same_origin_route(
+    route: Any,
+    request: Any,
+    *,
+    pinned_url: str,
+    max_response_bytes: int,
+    deadline: float,
+    doc_redirects: list[int],
+    timeout_seconds: float,
+) -> Any:
+    """Fulfill a same-origin browser request via ``_pinned_stream`` with streaming byte caps.
+
+    Avoids ``route.fetch()``, which bypasses Chromium's ``--host-resolver-rules``
+    DNS pin and buffers full responses before Python can inspect their size.
+    """
+    current_url = request.url
+    req_method = str(getattr(request, "method", "GET") or "GET").upper()
+    is_doc_nav = request.resource_type == "document" and bool(
+        getattr(request, "is_navigation_request", lambda: False)()
+    )
+    req_headers = _sanitized_request_headers(request)
+    req_body: bytes | None = None
+    if req_method not in ("GET", "HEAD"):
+        post_buf = getattr(request, "post_data_buffer", None)
+        if isinstance(post_buf, (bytes, bytearray)):
+            req_body = bytes(post_buf)
+        else:
+            post_str = getattr(request, "post_data", None)
+            if isinstance(post_str, str):
+                req_body = post_str.encode("utf-8")
+
+    try:
+        for hop in range(_MAX_ROUTE_REDIRECTS + 1):
+            if not is_same_browser_origin(current_url, pinned_url):
+                return route.abort()
+            validate_url_for_fetch(current_url, resolve_dns=True)
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                return route.abort()
+            attempt_cap = min(float(timeout_seconds), remaining)
+            attempt_timeout = httpx.Timeout(
+                attempt_cap,
+                connect=min(10.0, attempt_cap),
+                read=attempt_cap,
+                write=attempt_cap,
+                pool=attempt_cap,
+            )
+            with _pinned_stream(
+                current_url,
+                timeout=attempt_timeout,
+                headers=req_headers,
+                method=req_method,
+                content=req_body,
+                deadline=deadline,
+            ) as resp:
+                status_code = int(getattr(resp, "status_code", 0) or 0)
+                headers = getattr(resp, "headers", None) or {}
+                if status_code in _REDIRECT_STATUSES:
+                    location = headers.get("location")
+                    if not location or hop >= _MAX_ROUTE_REDIRECTS:
+                        return route.abort()
+                    next_url = urljoin(current_url, str(location).strip())
+                    if not is_same_browser_origin(next_url, pinned_url):
+                        return route.abort()
+                    validate_url_for_fetch(next_url, resolve_dns=True)
+                    if is_doc_nav:
+                        if doc_redirects[0] >= _MAX_ROUTE_REDIRECTS:
+                            return route.abort()
+                        doc_redirects[0] += 1
+                        return route.fulfill(
+                            status=status_code,
+                            headers=_fulfill_response_headers(headers, location_override=next_url),
+                            body=b"",
+                        )
+                    if status_code == 303 and req_method != "HEAD":
+                        req_method = "GET"
+                        req_body = None
+                    elif status_code in (301, 302) and req_method == "POST":
+                        req_method = "GET"
+                        req_body = None
+                    if req_method in ("GET", "HEAD"):
+                        req_headers = {
+                            k: v for k, v in req_headers.items() if k.lower() != "content-type"
+                        }
+                    current_url = next_url
+                    continue
+
+                cl_raw = str(headers.get("content-length") or "").strip()
+                if (
+                    req_method != "HEAD"
+                    and cl_raw.isascii()
+                    and cl_raw.isdigit()
+                    and int(cl_raw) > max_response_bytes
+                ):
+                    return route.abort()
+
+                body = b""
+                if req_method != "HEAD":
+                    content_encoding = str(headers.get("content-encoding") or "").strip().lower()
+                    use_raw = content_encoding not in ("", "identity")
+                    iterator = resp.iter_raw() if use_raw else resp.iter_bytes()
+                    chunks: list[bytes] = []
+                    total = 0
+                    for chunk in iterator:
+                        if time.perf_counter() >= deadline:
+                            return route.abort()
+                        total += len(chunk)
+                        if total > max_response_bytes:
+                            return route.abort()
+                        chunks.append(chunk)
+                    body = b"".join(chunks)
+                    if use_raw and body:
+                        body = _decompress_bounded(
+                            body,
+                            content_encoding,
+                            max_response_bytes=max_response_bytes,
+                            status_code=status_code,
+                        )
+                return route.fulfill(
+                    status=status_code,
+                    headers=_fulfill_response_headers(headers),
+                    body=body,
+                )
+        return route.abort()
+    except Exception:  # noqa: BLE001 - fail closed on SSRF, redirect, or size errors
+        return route.abort()
 
 
 def playwright_exec_mode() -> tuple[bool, bool]:
@@ -229,113 +410,20 @@ def _fetch_url_browser_inline(
                 )
 
                 doc_redirects = [0]
-                route_deadline = time.monotonic() + max(10.0, float(timeout_seconds))
-                _redirect_statuses = (301, 302, 303, 307, 308)
-
-                def _dispose_quietly(resp: Any) -> None:
-                    dispose = getattr(resp, "dispose", None)
-                    if callable(dispose):
-                        try:
-                            dispose()
-                        except Exception:  # noqa: BLE001
-                            pass
+                route_deadline = time.perf_counter() + max(10.0, float(timeout_seconds))
 
                 def _route_handler(route, request):  # type: ignore[no-untyped-def]
                     if request.resource_type in _BLOCKED_RESOURCE_TYPES:
                         return route.abort()
-                    fetch_fn = getattr(route, "fetch", None)
-                    fulfill_fn = getattr(route, "fulfill", None)
-                    if not (callable(fetch_fn) and callable(fulfill_fn)):
-                        try:
-                            if not is_same_browser_origin(request.url, validated.url):
-                                return route.abort()
-                            validate_url_for_fetch(request.url, resolve_dns=False)
-                        except SSRFError:
-                            return route.abort()
-                        return route.continue_()
-
-                    current_url = request.url
-                    req_method = str(getattr(request, "method", "GET") or "GET").upper()
-                    is_doc_nav = request.resource_type == "document" and bool(
-                        getattr(request, "is_navigation_request", lambda: False)()
+                    return fulfill_pinned_same_origin_route(
+                        route,
+                        request,
+                        pinned_url=validated.url,
+                        max_response_bytes=max_response_bytes,
+                        deadline=route_deadline,
+                        doc_redirects=doc_redirects,
+                        timeout_seconds=timeout_seconds,
                     )
-                    req_headers = dict(getattr(request, "headers", None) or {})
-                    try:
-                        for hop in range(_MAX_ROUTE_REDIRECTS + 1):
-                            if not is_same_browser_origin(current_url, validated.url):
-                                return route.abort()
-                            validate_url_for_fetch(current_url, resolve_dns=True)
-                            rem_ms = int((route_deadline - time.monotonic()) * 1000)
-                            if rem_ms <= 0:
-                                return route.abort()
-                            if hop == 0:
-                                resp = fetch_fn(max_redirects=0, timeout=min(timeout_ms, rem_ms))
-                            else:
-                                kwargs: dict[str, Any] = {
-                                    "url": current_url,
-                                    "max_redirects": 0,
-                                    "timeout": min(timeout_ms, rem_ms),
-                                    "method": req_method,
-                                    "headers": req_headers,
-                                }
-                                resp = fetch_fn(**kwargs)
-                            status_code = int(getattr(resp, "status", 0) or 0)
-                            headers = getattr(resp, "headers", None) or {}
-                            if status_code in _redirect_statuses:
-                                location = headers.get("location") or headers.get("Location")
-                                if not location or hop >= _MAX_ROUTE_REDIRECTS:
-                                    _dispose_quietly(resp)
-                                    return route.abort()
-                                next_url = urljoin(current_url, str(location).strip())
-                                if not is_same_browser_origin(next_url, validated.url):
-                                    _dispose_quietly(resp)
-                                    return route.abort()
-                                validate_url_for_fetch(next_url, resolve_dns=True)
-                                if is_doc_nav:
-                                    if doc_redirects[0] >= _MAX_ROUTE_REDIRECTS:
-                                        _dispose_quietly(resp)
-                                        return route.abort()
-                                    doc_redirects[0] += 1
-                                    try:
-                                        return fulfill_fn(response=resp)
-                                    finally:
-                                        _dispose_quietly(resp)
-                                _dispose_quietly(resp)
-                                if status_code == 303 and req_method != "HEAD":
-                                    req_method = "GET"
-                                elif status_code in (301, 302) and req_method == "POST":
-                                    req_method = "GET"
-                                if req_method in ("GET", "HEAD"):
-                                    req_headers = {
-                                        k: v
-                                        for k, v in req_headers.items()
-                                        if k.lower() not in ("content-length", "content-type")
-                                    }
-                                current_url = next_url
-                                continue
-                            cl_raw = str(
-                                headers.get("content-length") or headers.get("Content-Length") or ""
-                            ).strip()
-                            if cl_raw.isascii() and cl_raw.isdigit():
-                                if int(cl_raw) > max_response_bytes:
-                                    _dispose_quietly(resp)
-                                    return route.abort()
-                            body_fn = getattr(resp, "body", None)
-                            if callable(body_fn):
-                                raw_body = body_fn()
-                                if (
-                                    isinstance(raw_body, (bytes, bytearray))
-                                    and len(raw_body) > max_response_bytes
-                                ):
-                                    _dispose_quietly(resp)
-                                    return route.abort()
-                            try:
-                                return fulfill_fn(response=resp)
-                            finally:
-                                _dispose_quietly(resp)
-                        return route.abort()
-                    except Exception:  # noqa: BLE001 - fail closed on SSRF or redirect errors
-                        return route.abort()
 
                 install_browser_context_guards(
                     context,

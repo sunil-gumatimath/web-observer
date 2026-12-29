@@ -187,7 +187,7 @@ def test_browser_fetch_installs_context_route_ws_popup_and_sw_block(monkeypatch)
             # Exercise registered context guards before closing.
             assert self._http_handler is not None
             for req_url, expected in [
-                ("https://example.com/app.js", "continue"),
+                ("https://example.com/app.js", "fulfill"),
                 ("https://example.com:8443/secret", "abort"),
                 ("http://example.com/downgrade", "abort"),
                 ("http://169.254.169.254/latest", "abort"),
@@ -195,6 +195,7 @@ def test_browser_fetch_installs_context_route_ws_popup_and_sw_block(monkeypatch)
                 outcomes: list[str] = []
                 route_obj = SimpleNamespace(
                     continue_=lambda o=outcomes: o.append("continue"),
+                    fulfill=lambda o=outcomes, **_kw: o.append("fulfill"),
                     abort=lambda o=outcomes: o.append("abort"),
                 )
                 self._http_handler(route_obj, SimpleNamespace(url=req_url, resource_type="script"))
@@ -227,8 +228,20 @@ def test_browser_fetch_installs_context_route_ws_popup_and_sw_block(monkeypatch)
         def __exit__(self, *a):
             return False
 
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_stream(url, **_kw):
+        yield SimpleNamespace(
+            status_code=200,
+            headers={"content-type": "application/javascript"},
+            iter_bytes=lambda: iter([b"console.log(1)"]),
+            iter_raw=lambda: iter([b"console.log(1)"]),
+        )
+
     fake_sync = SimpleNamespace(TimeoutError=TimeoutError, sync_playwright=lambda: _FakePW())
     monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync)
+    monkeypatch.setattr(bf, "_pinned_stream", _fake_stream)
     monkeypatch.setattr(
         bf,
         "validate_url_for_fetch",
@@ -1954,3 +1967,116 @@ def test_verify_browser_navigation_origin_blocks_off_origin_redirects() -> None:
     with pytest.raises(bf.FetchError) as exc2:
         bf.verify_browser_navigation_origin(off_page, None, pinned_url="https://example.com/start")
     assert exc2.value.code == "redirect_blocked"
+
+
+def test_fulfill_pinned_same_origin_route_uses_pinned_stream_and_caps_bytes(
+    monkeypatch,
+) -> None:
+    from contextlib import contextmanager
+
+    calls: list[dict[str, object]] = []
+    consumed_chunks = 0
+    stream_chunks: list[bytes] = [b"hello", b" ", b"world"]
+    resp_spec: list[object] = [
+        200,
+        {"content-type": "text/plain", "set-cookie": "a=1"},
+        stream_chunks,
+    ]
+
+    class _FakeResp:
+        def __init__(self, status_code: int, headers: dict[str, str], chunks: list[bytes]):
+            self.status_code = status_code
+            self.headers = httpx.Headers(headers)
+            self._chunks = chunks
+
+        def iter_bytes(self):
+            nonlocal consumed_chunks
+            for c in self._chunks:
+                consumed_chunks += 1
+                yield c
+
+        def iter_raw(self):
+            return self.iter_bytes()
+
+    @contextmanager
+    def _fake_pinned_stream(url, *, timeout, headers, method="GET", content=None, deadline=None):
+        calls.append({"url": url, "headers": dict(headers), "method": method})
+        status, hdrs, chunks = resp_spec
+        yield _FakeResp(status, hdrs, chunks)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(bf, "_pinned_stream", _fake_pinned_stream)
+    monkeypatch.setattr(
+        bf,
+        "validate_url_for_fetch",
+        lambda url, **k: SimpleNamespace(url=url, resolved_ips=["93.184.216.34"]),
+    )
+
+    events: list[tuple[str, dict[str, object]]] = []
+    fake_route = SimpleNamespace(
+        fetch=lambda **_k: (_ for _ in ()).throw(AssertionError("route.fetch must not be called")),
+        abort=lambda: events.append(("abort", {})),
+        fulfill=lambda **kw: events.append(("fulfill", kw)),
+    )
+    fake_req = SimpleNamespace(
+        url="https://example.com/data",
+        method="GET",
+        resource_type="fetch",
+        headers={"accept-encoding": "gzip, br", "x-test": "1"},
+        is_navigation_request=lambda: False,
+    )
+
+    # 1. Valid response uses _pinned_stream and strips caller Accept-Encoding.
+    bf.fulfill_pinned_same_origin_route(
+        fake_route,
+        fake_req,
+        pinned_url="https://example.com/",
+        max_response_bytes=32,
+        deadline=bf.time.perf_counter() + 5.0,
+        doc_redirects=[0],
+        timeout_seconds=5.0,
+    )
+    assert len(calls) == 1
+    assert calls[0]["headers"]["Accept-Encoding"] == "identity"  # type: ignore[index]
+    assert events[-1][0] == "fulfill"
+    assert events[-1][1]["body"] == b"hello world"
+
+    # 2. Oversized streamed body without Content-Length aborts before reading remaining chunks.
+    consumed_chunks = 0
+    resp_spec[2] = [b"x" * 10, b"y" * 10, b"z" * 10]
+    bf.fulfill_pinned_same_origin_route(
+        fake_route,
+        fake_req,
+        pinned_url="https://example.com/",
+        max_response_bytes=15,
+        deadline=bf.time.perf_counter() + 5.0,
+        doc_redirects=[0],
+        timeout_seconds=5.0,
+    )
+    assert events[-1][0] == "abort"
+    assert consumed_chunks == 2
+
+    # 3. Document redirect returns validated 3xx instead of following silently.
+    nav_req = SimpleNamespace(
+        url="https://example.com/",
+        method="GET",
+        resource_type="document",
+        headers={},
+        is_navigation_request=lambda: True,
+    )
+
+    resp_spec[:] = [302, {"location": "/next"}, []]
+
+    doc_redirects = [0]
+    bf.fulfill_pinned_same_origin_route(
+        fake_route,
+        nav_req,
+        pinned_url="https://example.com/",
+        max_response_bytes=32,
+        deadline=bf.time.perf_counter() + 5.0,
+        doc_redirects=doc_redirects,
+        timeout_seconds=5.0,
+    )
+    assert doc_redirects == [1]
+    assert events[-1][0] == "fulfill"
+    assert events[-1][1]["status"] == 302
+    assert events[-1][1]["headers"]["location"] == "https://example.com/next"  # type: ignore[index]

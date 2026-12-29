@@ -1037,3 +1037,41 @@ def test_is_unsafe_svg_edge_cases():
         branding.is_unsafe_svg(b"<svg><style>.a{background:\\75rl(https://evil)}</style></svg>")
         is True
     )
+
+
+def test_enrich_monitor_brand_uses_populate_existing_on_for_update(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import pytest
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from app.routers import monitors as monitors_router
+
+    ws_id = uuid4()
+    mon_id = uuid4()
+    monitor = SimpleNamespace(id=mon_id, workspace_id=ws_id, url="https://example.com", brand={})
+    seen_opts: list[dict[str, object]] = []
+
+    class _FakeDB:
+        def scalar(self, stmt):
+            seen_opts.append(dict(stmt.get_execution_options()))
+            return None
+
+    monkeypatch.setattr(monitors_router, "_get_monitor", lambda *_a: monitor)
+    monkeypatch.setattr(monitors_router, "fetch_brand_info", lambda *_a, **_k: branding.BrandMeta())
+    monkeypatch.setattr(monitors_router, "store_brand_assets", lambda *_a: {})
+    monkeypatch.setattr(monitors_router, "delete_superseded_brand_assets", lambda *_a: None)
+
+    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+    with pytest.raises(HTTPException) as exc:
+        monitors_router.enrich_monitor_brand(
+            req,
+            ws_id,
+            mon_id,
+            _FakeDB(),
+            SimpleNamespace(),  # type: ignore[arg-type]
+        )
+    assert exc.value.status_code == 404
+    assert seen_opts and seen_opts[0].get("populate_existing") is True
