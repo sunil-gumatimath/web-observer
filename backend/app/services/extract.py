@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import unicodedata
+from collections import deque
 from functools import lru_cache
 from typing import Any
 
@@ -363,7 +364,7 @@ def extract_markdown(
     _decompose_ignore_selectors(tree, ignore_selectors)
 
     body = tree.body
-    body_html = (body.html if body else str(tree)) or ""
+    body_html = (body.html if body else tree.html) or ""
     return _fragment_to_markdown(body_html, ignore_regexes=ignore_regexes)
 
 
@@ -760,8 +761,8 @@ def _normalize_amount(raw: str, *, dot_is_grouping: bool = False) -> str:
         if sep_char == "." and s.count(".") > 1:
             # Multiple dots are grouping (``1.234.567``).
             return _SEP_RE.sub("", s)
-        if 1 <= len(tail) <= 3:
-            # ``19.99``, ``19,99``, ``10.000``, ``0.500``.
+        if (sep_char == "." and len(tail) >= 1) or 1 <= len(tail) <= 3:
+            # ``19.99``, ``19.9999``, ``19,99``, ``10.000``, ``0.500``.
             return f"{head.replace(',', '').replace('.', '')}.{tail}"
         return _SEP_RE.sub("", s)
     return s
@@ -782,7 +783,7 @@ _PRICE_PREFIX_ALT = "|".join(
 _PREFIXED_PRICE_RE = re.compile(rf"(?<![A-Za-z])({_PRICE_PREFIX_ALT})\s*{_AMOUNT}", re.IGNORECASE)
 _SYMBOL_LED_PRICE_RE = re.compile(rf"([{_PRICE_SYM_CLS}])\s*{_AMOUNT}")
 _SYMBOL_AFTER_PRICE_RE = re.compile(rf"{_AMOUNT}\s*([{_PRICE_SYM_CLS}])")
-_CODE_BEFORE_PRICE_RE = re.compile(rf"\b({_PRICE_CODE_ALT})\s*{_AMOUNT}", re.IGNORECASE)
+_CODE_BEFORE_PRICE_RE = re.compile(rf"\b({_PRICE_CODE_ALT})\s*{_AMOUNT}")
 _CODE_AFTER_PRICE_RE = re.compile(rf"{_AMOUNT}\s*\b({_PRICE_CODE_ALT})\b", re.IGNORECASE)
 _BARE_PRICE_RE = re.compile(r"(?:price|cost|amount)\D{0,20}?" + _AMOUNT, re.I)
 
@@ -912,11 +913,11 @@ def _extract_jsonld_availability(tree: HTMLParser) -> str | None:
             continue
         try:
             payload = json.loads(raw_body)
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, RecursionError):
             continue
-        queue: list[Any] = [payload]
+        queue: deque[Any] = deque([payload])
         while queue:
-            cur = queue.pop(0)
+            cur = queue.popleft()
             if isinstance(cur, list):
                 queue.extend(cur)
                 continue

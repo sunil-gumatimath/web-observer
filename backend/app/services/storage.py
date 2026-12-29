@@ -21,7 +21,7 @@ class StorageError(Exception):
 
 def _use_local() -> bool:
     settings = get_settings()
-    backend = (getattr(settings, "storage_backend", None) or "local").lower()
+    backend = (getattr(settings, "storage_backend", None) or "local").strip().lower()
     if backend == "local":
         return True
     if backend == "s3":
@@ -166,13 +166,19 @@ def put_bytes(
 
 
 def get_bytes(key: str) -> bytes | None:
+    max_bytes = 50 * 1024 * 1024
     if _use_local():
         path = _resolve_local_path(key)
         if path is None:
             return None
         try:
-            if path.exists():
-                return path.read_bytes()
+            if path.is_file():
+                with path.open("rb") as fh:
+                    body = fh.read(max_bytes + 1)
+                if len(body) > max_bytes:
+                    logger.warning("storage_get_too_large key=%r", key[:200])
+                    return None
+                return body
         except OSError as exc:
             logger.warning("storage_get_failed key=%s error=%s", key, exc)
         return None
@@ -184,8 +190,11 @@ def get_bytes(key: str) -> bytes | None:
 
     try:
         response = _client().get_object(Bucket=_bucket_for(key), Key=key)
-        max_bytes = 50 * 1024 * 1024
-        body = response["Body"].read(max_bytes + 1)
+        stream = response["Body"]
+        try:
+            body = stream.read(max_bytes + 1)
+        finally:
+            stream.close()
         if len(body) > max_bytes:
             logger.warning("storage_get_too_large key=%r", key[:200])
             return None
@@ -196,10 +205,11 @@ def get_bytes(key: str) -> bytes | None:
 
 
 def object_exists(key: str) -> bool:
-    """True when ``key`` already holds an object. Never raises.
+    """True when ``key`` already holds an object; False when definitely missing.
 
-    Used to avoid overwriting a capture that has already been hashed and
-    compared (a later recapture would show a different page state).
+    Local storage and invalid keys return False. S3 404/NoSuchKey/NotFound
+    return False; other S3 errors re-raise so callers (e.g. retention) do not
+    treat a transient outage as absence and orphan live objects.
     """
     if _use_local():
         path = _resolve_local_path(key)
@@ -215,9 +225,21 @@ def object_exists(key: str) -> bool:
     try:
         _client().head_object(Bucket=_bucket_for(key), Key=key)
         return True
-    except (BotoCoreError, ClientError) as exc:
-        logger.debug("storage_head_failed key=%s error=%s", key, exc)
-        return False
+    except ClientError as exc:
+        resp = exc.response if isinstance(exc.response, dict) else {}
+        err = resp.get("Error")
+        code = str(err.get("Code", "")) if isinstance(err, dict) else ""
+        meta = resp.get("ResponseMetadata")
+        http_status = meta.get("HTTPStatusCode") if isinstance(meta, dict) else None
+        if code in ("404", "NoSuchKey", "NotFound"):
+            return False
+        if http_status == 404:
+            return False
+        logger.warning("storage_head_failed key=%s error=%s", key, exc)
+        raise
+    except BotoCoreError as exc:
+        logger.warning("storage_head_failed key=%s error=%s", key, exc)
+        raise
 
 
 def delete_object(key: str) -> bool:

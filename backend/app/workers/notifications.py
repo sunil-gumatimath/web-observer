@@ -38,13 +38,18 @@ def _resolve_screenshot_ref(payload: dict) -> tuple[str | None, str | None]:
         return None, None
     screenshot_path = screenshot_path.strip()
     try:
-        from app.services.storage import presigned_get_url
+        from app.services.storage import StorageError, object_exists, presigned_get_url
 
+        if not object_exists(screenshot_path):
+            return None, None
         signed = presigned_get_url(screenshot_path, expires_in=86_400)
         if isinstance(signed, str) and signed.startswith("https://"):
             return signed, signed
-    except Exception:  # noqa: BLE001 - local storage or signing error falls back to path/app URL
-        pass
+    except StorageError as exc:
+        if exc.code != "local_not_supported":
+            return None, None
+    except Exception:  # noqa: BLE001 - missing check or signing error skips URL
+        return None, None
     frontend_url = (getattr(settings, "frontend_url", None) or "").strip().rstrip("/")
     change_id = payload.get("change_event_id")
     if frontend_url and change_id:
@@ -160,7 +165,9 @@ def deliver_outbox_message(outbox_id: str) -> None:
             "digest": "Digest",
         }.get(kind, "Change")
 
-        title = f"[Web Observer] {label}: {payload.get('monitor_name', 'workspace')}"
+        title = f"[Web Observer] {label}: {payload.get('monitor_name', 'workspace')}".replace(
+            "\r", " "
+        ).replace("\n", " ")
         body_lines = [
             f"*Monitor:* {payload.get('monitor_name')}",
             f"*URL:* {payload.get('url')}",
@@ -243,7 +250,11 @@ def deliver_outbox_message(outbox_id: str) -> None:
                 # server-managed defaults when present.
                 from app.services.crypto import decrypt_secret as _decrypt
 
-                ws_api_key = _decrypt(workspace.resend_api_key) if workspace else None
+                ws_api_key = None
+                if workspace and workspace.resend_api_key:
+                    ws_api_key = _decrypt(workspace.resend_api_key)
+                    if ws_api_key is None:
+                        raise RuntimeError("Stored Resend API key could not be decrypted")
                 ws_from = workspace.email_from if workspace else None
                 provider_id = send_email(
                     to=to_addr,
@@ -265,15 +276,24 @@ def deliver_outbox_message(outbox_id: str) -> None:
                     claimed_attempts,
                 )
                 return
-            db.add(
-                NotificationDelivery(
-                    outbox_id=outbox.id,
-                    channel_id=channel.id,
-                    provider_message_id=provider_id,
-                    status="sent",
-                )
-            )
             db.commit()
+            try:
+                db.add(
+                    NotificationDelivery(
+                        outbox_id=outbox.id,
+                        channel_id=channel.id,
+                        provider_message_id=provider_id,
+                        status="sent",
+                    )
+                )
+                db.commit()
+            except Exception as delivery_exc:  # noqa: BLE001 - delivery already sent; never resend
+                db.rollback()
+                logger.warning(
+                    "notification_delivery_record_failed outbox_id=%s error=%s",
+                    outbox_id,
+                    delivery_exc,
+                )
             logger.info(
                 "notification_sent outbox_id=%s type=%s to=%s",
                 outbox_id,
@@ -337,7 +357,7 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
     cutoff = now - timedelta(seconds=older_than_seconds)
     retry_cutoff = now - timedelta(seconds=max(older_than_seconds, OUTBOX_RETRY_STUCK_SECONDS))
     effective_ts = func.coalesce(NotificationOutbox.updated_at, NotificationOutbox.created_at)
-    stuck = db.scalars(
+    stmt = (
         select(NotificationOutbox)
         .options(
             load_only(
@@ -376,7 +396,14 @@ def reap_stuck_outbox_messages(db, *, older_than_seconds: int = 600) -> int:
         )
         .order_by(effective_ts.asc())
         .limit(OUTBOX_REAP_BATCH_SIZE)
-    ).all()
+    )
+    get_bind = getattr(db, "get_bind", None)
+    if (
+        callable(get_bind)
+        and getattr(getattr(get_bind(), "dialect", None), "name", None) == "postgresql"
+    ):
+        stmt = stmt.with_for_update(skip_locked=True)
+    stuck = db.scalars(stmt).all()
 
     reaped = 0
     exhausted_marked = 0

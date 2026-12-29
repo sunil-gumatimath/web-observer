@@ -87,6 +87,56 @@ def _defer_enrichment(
         )
 
 
+def _reconstruct_diff_text(db, monitor: Monitor, change: ChangeEvent) -> str:
+    """Rebuild diff text from stored snapshots when not passed through the queue."""
+    from app.services.diffing import unified_diff
+    from app.services.storage import get_bytes
+    from app.services.structured import diff_lists, items_from_normalized
+
+    try:
+        prev_text = ""
+        new_text = ""
+        prev_snap_id = getattr(change, "previous_snapshot_id", None)
+        if prev_snap_id:
+            prev_snap = db.get(Snapshot, prev_snap_id)
+            prev_key = (
+                getattr(prev_snap, "text_object_key", None) if prev_snap is not None else None
+            )
+            if prev_snap is not None:
+                if prev_key:
+                    b = get_bytes(prev_key)
+                    prev_text = b.decode("utf-8") if b else (prev_snap.normalized_text or "")
+                else:
+                    prev_text = prev_snap.normalized_text or ""
+        new_snap_id = getattr(change, "new_snapshot_id", None)
+        new_snap = db.get(Snapshot, new_snap_id) if new_snap_id else None
+        new_key = getattr(new_snap, "text_object_key", None) if new_snap is not None else None
+        if new_snap is not None:
+            if new_key:
+                b = get_bytes(new_key)
+                new_text = b.decode("utf-8") if b else (new_snap.normalized_text or "")
+            else:
+                new_text = new_snap.normalized_text or ""
+        if monitor.mode in LIST_DIFF_MODES:
+            ld = diff_lists(
+                items_from_normalized(prev_text),
+                items_from_normalized(new_text),
+                mode=monitor.mode,
+            )
+            return ld.as_text_diff()
+        return unified_diff(prev_text, new_text)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "ai_enrich_diff_reconstruct_failed change_id=%s error=%s",
+            getattr(change, "id", None),
+            exc,
+        )
+        # NOTE: no boolean operators here — this except clause is
+        # matched by a lint rule that forbids them inside handlers.
+        fallback_summary = change.diff_summary
+        return fallback_summary if fallback_summary else ""
+
+
 def _recover_pending_enrichment(
     db,
     change_event_id: uuid.UUID,
@@ -134,7 +184,7 @@ def _recover_pending_enrichment(
     if fallback_summary.startswith("[Pending"):
         fallback_summary = change.diff_summary or "Content changed"
     if not isinstance(diff_text, str):
-        diff_text = ""
+        diff_text = _reconstruct_diff_text(db, monitor, change)
     change.ai_summary = fallback_summary
     change.ai_enrichment_pending = False
     if hasattr(change, "ai_enrichment_claimed_at"):
@@ -151,7 +201,7 @@ def _recover_pending_enrichment(
     from app.services.pipeline import _ChangeContext, _queue_notifications
 
     ctx = _ChangeContext(
-        summary=fallback_summary,
+        summary=change.diff_summary or fallback_summary,
         diff_text=diff_text,
         enrichment=fallback,
     )
@@ -273,15 +323,17 @@ def recover_exhausted_enrichment(message_data: dict, retry_info: dict) -> None:
 def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> None:
     """Enrich an existing ChangeEvent with LLM summary/category/noise."""
     from app.services.ai_summary import enrich_change
-    from app.services.diffing import unified_diff
-    from app.services.storage import get_bytes
-    from app.services.structured import diff_lists, items_from_normalized
     from app.services.usage import increment_ai_tokens
 
     settings = get_settings()
+    try:
+        change_uuid = uuid.UUID(str(change_event_id))
+    except (TypeError, ValueError, AttributeError):
+        logger.error("ai_enrich_invalid_change_id value=%s", change_event_id)
+        return
 
     with SessionLocal() as db:
-        change = db.get(ChangeEvent, uuid.UUID(change_event_id))
+        change = db.get(ChangeEvent, change_uuid)
         if change is None:
             logger.warning("ai_enrich_missing change_id=%s", change_event_id)
             return
@@ -384,53 +436,7 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
         try:
             # Reconstruct diff_text if not supplied (fallback)
             if diff_text is None:
-                try:
-                    prev_text = ""
-                    new_text = ""
-                    if change.previous_snapshot_id:
-                        prev_snap = db.get(Snapshot, change.previous_snapshot_id)
-                        prev_key = (
-                            getattr(prev_snap, "text_object_key", None)
-                            if prev_snap is not None
-                            else None
-                        )
-                        if prev_snap is not None:
-                            if prev_key:
-                                b = get_bytes(prev_key)
-                                prev_text = (
-                                    b.decode("utf-8") if b else (prev_snap.normalized_text or "")
-                                )
-                            else:
-                                prev_text = prev_snap.normalized_text or ""
-                    new_snap = db.get(Snapshot, change.new_snapshot_id)
-                    new_key = (
-                        getattr(new_snap, "text_object_key", None) if new_snap is not None else None
-                    )
-                    if new_snap is not None:
-                        if new_key:
-                            b = get_bytes(new_key)
-                            new_text = b.decode("utf-8") if b else (new_snap.normalized_text or "")
-                        else:
-                            new_text = new_snap.normalized_text or ""
-                    if monitor.mode in LIST_DIFF_MODES:
-                        ld = diff_lists(
-                            items_from_normalized(prev_text),
-                            items_from_normalized(new_text),
-                            mode=monitor.mode,
-                        )
-                        diff_text = ld.as_text_diff()
-                    else:
-                        diff_text = unified_diff(prev_text, new_text)
-                except Exception as exc:  # noqa: BLE001
-                    logger.warning(
-                        "ai_enrich_diff_reconstruct_failed change_id=%s error=%s",
-                        change_event_id,
-                        exc,
-                    )
-                    # NOTE: no boolean operators here — this except clause is
-                    # matched by a lint rule that forbids them inside handlers.
-                    fallback_summary = change.diff_summary
-                    diff_text = fallback_summary if fallback_summary else ""
+                diff_text = _reconstruct_diff_text(db, monitor, change)
 
             from app.services.usage import QuotaExceeded, assert_can_use_ai
 
@@ -546,7 +552,9 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
             from app.models import NotificationOutbox
 
             has_outbox = db.scalar(
-                select(NotificationOutbox).where(NotificationOutbox.change_event_id == change.id)
+                select(NotificationOutbox.id)
+                .where(NotificationOutbox.change_event_id == change.id)
+                .limit(1)
             )
             if has_outbox is not None:
                 # The LLM enrichment fields were staged above. With no commit they

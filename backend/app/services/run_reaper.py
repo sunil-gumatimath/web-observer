@@ -21,6 +21,7 @@ from sqlalchemy.orm import Session
 from app.models import Monitor, MonitorRun
 from app.models.entities import RunStatus, needs_browser
 from app.services.failure_notify import record_run_outcome
+from app.services.live_events import publish_monitor_event
 
 logger = logging.getLogger(__name__)
 
@@ -144,7 +145,10 @@ def reap_stuck_runs(db: Session) -> int:
                 "finished_at": now,
             }
             if orig_key:
-                update_values["idempotency_key"] = f"{orig_key}:reaped:{run.id}"[:128]
+                suffix = f":reaped:{run.id}"
+                update_values["idempotency_key"] = (
+                    f"{str(orig_key)[: max(0, 128 - len(suffix))]}{suffix}"
+                )
             claimed = db.execute(
                 sa_update(MonitorRun)
                 .where(
@@ -190,6 +194,8 @@ def reap_stuck_runs(db: Session) -> int:
             # Commit the fenced transition (and any failure-accounting outbox rows)
             # immediately: releases the row lock and makes fencing state durable.
             db.commit()
+            if getattr(run, "monitor_id", None) is not None:
+                publish_monitor_event(run.monitor_id)
             outbox_to_send.extend(str(oid) for oid in outbox_ids)
     finally:
         if has_real_session and had_expire_on_commit:

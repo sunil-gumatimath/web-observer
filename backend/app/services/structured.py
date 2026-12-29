@@ -11,6 +11,18 @@ from typing import Any
 from app.services.extract import ExtractionError, normalize_text
 
 _INT_TOKEN_RE = re.compile(r"-?\d+")
+_CTRL_AND_WS_RE = re.compile(r"[\x00-\x20]+")
+_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*:")
+
+
+def _is_safe_list_href(value: str) -> bool:
+    """Allow relative links and http(s) URLs; reject javascript:/data:/vbscript:/other schemes."""
+    cleaned = _CTRL_AND_WS_RE.sub("", value).lower()
+    if cleaned.startswith(("javascript:", "data:", "vbscript:")):
+        return False
+    if _SCHEME_RE.match(cleaned):
+        return cleaned.startswith(("http://", "https://"))
+    return True
 
 
 def _reject_non_finite(constant: str) -> Any:
@@ -235,6 +247,8 @@ def extract_html_list(
                     if href:
                         break
                 parent = parent.parent
+        if href and not _is_safe_list_href(href):
+            href = ""
         items.append(f"[{t}]({href})" if href else t)
     return items
 

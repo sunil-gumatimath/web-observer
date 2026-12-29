@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urljoin
 
 from app.config import get_settings
 from app.security.ssrf import (
@@ -36,7 +37,11 @@ _LAUNCH_ARGS = [
     "--disable-dev-shm-usage",
     "--disable-gpu",
     "--disable-software-rasterizer",
+    "--force-webrtc-ip-handling-policy=disable_non_proxied_udp",
 ]
+
+_MAX_SUBPROCESS_OUTPUT_BYTES = 20 * 1024 * 1024
+_MAX_ROUTE_REDIRECTS = 5
 
 
 def playwright_exec_mode() -> tuple[bool, bool]:
@@ -223,20 +228,114 @@ def _fetch_url_browser_inline(
                     viewport={"width": 1920, "height": 1080},
                 )
 
+                doc_redirects = [0]
+                route_deadline = time.monotonic() + max(10.0, float(timeout_seconds))
+                _redirect_statuses = (301, 302, 303, 307, 308)
+
+                def _dispose_quietly(resp: Any) -> None:
+                    dispose = getattr(resp, "dispose", None)
+                    if callable(dispose):
+                        try:
+                            dispose()
+                        except Exception:  # noqa: BLE001
+                            pass
+
                 def _route_handler(route, request):  # type: ignore[no-untyped-def]
                     if request.resource_type in _BLOCKED_RESOURCE_TYPES:
                         return route.abort()
-                    try:
-                        # Restrict the page to its pinned origin (scheme, host, port);
-                        # all other origins are blocked so they cannot become SSRF pivots.
-                        if not is_same_browser_origin(request.url, validated.url):
+                    fetch_fn = getattr(route, "fetch", None)
+                    fulfill_fn = getattr(route, "fulfill", None)
+                    if not (callable(fetch_fn) and callable(fulfill_fn)):
+                        try:
+                            if not is_same_browser_origin(request.url, validated.url):
+                                return route.abort()
+                            validate_url_for_fetch(request.url, resolve_dns=False)
+                        except SSRFError:
                             return route.abort()
-                        # Same-origin subresources are already DNS-pinned by Chromium's
-                        # --host-resolver-rules; skip redundant blocking DNS lookups.
-                        validate_url_for_fetch(request.url, resolve_dns=False)
-                    except SSRFError:
+                        return route.continue_()
+
+                    current_url = request.url
+                    req_method = str(getattr(request, "method", "GET") or "GET").upper()
+                    is_doc_nav = request.resource_type == "document" and bool(
+                        getattr(request, "is_navigation_request", lambda: False)()
+                    )
+                    req_headers = dict(getattr(request, "headers", None) or {})
+                    try:
+                        for hop in range(_MAX_ROUTE_REDIRECTS + 1):
+                            if not is_same_browser_origin(current_url, validated.url):
+                                return route.abort()
+                            validate_url_for_fetch(current_url, resolve_dns=True)
+                            rem_ms = int((route_deadline - time.monotonic()) * 1000)
+                            if rem_ms <= 0:
+                                return route.abort()
+                            if hop == 0:
+                                resp = fetch_fn(max_redirects=0, timeout=min(timeout_ms, rem_ms))
+                            else:
+                                kwargs: dict[str, Any] = {
+                                    "url": current_url,
+                                    "max_redirects": 0,
+                                    "timeout": min(timeout_ms, rem_ms),
+                                    "method": req_method,
+                                    "headers": req_headers,
+                                }
+                                resp = fetch_fn(**kwargs)
+                            status_code = int(getattr(resp, "status", 0) or 0)
+                            headers = getattr(resp, "headers", None) or {}
+                            if status_code in _redirect_statuses:
+                                location = headers.get("location") or headers.get("Location")
+                                if not location or hop >= _MAX_ROUTE_REDIRECTS:
+                                    _dispose_quietly(resp)
+                                    return route.abort()
+                                next_url = urljoin(current_url, str(location).strip())
+                                if not is_same_browser_origin(next_url, validated.url):
+                                    _dispose_quietly(resp)
+                                    return route.abort()
+                                validate_url_for_fetch(next_url, resolve_dns=True)
+                                if is_doc_nav:
+                                    if doc_redirects[0] >= _MAX_ROUTE_REDIRECTS:
+                                        _dispose_quietly(resp)
+                                        return route.abort()
+                                    doc_redirects[0] += 1
+                                    try:
+                                        return fulfill_fn(response=resp)
+                                    finally:
+                                        _dispose_quietly(resp)
+                                _dispose_quietly(resp)
+                                if status_code == 303 and req_method != "HEAD":
+                                    req_method = "GET"
+                                elif status_code in (301, 302) and req_method == "POST":
+                                    req_method = "GET"
+                                if req_method in ("GET", "HEAD"):
+                                    req_headers = {
+                                        k: v
+                                        for k, v in req_headers.items()
+                                        if k.lower() not in ("content-length", "content-type")
+                                    }
+                                current_url = next_url
+                                continue
+                            cl_raw = str(
+                                headers.get("content-length") or headers.get("Content-Length") or ""
+                            ).strip()
+                            if cl_raw.isascii() and cl_raw.isdigit():
+                                if int(cl_raw) > max_response_bytes:
+                                    _dispose_quietly(resp)
+                                    return route.abort()
+                            body_fn = getattr(resp, "body", None)
+                            if callable(body_fn):
+                                raw_body = body_fn()
+                                if (
+                                    isinstance(raw_body, (bytes, bytearray))
+                                    and len(raw_body) > max_response_bytes
+                                ):
+                                    _dispose_quietly(resp)
+                                    return route.abort()
+                            try:
+                                return fulfill_fn(response=resp)
+                            finally:
+                                _dispose_quietly(resp)
                         return route.abort()
-                    return route.continue_()
+                    except Exception:  # noqa: BLE001 - fail closed on SSRF or redirect errors
+                        return route.abort()
 
                 install_browser_context_guards(
                     context,
@@ -255,12 +354,14 @@ def _fetch_url_browser_inline(
                     page.wait_for_load_state("networkidle", timeout=min(15_000, timeout_ms))
                 except PlaywrightTimeout:
                     logger.debug("networkidle_timeout url=%s", validated.url)
+                verify_browser_navigation_origin(page, response, pinned_url=validated.url)
 
                 status = response.status if response is not None else 200
+                html = page.content()
                 challenge = detect_bot_challenge(
                     status_code=status,
                     headers=dict(response.headers) if response is not None else {},
-                    text=page.content(),
+                    text=html,
                 )
                 if challenge:
                     raise FetchError(
@@ -273,8 +374,9 @@ def _fetch_url_browser_inline(
 
                 if wait_selector:
                     page.wait_for_selector(wait_selector, timeout=min(30_000, timeout_ms))
+                    verify_browser_navigation_origin(page, response, pinned_url=validated.url)
+                    html = page.content()
 
-                html = page.content()
                 final_url = page.url
                 content = html.encode("utf-8", errors="replace")
             finally:
@@ -335,6 +437,7 @@ def run_playwright_job(
     meta_path: str,
     timeout_seconds: int,
     error_prefix: str,
+    max_output_bytes: int = _MAX_SUBPROCESS_OUTPUT_BYTES,
     runner: Any = None,
 ) -> tuple[bytes, dict]:
     """Run ``app.services.playwright_job`` in an isolated Python subprocess."""
@@ -365,12 +468,13 @@ def run_playwright_job(
     env["PYTHONPATH"] = backend_root if not prev_pp else f"{backend_root}{os.pathsep}{prev_pp}"
 
     run_fn = runner or subprocess.run
+    timeout_limit = max(90, timeout_seconds + 60)
     if runner is not None:
         try:
             proc = run_fn(
                 cmd,
                 capture_output=True,
-                timeout=max(60, timeout_seconds + 30),
+                timeout=timeout_limit,
                 env=env,
                 cwd=backend_root,
                 check=False,
@@ -378,7 +482,6 @@ def run_playwright_job(
         except subprocess.TimeoutExpired as exc:
             raise FetchError("read_timeout", f"{error_prefix} subprocess timed out") from exc
     else:
-        timeout_limit = max(60, timeout_seconds + 30)
         popen_kwargs: dict[str, Any] = {}
         if os.name != "nt":
             popen_kwargs["start_new_session"] = True
@@ -415,7 +518,10 @@ def run_playwright_job(
             stdout_b, stderr_b = proc_obj.communicate(timeout=timeout_limit)
         except subprocess.TimeoutExpired as exc:
             _kill_process_tree()
-            proc_obj.communicate()
+            try:
+                proc_obj.communicate(timeout=5)
+            except Exception:  # noqa: BLE001
+                pass
             raise FetchError("read_timeout", f"{error_prefix} subprocess timed out") from exc
         except BaseException:
             # Ensure Dramatiq TimeLimitExceeded or other interrupts don't orphan Chromium.
@@ -459,15 +565,38 @@ def run_playwright_job(
         code = err_payload.get("error_code") or "internal_error"
         msg = err_payload.get("error") or stderr or stdout or f"exit {proc.returncode}"
         raw_status = err_payload.get("http_status")
-        http_status = int(raw_status) if raw_status is not None else None
+        try:
+            http_status = int(raw_status) if raw_status is not None else None
+        except (TypeError, ValueError):
+            http_status = None
         raise FetchError(str(code), f"{error_prefix} failed: {msg}", http_status=http_status)
 
-    if not Path(out_path).is_file() or not Path(meta_path).is_file():
+    out_file = Path(out_path)
+    meta_file = Path(meta_path)
+    if not out_file.is_file() or not meta_file.is_file():
         raise FetchError("internal_error", f"{error_prefix} subprocess produced no output")
 
     try:
-        content = Path(out_path).read_bytes()
-        meta = json.loads(Path(meta_path).read_text(encoding="utf-8"))
+        out_size = out_file.stat().st_size
+        meta_size = meta_file.stat().st_size
+    except OSError as exc:
+        raise FetchError(
+            "internal_error", f"Invalid {error_prefix.lower()} subprocess metadata: {exc}"
+        ) from exc
+    if out_size > max_output_bytes:
+        raise FetchError(
+            "response_too_large",
+            f"{error_prefix} output size {out_size} exceeds limit {max_output_bytes}",
+        )
+    if meta_size > _MAX_SUBPROCESS_OUTPUT_BYTES:
+        raise FetchError(
+            "response_too_large",
+            f"{error_prefix} metadata size {meta_size} exceeds limit {_MAX_SUBPROCESS_OUTPUT_BYTES}",
+        )
+
+    try:
+        content = out_file.read_bytes()
+        meta = json.loads(meta_file.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise FetchError(
             "internal_error", f"Invalid {error_prefix.lower()} subprocess metadata: {exc}"
@@ -501,7 +630,7 @@ def _fetch_url_browser_subprocess(
             str(max_response_bytes),
         ]
         if wait_selector:
-            args.extend(["--wait-selector", wait_selector])
+            args.append(f"--wait-selector={wait_selector}")
 
         content, meta = run_playwright_job(
             "fetch",
@@ -510,6 +639,7 @@ def _fetch_url_browser_subprocess(
             meta_path=meta_path,
             timeout_seconds=timeout_seconds,
             error_prefix="Browser fetch",
+            max_output_bytes=max(1024, max_response_bytes * 2),
         )
         html = content.decode("utf-8", errors="replace")
         latency_ms = int(meta.get("latency_ms") or round((time.perf_counter() - started) * 1000))

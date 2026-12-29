@@ -393,11 +393,14 @@ def discover_sitemap_urls(
     parsed: list[str] = []
     have: set[str] = set()
     for u in page_urls:
-        cleaned = _clean_page_url(u)
-        if not cleaned or cleaned in have:
+        try:
+            cleaned = _clean_page_url(u)
+            if not cleaned or cleaned in have:
+                continue
+            # Only keep http(s) URLs.
+            p = urlparse(cleaned)
+        except ValueError:
             continue
-        # Only keep http(s) URLs.
-        p = urlparse(cleaned)
         if p.scheme not in ("http", "https"):
             continue
         have.add(cleaned)

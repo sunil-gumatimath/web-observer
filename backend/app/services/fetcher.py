@@ -84,7 +84,7 @@ def detect_bot_challenge(
     fail the run with a clear error instead of recording the challenge page as
     real content (which would produce garbage snapshots and false changes).
     """
-    hdrs = headers or {}
+    hdrs = {str(k).lower(): str(v) for k, v in (headers or {}).items()}
     mitigated = (hdrs.get("cf-mitigated") or "").lower()
     if any(k in mitigated for k in ("challenge", "block")):
         return "Cloudflare challenge (cf-mitigated header)"
@@ -181,6 +181,7 @@ def _pinned_stream(
             timeout=per_ip_timeout,
             follow_redirects=False,
             headers=headers,
+            trust_env=False,
         )
         with client:
             try:
@@ -245,6 +246,50 @@ def _origin(url: str) -> tuple[str, str]:
     host = (parsed.hostname or "").lower()
     port = parsed.port or (443 if scheme == "https" else 80)
     return (scheme, f"{host}:{port}")
+
+
+def _decompress_bounded(
+    raw: bytes, encoding: str, *, max_response_bytes: int, status_code: int
+) -> bytes:
+    """Decompress gzip/x-gzip/deflate without exceeding *max_response_bytes*."""
+    import zlib
+
+    enc = encoding.strip().lower()
+    if enc in ("gzip", "x-gzip"):
+        decomp = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        out = decomp.decompress(raw, max_response_bytes + 1)
+    elif enc == "deflate":
+        try:
+            decomp = zlib.decompressobj(zlib.MAX_WBITS)
+            out = decomp.decompress(raw, max_response_bytes + 1)
+        except zlib.error:
+            decomp = zlib.decompressobj(-zlib.MAX_WBITS)
+            out = decomp.decompress(raw, max_response_bytes + 1)
+    else:
+        raise FetchError(
+            "unsupported_content_type",
+            f"Unsupported Content-Encoding: {encoding}",
+            http_status=status_code,
+        )
+    if len(out) > max_response_bytes or decomp.unconsumed_tail:
+        raise FetchError(
+            "response_too_large",
+            f"Decompressed response size exceeds limit {max_response_bytes}",
+            http_status=status_code,
+        )
+    tail = decomp.flush()
+    if len(out) + len(tail) > max_response_bytes:
+        raise FetchError(
+            "response_too_large",
+            f"Decompressed response size exceeds limit {max_response_bytes}",
+            http_status=status_code,
+        )
+    return out + tail
+
+
+def _default_accept_encoding(headers: dict[str, str]) -> None:
+    if not any(k.strip().lower() == "accept-encoding" for k in headers):
+        headers["Accept-Encoding"] = "identity"
 
 
 def _stream_pinned_with_redirects(
@@ -358,10 +403,25 @@ def _stream_pinned_with_redirects(
                             http_status=response.status_code,
                         )
 
+                cl = response.headers.get("content-length")
+                if (
+                    cl
+                    and cl.strip().isascii()
+                    and cl.strip().isdigit()
+                    and int(cl.strip()) > max_response_bytes
+                ):
+                    raise FetchError(
+                        "response_too_large",
+                        f"Response size exceeds limit {max_response_bytes}",
+                        http_status=response.status_code,
+                    )
+                content_encoding = (response.headers.get("content-encoding") or "").strip().lower()
+                use_raw = content_encoding not in ("", "identity")
                 chunks: list[bytes] = []
                 total = 0
                 try:
-                    for chunk in response.iter_bytes():
+                    iterator = response.iter_raw() if use_raw else response.iter_bytes()
+                    for chunk in iterator:
                         _check_total_deadline(deadline)
                         total += len(chunk)
                         if total > max_response_bytes:
@@ -377,6 +437,24 @@ def _stream_pinned_with_redirects(
                 except httpx.RequestError as exc:
                     raise FetchError("internal_error", str(exc)) from exc
 
+                body = b"".join(chunks)
+                if use_raw:
+                    try:
+                        body = _decompress_bounded(
+                            body,
+                            content_encoding,
+                            max_response_bytes=max_response_bytes,
+                            status_code=response.status_code,
+                        )
+                    except FetchError:
+                        raise
+                    except Exception as exc:  # noqa: BLE001
+                        raise FetchError(
+                            "internal_error",
+                            f"Failed to decode {content_encoding} response: {exc}",
+                            http_status=response.status_code,
+                        ) from exc
+
                 latency_ms = round((time.perf_counter() - started) * 1000)
                 return (
                     current,
@@ -384,7 +462,7 @@ def _stream_pinned_with_redirects(
                     dict(response.headers),
                     content_type,
                     response.encoding,
-                    b"".join(chunks),
+                    body,
                     latency_ms,
                 )
         except SSRFError as exc:
@@ -408,6 +486,7 @@ def fetch_binary(
     headers = {"User-Agent": get_settings().http_user_agent}
     if extra_headers:
         headers.update(extra_headers)
+    _default_accept_encoding(headers)
     started = time.perf_counter()
     final_url, resp_status, _hdrs, content_type, _enc, content, latency_ms = (
         _stream_pinned_with_redirects(
@@ -492,12 +571,13 @@ def fetch_url(
             headers[k] = v
             custom_keys.add(k)
     if current.lower().startswith("http://") and any(
-        ck.lower() in CREDENTIAL_HEADER_NAMES for ck in custom_keys
+        ck.strip().lower() in CREDENTIAL_HEADER_NAMES for ck in custom_keys
     ):
         raise FetchError(
             "insecure_transport",
             "Refusing to send credential headers over plain HTTP",
         )
+    _default_accept_encoding(headers)
     if active_method == "POST" and active_body is not None:
         if not any(k.lower() == "content-type" for k in headers):
             headers["Content-Type"] = "application/json"

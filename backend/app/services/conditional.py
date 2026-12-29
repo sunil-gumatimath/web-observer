@@ -262,11 +262,13 @@ def _changed_char_count(before: str, after: str) -> int:
     a_mid, b_mid = _trim_common(before or "", after or "")
     if not a_mid and not b_mid:
         return 0
+    full_max_mid = max(len(a_mid), len(b_mid))
     a_mid = a_mid[:_MAX_DIFF_COMPARE_CHARS]
     b_mid = b_mid[:_MAX_DIFF_COMPARE_CHARS]
+    truncated_tail = max(0, full_max_mid - _MAX_DIFF_COMPARE_CHARS)
     if max(len(a_mid), len(b_mid)) <= _EXACT_DIFF_CHARS:
-        return _exact_char_diff(a_mid, b_mid)
-    return _tokenized_diff_count(a_mid, b_mid)
+        return _exact_char_diff(a_mid, b_mid) + truncated_tail
+    return _tokenized_diff_count(a_mid, b_mid) + truncated_tail
 
 
 def _visual_distance(before: str, after: str) -> int | None:
@@ -376,7 +378,9 @@ def parse_monitor_value(text: str, mode: str) -> float | None:
         parsed = _normalize_amount(candidate)
         if parsed is not None:
             try:
-                return float(parsed)
+                val = float(parsed)
+                if math.isfinite(val):
+                    return val
             except ValueError:
                 continue
     return None
@@ -488,13 +492,16 @@ def should_alert(
                 changed_chars = _changed_char_count(prev_text, new_text)
                 diff_len = changed_chars
             if diff_len is not None and diff_len < need:
-                return False, f"diff {diff_len} chars < {need}"
+                unit = "bits" if mode == "visual" else "chars"
+                return False, f"diff {diff_len} {unit} < {need}"
         except (ValueError, TypeError) as exc:
             _warn_invalid_threshold(monitor, "min_diff_chars", cfg, exc)
 
     if "percent_change" in cfg and mode == "page_content":
         try:
             pct = float(cfg["percent_change"])
+            if not math.isfinite(pct):
+                raise ValueError("percent_change must be finite")
             # Measure edited characters, not just the difference in total lengths.
             if changed_chars is None:
                 changed_chars = _changed_char_count(prev_text, new_text)
@@ -582,7 +589,8 @@ def check_rate_limits(
 
         from sqlalchemy import func, select
 
-        from app.models import ChangeEvent
+        from app.models import ChangeEvent, NotificationOutbox
+        from app.models.entities import OutboxStatus
 
         now = datetime.now(UTC)
         monitor_id = getattr(monitor, "id", None)
@@ -603,7 +611,22 @@ def check_rate_limits(
 
         if cooldown:
             cutoff = now - timedelta(minutes=cooldown)
-            if _recent_signal_count(cutoff) > 0:
+            # Base cooldown on non-failed outbound notifications so suppressed
+            # or failed alerts do not silence the next real notification.
+            cooldown_q = (
+                select(func.count())
+                .select_from(NotificationOutbox)
+                .join(ChangeEvent, NotificationOutbox.change_event_id == ChangeEvent.id)
+                .where(
+                    ChangeEvent.monitor_id == monitor_id,
+                    ChangeEvent.is_noise.is_(False),
+                    NotificationOutbox.status != OutboxStatus.FAILED.value,
+                    NotificationOutbox.created_at >= cutoff,
+                )
+            )
+            if exclude_change_id is not None:
+                cooldown_q = cooldown_q.where(ChangeEvent.id != exclude_change_id)
+            if int(session.scalar(cooldown_q) or 0) > 0:
                 return False, f"cooldown active ({cooldown:g} min quiet period)"
 
         if flap_window and flap_max:
@@ -619,7 +642,12 @@ def check_rate_limits(
                 )
 
         return True, None
-    except Exception:
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "check_rate_limits_failed monitor_id=%s error=%s",
+            getattr(monitor, "id", None),
+            exc,
+        )
         return True, None
 
 

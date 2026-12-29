@@ -38,7 +38,17 @@ def send_email(
     """
     settings = get_settings()
     to_list = [to] if isinstance(to, str) else list(to)
-    from_addr = from_addr_override or settings.email_from or "onboarding@resend.dev"
+    # Only honor a caller-supplied from_addr_override when paired with a BYOK
+    # api_key so callers cannot spoof sender addresses on the server-managed key.
+    from_addr = (
+        (from_addr_override if api_key else None) or settings.email_from or "onboarding@resend.dev"
+    )
+    if any(ch in from_addr for ch in ("\r", "\n")):
+        raise ValueError("Invalid email sender address")
+    for recipient in to_list:
+        if any(ch in recipient for ch in ("\r", "\n")):
+            raise ValueError("Invalid email recipient address")
+    clean_subject = (subject or "").replace("\r", " ").replace("\n", " ")
     effective_key = api_key or settings.resend_api_key
 
     if not effective_key:
@@ -46,7 +56,7 @@ def send_email(
             "email_console from=%s to_count=%d subject_len=%d body_len=%d",
             from_addr,
             len(to_list),
-            len(subject or ""),
+            len(clean_subject),
             len(text or ""),
         )
         return "console"
@@ -70,7 +80,7 @@ def send_email(
             params: resend.Emails.SendParams = {
                 "from": from_addr,
                 "to": to_list,
-                "subject": subject,
+                "subject": clean_subject,
                 "html": html_body,
                 "text": text,
             }

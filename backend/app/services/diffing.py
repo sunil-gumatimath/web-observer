@@ -28,12 +28,15 @@ def unified_diff(
 _SUMMARY_EXACT_LIMIT = 4_000
 _SUMMARY_MAX_TOKENS = 2_000
 _SUMMARY_CHUNK_CHARS = 128
+_SUMMARY_MAX_LINE_CHARS = _SUMMARY_CHUNK_CHARS * 4
 
 
 def _summary_tokens(text: str) -> list[str]:
     """Bounded token sequence so similarity scoring stays fast on large pages."""
     lines = text.splitlines()
-    if 1 < len(lines) <= _SUMMARY_MAX_TOKENS:
+    if 1 < len(lines) <= _SUMMARY_MAX_TOKENS and all(
+        len(line) <= _SUMMARY_MAX_LINE_CHARS for line in lines
+    ):
         return lines
     capped = text[: _SUMMARY_MAX_TOKENS * _SUMMARY_CHUNK_CHARS]
     return [

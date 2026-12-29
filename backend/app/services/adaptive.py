@@ -26,6 +26,11 @@ def note_check_outcome(monitor: Monitor, *, changed: bool, succeeded: bool) -> N
     # Every 5 quiet successes, stretch interval up to 4x base (capped)
     if monitor.consecutive_unchanged > 0 and monitor.consecutive_unchanged % 5 == 0:
         base = monitor.base_interval_minutes or settings.min_check_interval_minutes
-        stretched = min(base * 4, monitor.schedule_interval_minutes + base)
+        current = (
+            monitor.schedule_interval_minutes
+            if monitor.schedule_interval_minutes is not None
+            else base
+        )
+        stretched = min(base * 4, current + base)
         # never go below plan min (caller may enforce further)
         monitor.schedule_interval_minutes = max(base, stretched)

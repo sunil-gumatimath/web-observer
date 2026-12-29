@@ -6,10 +6,12 @@ import hashlib
 import hmac
 import json
 import logging
+import re
 import secrets
 import uuid
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from dramatiq.errors import Retry
@@ -96,6 +98,12 @@ def _is_retryable_status(status_code: int) -> bool:
 
 
 _RETRY_STUCK_SECONDS = 3900  # > max 3600s Retry-After cap; rescues lost Redis retries
+_QUERY_URL_RE = re.compile(r"(https?://[^/\s?#]+[^\s?#]*)\?[^\s#]*")
+
+
+def _redact_url_queries(text: str) -> str:
+    """Strip query strings from URLs before storing them in last_error."""
+    return _QUERY_URL_RE.sub(r"\1?[redacted]", text)
 
 
 def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) -> int:
@@ -216,7 +224,7 @@ def reap_stuck_webhook_deliveries(db: Session, older_than_seconds: int = 600) ->
 
 def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
     delivery = db.get(WebhookDelivery, delivery_id)
-    if delivery is None or delivery.status == "sent":
+    if delivery is None or delivery.status in ("sent", "failed", "processing"):
         return
     endpoint = db.get(WebhookEndpoint, delivery.endpoint_id)
     if endpoint is None or not endpoint.enabled:
@@ -296,16 +304,29 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         return
     sig = sign_payload(secret, body, ts)
 
-    # SSRF validation at delivery time: block private/internal targets before
-    # making the outbound request.
+    # Enforce HTTPS and SSRF validation at delivery time before making the outbound request.
+    try:
+        scheme = urlparse(endpoint.url).scheme.lower()
+    except ValueError:
+        scheme = ""
+    if scheme != "https":
+        _finish_delivery(status="failed", last_error="blocked_scheme: webhook URL must use https")
+        logger.warning(
+            "webhook_delivery_blocked_scheme id=%s url=%s",
+            delivery_id,
+            _redact_url_queries(endpoint.url),
+        )
+        return
     try:
         validated = validate_url_for_fetch(endpoint.url, resolve_dns=True)
     except SSRFError as exc:
-        _finish_delivery(status="failed", last_error=f"blocked_address: {exc}"[:2000])
+        _finish_delivery(
+            status="failed", last_error=_redact_url_queries(f"blocked_address: {exc}")[:2000]
+        )
         logger.warning(
             "webhook_delivery_blocked id=%s url=%s error=%s",
             delivery_id,
-            endpoint.url,
+            _redact_url_queries(endpoint.url),
             exc,
         )
         return
@@ -344,8 +365,8 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
                     retry_after = None
             except (ValueError, AttributeError):
                 retry_after = None
-        error_text = f"HTTP {resp.status_code}: {resp.text[:500]}"
-        if retry_after:
+        error_text = _redact_url_queries(f"HTTP {resp.status_code}: {resp.text[:500]}")
+        if retry_after is not None:
             error_text += f" (retry_after={retry_after}s)"
         if not _is_retryable_status(resp.status_code):
             # The receiver rejected the request itself (bad URL, auth, gone...).
@@ -353,7 +374,7 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
             _finish_delivery(
                 response_code=resp.status_code,
                 status="failed",
-                last_error=error_text,
+                last_error=error_text[:2000],
             )
             logger.warning(
                 "webhook_delivery_rejected id=%s status=%d", delivery_id, resp.status_code
@@ -363,13 +384,13 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         won = _finish_delivery(
             response_code=resp.status_code,
             status=next_status,
-            last_error=error_text,
+            last_error=error_text[:2000],
         )
         if won and next_status == "pending":
             # Ask Dramatiq to redeliver after our own backoff (or the receiver's
             # Retry-After). Without an explicit delay its generic 15s-doubling
             # backoff applied and the computed value was only logged.
-            backoff = retry_after or _backoff_seconds(claimed_attempts)
+            backoff = retry_after if retry_after is not None else _backoff_seconds(claimed_attempts)
             logger.info(
                 "webhook_delivery_retry id=%s attempt=%d backoff=%ds status=%d",
                 delivery_id,
@@ -388,7 +409,7 @@ def deliver_webhook(db: Session, delivery_id: uuid.UUID) -> None:
         next_status = "pending" if claimed_attempts < 5 else "failed"
         won = _finish_delivery(
             status=next_status,
-            last_error=str(exc)[:2000],
+            last_error=_redact_url_queries(str(exc))[:2000],
         )
         logger.exception("webhook_delivery_failed id=%s", delivery_id)
         if won and next_status == "pending":

@@ -17,12 +17,12 @@ import hashlib
 import hmac
 import logging
 import re
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from urllib.parse import quote, urljoin
+from urllib.parse import quote, urljoin, urlparse
 
-from app.security.ssrf import SSRFError
 from app.services.crypto import derive_purpose_key
 from app.services.fetcher import FetchError, FetchResult, fetch_binary, fetch_url
 from app.services.storage import StorageError, delete_object, put_bytes
@@ -66,17 +66,19 @@ _SUBDOMAIN_STRIP_PREFIXES = ("api.", "feeds.", "feed.", "rss.", "data.", "cdn.",
 
 def _logo_fallback_candidates(url: str) -> list[str]:
     """Provider logos/favicons for a domain, used when page HTML is unavailable."""
-    from urllib.parse import urlparse
-
-    parsed = urlparse(url)
-    domain = (parsed.netloc or "").split(":")[0]
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return []
+    domain = (parsed.hostname or "").strip().rstrip(".")
     if not domain:
         return []
+    q_domain = quote(domain, safe="")
     candidates = [
-        f"https://www.google.com/s2/favicons?domain={domain}&sz=256",
-        f"https://www.google.com/s2/favicons?domain={domain}&sz=128",
-        f"https://icons.duckduckgo.com/ip3/{domain}.ico",
-        f"https://unavatar.io/{domain}",
+        f"https://www.google.com/s2/favicons?domain={q_domain}&sz=256",
+        f"https://www.google.com/s2/favicons?domain={q_domain}&sz=128",
+        f"https://icons.duckduckgo.com/ip3/{q_domain}.ico",
+        f"https://unavatar.io/{q_domain}",
         f"https://{domain}/favicon.ico",
     ]
     low = domain.lower()
@@ -84,10 +86,11 @@ def _logo_fallback_candidates(url: str) -> list[str]:
         if low.startswith(prefix):
             parent = domain[len(prefix) :]
             if "." in parent:
+                q_parent = quote(parent, safe="")
                 candidates.extend(
                     [
-                        f"https://www.google.com/s2/favicons?domain={parent}&sz=256",
-                        f"https://icons.duckduckgo.com/ip3/{parent}.ico",
+                        f"https://www.google.com/s2/favicons?domain={q_parent}&sz=256",
+                        f"https://icons.duckduckgo.com/ip3/{q_parent}.ico",
                         f"https://{parent}/favicon.ico",
                     ]
                 )
@@ -545,16 +548,18 @@ def fetch_brand_info(
     fallback_page = site_url or _origin_homepage_url(final_url)
     site_final_url: str | None = None
     if fallback_page and fallback_page.rstrip("/") != final_url.rstrip("/"):
-        site_meta, site_final_url = _fetch_html_homepage_meta(
-            fallback_page, timeout_seconds=timeout_seconds
-        )
-        if not site_meta.from_fallback:
-            merged = _merge_brand_meta(feed_meta, site_meta)
-            merged.from_fallback = False
-            merged.logo_candidates = _merge_logo_fallbacks(
-                merged.logo_candidates, site_final_url or fallback_page
+        remaining = int(deadline - time.monotonic())
+        if remaining >= 1:
+            site_meta, site_final_url = _fetch_html_homepage_meta(
+                fallback_page, timeout_seconds=remaining
             )
-            return merged
+            if not site_meta.from_fallback:
+                merged = _merge_brand_meta(feed_meta, site_meta)
+                merged.from_fallback = False
+                merged.logo_candidates = _merge_logo_fallbacks(
+                    merged.logo_candidates, site_final_url or fallback_page
+                )
+                return merged
 
     if feed_meta.title or feed_meta.description or feed_meta.logo_candidates:
         feed_meta.logo_candidates = _merge_logo_fallbacks(
@@ -588,23 +593,106 @@ _UNSAFE_SVG_RE = re.compile(
     r"|<!\s*DOCTYPE\b"
     r"|<\?xml-stylesheet\b"
     r"|@import\b"
-    r"|javascript\s*:"
-    r"|data\s*:"
-    r"|&#x?[0-9a-f]+;"
+    r"|(?<![a-z0-9_-])javascript\s*:"
+    r"|(?<![a-z0-9_-])data\s*:"
     r"|\bon[a-z]+\s*=",
     re.IGNORECASE,
 )
 
 
+_UNSAFE_SVG_TAGS = frozenset(
+    {
+        "script",
+        "foreignobject",
+        "iframe",
+        "object",
+        "embed",
+        "animate",
+        "animatetransform",
+        "animatemotion",
+        "animatecolor",
+        "set",
+        "use",
+        "feimage",
+        "handler",
+        "listener",
+    }
+)
+_UNSAFE_SVG_URI_ATTRS = frozenset({"href", "src", "action", "formaction"})
+_UNSAFE_SVG_CSS_ATTRS = frozenset(
+    {
+        "style",
+        "fill",
+        "stroke",
+        "filter",
+        "clip-path",
+        "mask",
+        "marker-start",
+        "marker-mid",
+        "marker-end",
+        "background",
+    }
+)
+_SVG_CSS_URL_RE = re.compile(r"url\s*\(\s*(['\"]?)(.*?)\1\s*\)", re.IGNORECASE | re.DOTALL)
+_SVG_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.DOTALL)
+_SVG_PI_RE = re.compile(r"<\?(?!xml\s)", re.IGNORECASE)
+_PIL_LIMIT_LOCK = threading.Lock()
+
+
+def _has_unsafe_css_ref(css_text: str) -> bool:
+    # Strip CSS comments and fail closed on backslash escapes (e.g. \75rl, \40import).
+    if "\\" in css_text:
+        return True
+    cleaned = _SVG_CSS_COMMENT_RE.sub("", css_text)
+    low = cleaned.lower()
+    if "@import" in low or "image-set(" in low:
+        return True
+    for match in _SVG_CSS_URL_RE.finditer(cleaned):
+        target = match.group(2).strip()
+        if target and not target.startswith("#"):
+            return True
+    return False
+
+
 def is_unsafe_svg(data: bytes) -> bool:
     """True for SVG bytes containing script-capable constructs."""
+    import xml.etree.ElementTree as ET
+
+    if data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return True
     text = data.decode("utf-8", errors="replace")
     looks_like_svg = sniff_image_type(data)[1] == "image/svg+xml" or re.search(
         r"<\s*svg\b", text, re.IGNORECASE
     )
     if not looks_like_svg:
         return False
-    return bool(_UNSAFE_SVG_RE.search(text))
+    if _UNSAFE_SVG_RE.search(text) or _SVG_PI_RE.search(text):
+        return True
+    try:
+        root = ET.fromstring(text)
+    except Exception:  # noqa: BLE001 - fail closed on malformed or unparseable SVG XML
+        return True
+    for elem in root.iter():
+        tag = _strip_xml_ns(elem.tag).lower() if isinstance(elem.tag, str) else ""
+        if tag in _UNSAFE_SVG_TAGS:
+            return True
+        if tag == "style":
+            style_parts = [elem.text or ""] + [child.tail or "" for child in elem]
+            if _has_unsafe_css_ref("".join(style_parts)):
+                return True
+        for attr_name, attr_val in elem.attrib.items():
+            local_attr = _strip_xml_ns(attr_name).lower()
+            val = (attr_val or "").strip()
+            low_val = val.lower()
+            if local_attr.startswith("on"):
+                return True
+            if "javascript:" in low_val or "data:" in low_val:
+                return True
+            if local_attr in _UNSAFE_SVG_URI_ATTRS and val and not val.startswith("#"):
+                return True
+            if local_attr in _UNSAFE_SVG_CSS_ATTRS and _has_unsafe_css_ref(val):
+                return True
+    return False
 
 
 _IMAGE_ACCEPT_HEADER = "image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8"
@@ -659,9 +747,14 @@ def _is_usable_hero_image(data: bytes) -> bool:
 
         from PIL import Image
 
-        Image.MAX_IMAGE_PIXELS = 25_000_000
-        with Image.open(io.BytesIO(data)) as im:
-            w, h = im.size
+        with _PIL_LIMIT_LOCK:
+            prev_limit = Image.MAX_IMAGE_PIXELS
+            Image.MAX_IMAGE_PIXELS = 25_000_000
+            try:
+                with Image.open(io.BytesIO(data)) as im:
+                    w, h = im.size
+            finally:
+                Image.MAX_IMAGE_PIXELS = prev_limit
         return w >= _MIN_HERO_WIDTH and h >= _MIN_HERO_HEIGHT
     except Exception as exc:  # noqa: BLE001
         if exc.__class__.__name__ == "DecompressionBombError":
@@ -700,12 +793,6 @@ def _download_image(url: str, *, max_bytes: int = MAX_IMAGE_BYTES) -> bytes | No
     except FetchError as exc:  # noqa: BLE001
         logger.debug("brand_asset_download_failed url=%s error=%s", url, exc)
         return None
-    except SSRFError as exc:  # noqa: BLE001
-        # Belt-and-braces: an unreachable/blocked provider (e.g. DNS failure for
-        # logo.clearbit.com) means *this candidate* is unavailable — skip it and
-        # try the next one. Must never abort brand enrichment with a 500.
-        logger.debug("brand_asset_download_blocked url=%s error=%s", url, exc)
-        return None
 
 
 def sniff_image_type(data: bytes) -> tuple[str, str]:
@@ -713,8 +800,6 @@ def sniff_image_type(data: bytes) -> tuple[str, str]:
     detected = _detect_image_format(data)
     if detected is not None:
         return detected
-    if b"<svg" in data[:4096].lower():
-        return "svg", "image/svg+xml"
     return "png", "image/png"
 
 
@@ -777,10 +862,11 @@ def store_brand_assets(monitor, meta: BrandMeta) -> dict:
                     brand["logo_path"] = key
                     brand["logo_url"] = logo_src
                     stored_logo_bytes = data
+                    provider = urlparse(logo_src).hostname or logo_src
                     logger.info(
                         "brand_logo_chosen monitor_id=%s provider=%s url=%s size=%d ext=%s",
                         monitor.id,
-                        logo_src,
+                        provider,
                         logo_src,
                         len(data),
                         ext,

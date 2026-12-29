@@ -8,6 +8,7 @@ calibrated probabilities and categorical selections at low latency.
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass
 from typing import SupportsFloat
 
@@ -174,7 +175,7 @@ def _probability(value: object) -> float | None:
         number = float(value)
     except (TypeError, ValueError):
         return None
-    if number < 0 or number > 1:
+    if not math.isfinite(number) or number < 0 or number > 1:
         return None
     return number
 
@@ -275,12 +276,15 @@ def evaluate_subq_decision(
 ) -> SubQDecision | None:
     """Evaluate a diff with SubQ Decisions API. Fails open (returns None) on error."""
     settings = get_settings()
-    key = api_key or settings.subq_api_key
+    default_base = (settings.subq_api_base or "https://api.subq.ai/v1").rstrip("/")
+    custom_base = bool(api_base and api_base.rstrip("/") != default_base)
+    # Never forward the server's default SubQ key to a caller-supplied base.
+    key = api_key if (api_key or custom_base) else settings.subq_api_key
     if not key or not key.strip():
         return None
 
-    base = (api_base or settings.subq_api_base or "https://api.subq.ai/v1").rstrip("/")
-    if api_base and api_base.rstrip("/") != (settings.subq_api_base or "").rstrip("/"):
+    base = (api_base or default_base).rstrip("/")
+    if custom_base:
         # A custom provider base carries the same bearer token as the default
         # one, so apply the same HTTPS/SSRF guard as the LLM provider base.
         from app.services.ai_summary import validate_provider_base

@@ -32,13 +32,17 @@ def enrich_monitor_brand(monitor_id: str, capture_preview: bool = True) -> None:
     otherwise queue one browser launch per row); the monitor page captures one
     on demand when a site has no usable brand image.
     """
+    monitor_found = True
     try:
-        _enrich_brand_meta(monitor_id)
+        result = _enrich_brand_meta(monitor_id)
+        if result is False:
+            monitor_found = False
     finally:
         # Live page preview is rendered by the browser worker, off this queue.
         # Queued even when metadata discovery fails: a bot-walled or meta-less
         # page can still be rendered, and that is what "any brand" needs.
-        if capture_preview:
+        # Skipped only when the monitor row itself was not found.
+        if capture_preview and monitor_found:
             try:
                 capture_brand_preview.send(monitor_id)
             except Exception as exc:  # noqa: BLE001 - optional enrichment
@@ -54,7 +58,7 @@ def enqueue_brand_enrichment_for(monitor_ids: list[str], *, capture_preview: boo
             logger.warning("brand_enrich_enqueue_failed monitor_id=%s error=%s", monitor_id, exc)
 
 
-def _enrich_brand_meta(monitor_id: str) -> None:
+def _enrich_brand_meta(monitor_id: str) -> bool:
     from app.services.branding import (
         delete_superseded_brand_assets,
         fetch_brand_info,
@@ -65,17 +69,17 @@ def _enrich_brand_meta(monitor_id: str) -> None:
         monitor = db.get(Monitor, uuid.UUID(monitor_id))
         if monitor is None:
             logger.warning("brand_enrich_missing monitor_id=%s", monitor_id)
-            return
+            return False
 
         try:
             meta = fetch_brand_info(monitor.url, backfill_homepage=True)
         except Exception as exc:  # noqa: BLE001 - optional enrichment
             logger.warning("brand_enrich_fetch_failed monitor_id=%s error=%s", monitor_id, exc)
-            return
+            return True
 
         if not (meta.title or meta.description or meta.logo_candidates or meta.hero_candidates):
             logger.info("brand_enrich_no_meta monitor_id=%s", monitor_id)
-            return
+            return True
 
         # Lock the row before reading the brand again: two enrichment jobs (or a
         # preview backfill) can overlap, and each upload gets its own keys. The
@@ -86,7 +90,7 @@ def _enrich_brand_meta(monitor_id: str) -> None:
         except Exception as exc:  # noqa: BLE001 - optional enrichment
             db.rollback()
             logger.warning("brand_enrich_lock_failed monitor_id=%s error=%s", monitor_id, exc)
-            return
+            return True
 
         previous_brand = dict(monitor.brand or {})
         new_brand: dict | None = None
@@ -99,10 +103,11 @@ def _enrich_brand_meta(monitor_id: str) -> None:
             if new_brand is not None:
                 delete_superseded_brand_assets(new_brand, previous_brand)
             logger.warning("brand_enrich_store_failed monitor_id=%s error=%s", monitor_id, exc)
-            return
+            return True
 
         delete_superseded_brand_assets(previous_brand, new_brand)
         logger.info("brand_enrich_done monitor_id=%s", monitor_id)
+        return True
 
 
 @dramatiq.actor(queue_name="browser_checks", max_retries=1, time_limit=120_000)

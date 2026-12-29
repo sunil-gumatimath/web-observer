@@ -318,7 +318,12 @@ def due_digest_workspaces(
     ``now``, so every pass in the window targets the same period (and is
     deduplicated by the outbox) even when the window crosses midnight.
     """
-    now = (now or datetime.now(UTC)).astimezone(UTC)
+    if now is None:
+        now = datetime.now(UTC)
+    elif now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+    else:
+        now = now.astimezone(UTC)
     results: list[tuple[Workspace, str, datetime]] = []
     workspaces = db.scalars(
         select(Workspace).where(Workspace.digest_cadence.in_(["daily", "weekly"]))

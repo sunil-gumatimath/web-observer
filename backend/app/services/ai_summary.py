@@ -13,7 +13,7 @@ import re
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from urllib.parse import urlparse
 
@@ -49,7 +49,7 @@ def validate_provider_base(value: str, *, resolve_dns: bool = True) -> str:
     """Validate a user-controlled OpenAI-compatible provider URL."""
     base = (value or "").strip().rstrip("/")
     parsed = urlparse(base)
-    if parsed.scheme != "https":
+    if (parsed.scheme or "").lower() != "https":
         raise ValueError("llm_api_base must use HTTPS")
     if parsed.query or parsed.fragment:
         raise ValueError("llm_api_base must not include a query or fragment")
@@ -57,7 +57,16 @@ def validate_provider_base(value: str, *, resolve_dns: bool = True) -> str:
         validate_url_for_fetch(base, resolve_dns=resolve_dns)
     except SSRFError as exc:
         raise ValueError(str(exc)) from exc
-    return base
+    host_lower = (parsed.hostname or "").lower()
+    if parsed.port is not None:
+        netloc = (
+            f"[{host_lower}]:{parsed.port}" if ":" in host_lower else f"{host_lower}:{parsed.port}"
+        )
+    elif ":" in host_lower:
+        netloc = f"[{host_lower}]"
+    else:
+        netloc = host_lower
+    return parsed._replace(scheme=parsed.scheme.lower(), netloc=netloc).geturl().rstrip("/")
 
 
 def workspace_llm_config(workspace: object) -> dict | None:
@@ -333,7 +342,10 @@ def _redis_client():
         with _REDIS_CLIENT_LOCK:
             if _REDIS_CLIENT is None or _REDIS_CLIENT_URL != url:
                 _REDIS_CLIENT = redis.Redis.from_url(
-                    url, decode_responses=True, socket_connect_timeout=0.5
+                    url,
+                    decode_responses=True,
+                    socket_connect_timeout=0.5,
+                    socket_timeout=0.5,
                 )
                 _REDIS_CLIENT_URL = url
             return _REDIS_CLIENT
@@ -462,13 +474,14 @@ def _dedup_set(key: str, enrichment: AIEnrichment) -> None:
     except Exception as exc:
         logger.debug("redis_dedup_set_error key=%s error=%s", key, exc)
 
-    # 2. Save to local in-memory dict
+    # 2. Save a copy to local in-memory dict so caller mutation cannot poison cache.
     expiry = datetime.now(UTC) + timedelta(seconds=ttl)
+    cached_copy = replace(enrichment)
     with _DEDUP_LOCK:
         if len(_DEDUP_CACHE) > 512:
             oldest = min(_DEDUP_CACHE.items(), key=lambda kv: kv[1][1])
             _DEDUP_CACHE.pop(oldest[0], None)
-        _DEDUP_CACHE[key] = (enrichment, expiry)
+        _DEDUP_CACHE[key] = (cached_copy, expiry)
 
 
 def _system_prompt(*, mode: str, has_watch: bool, has_semantic: bool = False) -> str:
@@ -732,8 +745,15 @@ def _strip_code_fences(content: str) -> str:
     c = content.strip()
     if c.startswith("```"):
         lines = c.splitlines()
-        filtered = [line for line in lines if not line.strip().startswith("```")]
-        return "\n".join(filtered).strip()
+        if len(lines) == 1 and c.endswith("```") and len(c) >= 6:
+            inner = c[3:-3]
+            return re.sub(r"^[a-zA-Z0-9_-]+\s+", "", inner).strip()
+        body: list[str] = []
+        for line in lines[1:]:
+            if line.strip().startswith("```"):
+                break
+            body.append(line)
+        return "\n".join(body).strip()
     return c
 
 
@@ -763,7 +783,6 @@ def _parse_llm_content(
     raw = _strip_code_fences(content or "")
     title: str | None = None
     semantic_false = False
-    semantic_reason: str | None = None
     impact: str | None = None
     confidence: float | None = None
     # try JSON
@@ -801,7 +820,7 @@ def _parse_llm_content(
                         is_noise = val
                     elif isinstance(val, str):
                         lowered = val.strip().lower()
-                        is_noise = lowered.startswith("y") or lowered == "true"
+                        is_noise = lowered.startswith("y") or lowered in ("true", "1")
                     elif isinstance(val, int):
                         is_noise = bool(val)
                     break
@@ -839,7 +858,7 @@ def _parse_llm_content(
                         should_alert = s_val
                     elif isinstance(s_val, str):
                         lowered = s_val.strip().lower()
-                        should_alert = lowered.startswith("y") or lowered == "true"
+                        should_alert = lowered.startswith("y") or lowered in ("true", "1")
                     elif isinstance(s_val, int):
                         should_alert = bool(s_val)
                     break
@@ -864,6 +883,7 @@ def _parse_llm_content(
     summary = _clean_summary_text(raw.strip())
     is_noise = False
     noise_reason: str | None = None
+    trigger_reason = ""
     for line in raw.splitlines():
         stripped = line.strip()
         if not stripped:
@@ -892,21 +912,18 @@ def _parse_llm_content(
             val = stripped.split(":", 1)[1].strip().lower()
             if val in ("false", "0", "no", "n"):
                 semantic_false = True
-                semantic_reason = "Semantic condition not met"
         elif upper.startswith("TRIGGER_REASON:"):
-            tr = stripped.split(":", 1)[1].strip()
-            if semantic_false and tr:
-                semantic_reason = f"Semantic condition not met: {tr}"
+            trigger_reason = stripped.split(":", 1)[1].strip()
         elif upper.startswith("NOISE:"):
             val = stripped.split(":", 1)[1].strip().lower()
-            is_noise = val.startswith("y") or val == "true"
+            is_noise = val.startswith("y") or val in ("true", "1")
         elif upper.startswith("REASON:"):
             noise_reason = stripped.split(":", 1)[1].strip() or None
     # A "NOISE: false" line after "SHOULD_ALERT: false" must not cancel the
     # semantic suppression: resolve that decision once, after parsing.
     if semantic_false:
         is_noise = True
-        noise_reason = semantic_reason
+        noise_reason = f"Semantic condition not met: {trigger_reason or 'unmatched'}"
     return cat, summary, is_noise, noise_reason, title, impact, confidence
 
 
@@ -951,7 +968,10 @@ def _candidate_models(primary: str | None, api_base: str | None) -> list[str]:
     provider_default = settings.llm_model
     primary_model = (primary or "").strip() or provider_default
     candidates = [primary_model]
-    first_party_openai = "api.openai.com" in base.lower()
+    try:
+        first_party_openai = (urlparse(base).hostname or "").lower() == "api.openai.com"
+    except ValueError:
+        first_party_openai = False
 
     configured = _parse_fallback_setting(getattr(settings, "llm_fallback_models", None))
     if configured == ["__none__"]:
@@ -1225,7 +1245,19 @@ def enrich_change(
     capped = _smart_truncate((diff_text or ""), settings.ai_max_diff_chars)
 
     # SubQ Decision Gatekeeper (Stage 1)
-    subq_key = (llm or {}).get("subq_api_key") or settings.subq_api_key
+    # Pair key and base so a caller-supplied custom base never borrows the server key.
+    llm_subq_key = (llm or {}).get("subq_api_key")
+    llm_subq_base = (llm or {}).get("subq_api_base")
+    if llm_subq_key:
+        subq_key = llm_subq_key
+        # Pair BYO key with the public default unless the caller explicitly specifies a base.
+        subq_base = llm_subq_base or "https://api.subq.ai/v1"
+    elif llm_subq_base:
+        subq_key = None
+        subq_base = llm_subq_base
+    else:
+        subq_key = settings.subq_api_key
+        subq_base = settings.subq_api_base
     subq_enabled = bool((llm or {}).get("subq_enabled", settings.subq_enabled) and subq_key)
     subq_decision = None
     has_triage_signal = bool((watch_note or "").strip() or (semantic_trigger or "").strip())
@@ -1242,7 +1274,7 @@ def enrich_change(
                 watch_note=watch_note,
                 semantic_trigger=semantic_trigger,
                 api_key=subq_key,
-                api_base=(llm or {}).get("subq_api_base") or settings.subq_api_base,
+                api_base=subq_base,
                 model=(llm or {}).get("subq_model") or settings.subq_model,
                 noise_threshold=settings.subq_noise_threshold,
             )
@@ -1310,7 +1342,7 @@ def enrich_change(
             json.dumps(
                 {
                     "key": subq_key,
-                    "base": (llm or {}).get("subq_api_base") or settings.subq_api_base,
+                    "base": subq_base,
                     "model": (llm or {}).get("subq_model") or settings.subq_model,
                     "threshold": settings.subq_noise_threshold,
                 },
@@ -1371,14 +1403,15 @@ def enrich_change(
             brand=brand,
             semantic_trigger=semantic_trigger,
         )
-        if model_cat in CATEGORIES:
+        llm_has_valid_cat = model_cat in CATEGORIES
+        if llm_has_valid_cat:
             cat = model_cat
         if subq_decision is not None:
-            if subq_decision.category in CATEGORIES:
+            if not llm_has_valid_cat and subq_decision.category in CATEGORIES:
                 cat = subq_decision.category
-            if subq_decision.impact:
+            if not impact and subq_decision.impact:
                 impact = subq_decision.impact
-            if subq_decision.confidence is not None:
+            if confidence is None and subq_decision.confidence is not None:
                 confidence = subq_decision.confidence
             tokens += subq_decision.tokens_used
         # The stored summary is the model's own text. The title and the impact

@@ -204,11 +204,6 @@ class MonitorEventWaiter:
         self._pubsub: Any = None
         self._broken = False
 
-    @property
-    def live(self) -> bool:
-        """True when backed by Redis pub/sub rather than the poll fallback."""
-        return self._pubsub is not None
-
     async def _ensure(self) -> None:
         global _async_url_override
         if self._broken or self._pubsub is not None:
