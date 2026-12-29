@@ -2,7 +2,7 @@
 
 import { BrandLogo } from "@/components/brand-logo";
 import { Input, Label, Select, Textarea } from "@/components/ui";
-import { normalizeBrandLookupUrl } from "@/lib/brand";
+import { normalizeBrandLookupUrl, sanitizeExternalBrandUrl } from "@/lib/brand";
 import {
 	isReadmeMode,
 	MONITOR_MODE_OPTIONS,
@@ -485,11 +485,17 @@ export function MonitorBrandPreview({
 	if (!brand) return null;
 
 	const lookupTarget = normalizeBrandLookupUrl(url, mode) || url;
-	const heroCandidates = brand.hero_candidates?.length
+	const rawHeroCandidates = brand.hero_candidates?.length
 		? brand.hero_candidates
 		: brand.hero_url
 			? [brand.hero_url]
 			: [];
+	const heroCandidates = rawHeroCandidates
+		.map((u) => sanitizeExternalBrandUrl(u))
+		.filter((u): u is string => Boolean(u));
+	const logoCandidates = brand.logo_candidates
+		?.map((u) => sanitizeExternalBrandUrl(u))
+		.filter((u): u is string => Boolean(u));
 	const heroSrc = brandHeroIdx < heroCandidates.length ? heroCandidates[brandHeroIdx]! : null;
 
 	if (variant === "edit") {
@@ -498,7 +504,7 @@ export function MonitorBrandPreview({
 				<div className="flex items-start gap-3">
 					<BrandLogo
 						brand={{ logo_url: brand.logo_url }}
-						extraFallbacks={brand.logo_candidates}
+						extraFallbacks={logoCandidates}
 						name={brand.title || fallbackName}
 						domain={lookupTarget}
 						size={36}
@@ -582,7 +588,7 @@ export function MonitorBrandPreview({
 			<div className="flex items-start gap-3 p-3.5">
 				<BrandLogo
 					brand={{ logo_url: brand.logo_url }}
-					extraFallbacks={brand.logo_candidates}
+					extraFallbacks={logoCandidates}
 					name={brand.title || fallbackName || previewHost || "Site"}
 					domain={lookupTarget}
 					size={40}

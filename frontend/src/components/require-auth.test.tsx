@@ -76,6 +76,10 @@ describe("RequireAuth", () => {
 });
 
 describe("Workspace switcher storage order (#22)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
   it("preserves selected workspace id after invalidateWorkspace()", async () => {
     const store = new Map<string, string>();
     vi.stubGlobal("localStorage", {

@@ -8,7 +8,13 @@ vi.mock("@/lib/config", () => ({
   },
 }));
 
-import { api, onUnauthorized, resetAuthStatusCache, screenshotUrl } from "@/lib/api";
+import {
+  api,
+  brandAssetUrl,
+  onUnauthorized,
+  resetAuthStatusCache,
+  screenshotUrl,
+} from "@/lib/api";
 
 describe("api.askChangeAi", () => {
   afterEach(() => {
@@ -52,17 +58,6 @@ describe("api.askChangeAi", () => {
 });
 
 describe("api authenticated exports", () => {
-  const mockFetchWithAuthStatus = (factory: () => Response) =>
-    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
-      if (String(input).endsWith("/api/v1/auth/status")) {
-        return new Response(JSON.stringify({ github_oauth_enabled: false }), {
-          status: 200,
-          headers: { "Content-Type": "application/json" },
-        });
-      }
-      return factory();
-    });
-
   afterEach(() => {
     resetAuthStatusCache();
     vi.restoreAllMocks();
@@ -199,7 +194,7 @@ describe("api.discoverSitemap", () => {
   it("defaults max_urls to 200 within the backend SitemapDiscoverIn cap", async () => {
     const fetchMock = mockFetchWithAuthStatus(
       () =>
-        new Response(JSON.stringify({ urls: [], sitemap_url: null, total: 0 }), {
+        new Response(JSON.stringify({ url: "https://example.com", urls: [], count: 0 }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),
@@ -220,7 +215,7 @@ describe("api.discoverSitemap", () => {
   it("forwards an explicit maxUrls override", async () => {
     const fetchMock = mockFetchWithAuthStatus(
       () =>
-        new Response(JSON.stringify({ urls: [], sitemap_url: null, total: 0 }), {
+        new Response(JSON.stringify({ url: "https://example.com", urls: [], count: 0 }), {
           status: 200,
           headers: { "Content-Type": "application/json" },
         }),
@@ -336,6 +331,91 @@ describe("onUnauthorized", () => {
       unsubscribe();
     }
     expect(seen).toEqual([]);
+  });
+});
+
+describe("api.logout", () => {
+  afterEach(() => {
+    resetAuthStatusCache();
+    vi.restoreAllMocks();
+  });
+
+  it("posts logout with credentials included and without auth headers", async () => {
+    const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ status: "ok" }), {
+        status: 200,
+        headers: { "Content-Type": "application/json" },
+      }),
+    );
+
+    await expect(api.logout()).resolves.toEqual({ status: "ok" });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "https://api.example.test/api/v1/auth/logout",
+      expect.objectContaining({
+        method: "POST",
+        credentials: "include",
+        cache: "no-store",
+      }),
+    );
+    expect(fetchMock.mock.calls[0]?.[1]?.headers).toBeUndefined();
+  });
+});
+
+describe("brandAssetUrl", () => {
+  it("rejects protocol-relative and backslash paths", () => {
+    expect(brandAssetUrl("//evil")).toBeNull();
+    expect(brandAssetUrl("//evil.example/logo.png")).toBeNull();
+    expect(brandAssetUrl("/\\evil")).toBeNull();
+    expect(brandAssetUrl("\\evil")).toBeNull();
+  });
+});
+
+describe("api.streamMonitorEvents", () => {
+  afterEach(() => {
+    resetAuthStatusCache();
+    vi.restoreAllMocks();
+  });
+
+  it("notifies onUnauthorized and rejects on 401", async () => {
+    mockFetchWithAuthStatus(() => new Response(null, { status: 401 }));
+    const seen: string[] = [];
+    const unsubscribe = onUnauthorized(() => seen.push("hit"));
+    try {
+      await expect(
+        api.streamMonitorEvents("workspace-1", "monitor-1", vi.fn()),
+      ).rejects.toMatchObject({ status: 401 });
+    } finally {
+      unsubscribe();
+    }
+    expect(seen).toEqual(["hit"]);
+  });
+
+  it("cancels the stream reader when stopped before completion", async () => {
+    const cancelSpy = vi.fn().mockResolvedValue(undefined);
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(
+          new TextEncoder().encode('event: change\ndata: {"id":"evt-1"}\n\n'),
+        );
+      },
+      cancel: cancelSpy,
+    });
+    mockFetchWithAuthStatus(
+      () =>
+        new Response(stream, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        }),
+    );
+
+    const onEvent = vi.fn(() => {
+      throw new Error("stop stream");
+    });
+    await expect(
+      api.streamMonitorEvents("workspace-1", "monitor-1", onEvent),
+    ).rejects.toThrow("stop stream");
+    expect(onEvent).toHaveBeenCalledWith("change", { id: "evt-1" });
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
   });
 });
 

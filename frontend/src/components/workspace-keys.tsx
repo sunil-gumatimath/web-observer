@@ -93,13 +93,21 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
   }, [workspaceId]);
 
   useEffect(() => {
+    let cancelled = false;
     fetchCached(
       cacheKeys.modelCatalog(),
       () => api.getModelCatalog(),
       { maxAgeMs: 60_000 },
     )
-      .then(setCatalog)
-      .catch(() => setErr("Could not load the model catalog."));
+      .then((c) => {
+        if (!cancelled) setCatalog(c);
+      })
+      .catch(() => {
+        if (!cancelled) setErr("Could not load the model catalog.");
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // `isCustomModel` / `isCustomBase` already derive the custom state from the
@@ -343,6 +351,14 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
           <p className="mt-1 text-[11px] text-[var(--ink-subtle)]">
             Must match provider. <code>:free</code> models require Kilo Gateway. Current: {settings.llm_api_base || "—"}
           </p>
+          {settings.as_llm_api_key &&
+          !clearLlmKey &&
+          !llmKey.trim() &&
+          normalizeBase(llmBase) !== normalizeBase(settings.llm_api_base) ? (
+            <p className="mt-1 text-[11px] text-[var(--warning)]">
+              Changing the base URL without entering a new API key will send your existing stored key to the new host.
+            </p>
+          ) : null}
         </div>
         <div>
           <Label htmlFor="wk-llm-model">LLM model</Label>

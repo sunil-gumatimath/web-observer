@@ -37,11 +37,15 @@ vi.mock("@/lib/config", () => ({
   config: { devModeEnabled: false, devWorkspaceId: "" },
 }));
 
-import { ensureWorkspace, invalidateWorkspace, switchWorkspace } from "@/lib/workspace";
-import { readCache } from "@/lib/query-cache";
-
 describe("workspace cache invalidation", () => {
-  beforeEach(() => {
+  let ensureWorkspace: typeof import("@/lib/workspace").ensureWorkspace;
+  let invalidateWorkspace: typeof import("@/lib/workspace").invalidateWorkspace;
+  let switchWorkspace: typeof import("@/lib/workspace").switchWorkspace;
+  let readCache: typeof import("@/lib/query-cache").readCache;
+  let storageListeners: Array<(e: { key: string | null; newValue: string | null }) => void>;
+
+  beforeEach(async () => {
+    storageListeners = [];
     const storage = {
       getItem: getItemMock,
       setItem: setItemMock,
@@ -50,13 +54,28 @@ describe("workspace cache invalidation", () => {
     vi.stubGlobal("localStorage", storage);
     vi.stubGlobal("window", {
       localStorage: storage,
-      addEventListener: vi.fn(),
+      addEventListener: vi.fn(
+        (type: string, cb: (e: { key: string | null; newValue: string | null }) => void) => {
+          if (type === "storage") storageListeners.push(cb);
+        },
+      ),
     });
     getCurrentUserIdMock.mockReturnValue(null);
     setCurrentUserIdMock.mockClear();
+    getItemMock.mockReset();
+    getItemMock.mockReturnValue(null);
     removeItemMock.mockClear();
+    setItemMock.mockClear();
     meMock.mockReset();
     createWorkspaceMock.mockReset();
+
+    vi.resetModules();
+    const workspaceMod = await import("@/lib/workspace");
+    const queryCacheMod = await import("@/lib/query-cache");
+    ensureWorkspace = workspaceMod.ensureWorkspace;
+    invalidateWorkspace = workspaceMod.invalidateWorkspace;
+    switchWorkspace = workspaceMod.switchWorkspace;
+    readCache = queryCacheMod.readCache;
   });
 
   afterEach(() => {
@@ -199,5 +218,31 @@ describe("workspace cache invalidation", () => {
     });
     await expect(oldPromise).resolves.toBe("ws-new");
     await expect(newPromise).resolves.toBe("ws-new");
+  });
+
+  it("resets cached workspace promise on cross-tab storage change and re-validates instead of trusting e.newValue", async () => {
+    expect(storageListeners).toHaveLength(1);
+
+    getCurrentUserIdMock.mockReturnValue("user-a");
+    meMock.mockResolvedValueOnce({
+      github_user_id: "user-a",
+      workspaces: [{ id: "ws-a", name: "A", created_at: "" }],
+    });
+    await expect(ensureWorkspace()).resolves.toBe("ws-a");
+
+    // Simulate another tab writing an unvalidated workspace ID to localStorage.
+    getItemMock.mockReturnValue("ws-unvalidated");
+    storageListeners[0]!({
+      key: "web_observer_workspace_id",
+      newValue: "ws-unvalidated",
+    });
+
+    expect(readCache<string>("activeWorkspaceId")).toBeUndefined();
+    meMock.mockResolvedValueOnce({
+      github_user_id: "user-a",
+      workspaces: [{ id: "ws-a", name: "A", created_at: "" }],
+    });
+    await expect(ensureWorkspace()).resolves.toBe("ws-a");
+    expect(meMock).toHaveBeenCalledTimes(2);
   });
 });

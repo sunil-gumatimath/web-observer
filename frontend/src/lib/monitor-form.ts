@@ -9,6 +9,8 @@ export const MIN_TIMEOUT_SEC = 5;
 export const MAX_TIMEOUT_SEC = 120;
 
 export const MAX_TAGS = 10;
+export const MAX_TAG_LEN = 64;
+const MAX_HEADER_VALUE_LEN = 2048;
 
 export const IGNORE_PRESETS: Record<string, string[]> = {
 	cookies: [
@@ -29,6 +31,10 @@ export function normalizeUrl(input: string, mode?: MonitorMode): string {
 	const trimmed = input.trim();
 	if (!trimmed) return "";
 	if (/^https?:\/\//i.test(trimmed)) return trimmed;
+	// Preserve explicit non-http(s) schemes instead of prefixing https:// onto them
+	if (/^[a-z][a-z0-9+.-]*:\/\//i.test(trimmed) || /^(?:javascript|data|vbscript|blob|mailto|file):/i.test(trimmed)) {
+		return trimmed;
+	}
 	// readme shorthand like owner/repo must stay as-is
 	if (mode && isReadmeMode(mode) && /^[\w.\-]+\/[\w.\-]+$/.test(trimmed)) return trimmed;
 	return `https://${trimmed}`;
@@ -77,7 +83,7 @@ export function timeoutError(
 export function parseTagsInput(raw: string): string[] | null {
 	const seen: string[] = [];
 	for (const part of raw.split(",")) {
-		const tag = part.trim().toLowerCase();
+		const tag = part.trim().toLowerCase().slice(0, MAX_TAG_LEN);
 		if (tag && !seen.includes(tag)) {
 			seen.push(tag);
 		}
@@ -145,6 +151,9 @@ export function parseHeadersInput(raw: string): {
 		}
 		if (seenLower.has(low)) {
 			return { headers: null, error: `Duplicate header "${name}".` };
+		}
+		if (val.length > MAX_HEADER_VALUE_LEN || /[\r\n\0]/.test(val)) {
+			return { headers: null, error: `Invalid value for header "${name}".` };
 		}
 		seenLower.add(low);
 		out[name] = val;

@@ -12,8 +12,10 @@ export function ValueChart({ points }: { points: ValuePoint[] }) {
 	const geom = useMemo(() => {
 		if (points.length < 2) return null;
 		const vs = points.map((p) => p.value);
-		let lo = Math.min(...vs);
-		let hi = Math.max(...vs);
+		const dataLo = Math.min(...vs);
+		const dataHi = Math.max(...vs);
+		let lo = dataLo;
+		let hi = dataHi;
 		if (lo === hi) {
 			lo -= 1;
 			hi += 1;
@@ -27,7 +29,7 @@ export function ValueChart({ points }: { points: ValuePoint[] }) {
 			.join(" ");
 		const last = points[points.length - 1];
 		const first = points[0];
-		return { d, lo, hi, lx: x(points.length - 1), ly: y(last.value), last, first };
+		return { d, dataLo, dataHi, lx: x(points.length - 1), ly: y(last.value), last, first };
 	}, [points]);
 
 	if (points.length === 0) {
@@ -64,7 +66,7 @@ export function ValueChart({ points }: { points: ValuePoint[] }) {
 					)}
 				</span>
 				<span className="text-xs tabular-nums text-[var(--ink-subtle)]">
-					{points.length} points · low {geom.lo} · high {geom.hi}
+					{points.length} points · low {geom.dataLo} · high {geom.dataHi}
 				</span>
 			</div>
 			<svg

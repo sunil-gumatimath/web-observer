@@ -39,6 +39,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 		placeholder: "e.g. 49.99",
 		help: "Only alert when the detected price is below this amount.",
 		kind: "float",
+		min: "0",
 		step: "any",
 	},
 	price_above: {
@@ -47,6 +48,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 		placeholder: "e.g. 199.99",
 		help: "Only alert when the detected price is above this amount.",
 		kind: "float",
+		min: "0",
 		step: "any",
 	},
 	value_below: {
@@ -55,6 +57,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 		placeholder: "e.g. 49.99",
 		help: "Only alert when the watched value is below this amount.",
 		kind: "float",
+		min: "0",
 		step: "any",
 	},
 	value_above: {
@@ -63,6 +66,7 @@ const FIELD_META: Record<ThresholdKey, FieldMeta> = {
 		placeholder: "e.g. 199.99",
 		help: "Only alert when the watched value is above this amount.",
 		kind: "float",
+		min: "0",
 		step: "any",
 	},
 	percent_change: {
@@ -246,8 +250,18 @@ export function ThresholdEditor({
 	}
 
 	function patternError(key: ThresholdKey): string | null {
-		if (FIELD_META[key].kind !== "regex") return null;
 		const raw = drafts[key];
+		if (FIELD_META[key].kind === "text") {
+			if (
+				(key === "keyword_must_include" || key === "keyword_must_exclude") &&
+				raw.trim() !== "" &&
+				raw.split(",").every((token) => token.trim() === "")
+			) {
+				return "Enter at least one keyword.";
+			}
+			return null;
+		}
+		if (FIELD_META[key].kind !== "regex") return null;
 		if (raw === "") return null;
 		return isValidRegex(raw) ? null : "Invalid regular expression.";
 	}
@@ -348,6 +362,7 @@ export function ThresholdEditor({
 								id={`threshold-${key}`}
 								name={`threshold_${key}`}
 								type="text"
+								maxLength={256}
 								autoComplete="off"
 								spellCheck={false}
 								value={drafts[key]}

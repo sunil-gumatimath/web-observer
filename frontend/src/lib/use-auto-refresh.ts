@@ -18,7 +18,7 @@ import { useEffect, useRef } from "react";
  * re-creating the timer on every render.
  */
 export function useAutoRefresh(
-	onTick: () => void,
+	onTick: () => void | Promise<unknown>,
 	intervalMs = 15_000,
 	minRefreshGapMs = 10_000,
 ): void {
@@ -31,13 +31,26 @@ export function useAutoRefresh(
 
 	useEffect(() => {
 		let id: number | null = null;
+		let inFlight = false;
 		// Seed initial mount time so an immediate focus event doesn't double-fetch
 		// right after the page's own initial load.
 		lastTickAtRef.current = Date.now();
 
 		const fire = () => {
+			if (inFlight) return;
 			lastTickAtRef.current = Date.now();
-			tickRef.current();
+			const result = tickRef.current();
+			if (result && typeof (result as PromiseLike<unknown>).then === "function") {
+				inFlight = true;
+				Promise.resolve(result).then(
+					() => {
+						inFlight = false;
+					},
+					() => {
+						inFlight = false;
+					},
+				);
+			}
 		};
 
 		const fireIfStale = () => {
@@ -46,7 +59,7 @@ export function useAutoRefresh(
 		};
 
 		const start = () => {
-			if (id != null) return;
+			if (id != null || !(intervalMs > 0)) return;
 			id = window.setInterval(fire, intervalMs);
 		};
 		const stop = () => {

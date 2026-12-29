@@ -94,6 +94,7 @@ export function ConfirmButton({
 	}, [open]);
 
 	async function handleConfirm() {
+		if (pendingRef.current) return;
 		pendingRef.current = true;
 		setPending(true);
 		try {

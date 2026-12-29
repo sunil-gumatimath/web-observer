@@ -96,7 +96,10 @@ export function BrandLogo({
   const primary = brandAssetUrl(brand?.logo_path);
   const fallback = sanitizeExternalBrandUrl(brand?.logo_url);
   const favicon = faviconFor(domain);
-  const extraKey = (extraFallbacks ?? []).join("\n");
+  const extraKey = (extraFallbacks ?? [])
+    .map((u) => sanitizeExternalBrandUrl(u))
+    .filter((u): u is string => Boolean(u))
+    .join("\n");
   const sources = useMemo(() => {
     const extras = extraKey ? extraKey.split("\n") : [];
     const raw = [primary, fallback, ...extras, favicon];

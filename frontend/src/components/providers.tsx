@@ -194,6 +194,10 @@ export function AppSessionHydrator({
     const cached = readCache<MeResponse>("me");
     const cachedUid = cached ? (cached.data.github_user_id ?? cached.data.id ?? null) : null;
     // A cached /me from another account must not win over the server's view.
+    // On re-run in Strict Mode, cachedUid already equals uid so this is idempotent.
+    if (cached && cachedUid !== uid) {
+      invalidateWorkspace();
+    }
     if (!cached || cachedUid !== uid) {
       writeCache("me", initialMe);
     }

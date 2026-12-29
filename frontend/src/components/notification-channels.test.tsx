@@ -1,16 +1,18 @@
 // @vitest-environment jsdom
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { NotificationChannelsPanel } from "./notification-channels";
 
 const mocks = vi.hoisted(() => ({
 	listNotificationChannels: vi.fn(),
+	testNotificationChannel: vi.fn(),
 	getCachedMe: vi.fn(),
 	listMembers: vi.fn(),
+	toastError: vi.fn(),
 }));
 
 vi.mock("@/components/toasts", () => ({
-	useToast: () => ({ success: vi.fn(), error: vi.fn() }),
+	useToast: () => ({ success: vi.fn(), error: mocks.toastError }),
 }));
 
 vi.mock("@/lib/workspace", () => ({
@@ -23,7 +25,7 @@ vi.mock("@/lib/api", () => ({
 		listMembers: mocks.listMembers,
 		createNotificationChannel: vi.fn(),
 		updateNotificationChannel: vi.fn(),
-		testNotificationChannel: vi.fn(),
+		testNotificationChannel: mocks.testNotificationChannel,
 		deleteNotificationChannel: vi.fn(),
 	},
 }));
@@ -97,5 +99,40 @@ describe("NotificationChannelsPanel role gating", () => {
 		expect(screen.getByRole("button", { name: "Send test" })).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Remove" })).toBeTruthy();
 		expect(screen.getByRole("button", { name: "Add channel" })).toBeTruthy();
+	});
+
+	it("renders an error state when testNotificationChannel returns ok: false", async () => {
+		mocks.listNotificationChannels.mockResolvedValue([
+			{
+				id: "ch-3",
+				workspace_id: "ws-test-err",
+				type: "slack",
+				address: "https://hooks.slack.com/services/T0/B0/test",
+				enabled: true,
+				created_at: "2026-12-01T00:00:00Z",
+			},
+		]);
+		mocks.getCachedMe.mockResolvedValue({
+			id: "user-admin",
+			email: "admin@example.com",
+			github_user_id: "u_a",
+			is_internal: false,
+			workspaces: [],
+		});
+		mocks.listMembers.mockResolvedValue([
+			{ user_id: "user-admin", email: "admin@example.com", role: "admin" },
+		]);
+		mocks.testNotificationChannel.mockResolvedValue({ ok: false, detail: "blocked" });
+
+		render(<NotificationChannelsPanel workspaceId="ws-test-err" />);
+
+		const sendBtn = await screen.findByRole("button", { name: "Send test" });
+		fireEvent.click(sendBtn);
+
+		await waitFor(() => {
+			expect(screen.getByRole("alert").textContent).toContain("blocked");
+		});
+		expect(screen.queryByRole("status")).toBeNull();
+		expect(mocks.toastError).toHaveBeenCalledWith("Test failed", "blocked");
 	});
 });

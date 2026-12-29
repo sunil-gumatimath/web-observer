@@ -66,7 +66,7 @@ describe("requireSession", () => {
   it("passes when backend validates the forwarded session cookie", async () => {
     cookieStore.get.mockReturnValue({ value: "wos_valid" });
     const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(JSON.stringify({ id: "u-1" }), { status: 200 }),
+      new Response(JSON.stringify({ id: "u-1", workspaces: [] }), { status: 200 }),
     );
     await expect(requireSession()).resolves.toBeUndefined();
     expect(fetchSpy).toHaveBeenCalledWith(
@@ -82,6 +82,27 @@ describe("requireSession", () => {
     cookieStore.get.mockReturnValue({ value: "wos_expired" });
     vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
       new Response(JSON.stringify({ detail: "Unauthorized" }), { status: 401 }),
+    );
+    await expect(requireSession()).rejects.toThrow("NEXT_REDIRECT");
+    expect(redirectMock).toHaveBeenCalledWith("/sign-in");
+  });
+
+  it("redirects in prod when backend returns HTTP 200 non-JSON for /api/v1/me", async () => {
+    cookieStore.get.mockReturnValue({ value: "wos_valid" });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response("<html>not json</html>", {
+        status: 200,
+        headers: { "Content-Type": "text/html" },
+      }),
+    );
+    await expect(requireSession()).rejects.toThrow("NEXT_REDIRECT");
+    expect(redirectMock).toHaveBeenCalledWith("/sign-in");
+  });
+
+  it("redirects in prod when backend returns malformed JSON shape for /api/v1/me", async () => {
+    cookieStore.get.mockReturnValue({ value: "wos_valid" });
+    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      new Response(JSON.stringify({ id: "u-1" }), { status: 200 }),
     );
     await expect(requireSession()).rejects.toThrow("NEXT_REDIRECT");
     expect(redirectMock).toHaveBeenCalledWith("/sign-in");

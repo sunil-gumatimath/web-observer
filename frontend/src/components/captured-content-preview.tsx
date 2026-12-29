@@ -101,6 +101,7 @@ function ScreenshotViewportImage({
         width={1200}
         height={800}
         loading="lazy"
+        referrerPolicy="no-referrer"
         className="w-full h-auto object-contain mx-auto block"
         onError={() => setImgError(true)}
       />
@@ -138,10 +139,25 @@ export function CapturedContentPreview({
         .map((l) => (l.startsWith("- ") ? l.slice(2).trim() : l)),
     [rawText],
   );
-  const urls = useMemo(
-    () => lineItems.filter((l) => /^https?:\/\//i.test(l) || /^\/(?!\/)/.test(l)),
-    [lineItems],
-  );
+  const urls = useMemo(() => {
+    const out: string[] = [];
+    for (const l of lineItems) {
+      if (l.startsWith("/\\") || l.startsWith("//") || l.includes("\\")) continue;
+      if (/^https?:\/\//i.test(l)) {
+        out.push(l);
+      } else if (l.startsWith("/")) {
+        try {
+          const resolved = new URL(l, monitor.url);
+          if (resolved.protocol === "http:" || resolved.protocol === "https:") {
+            out.push(resolved.toString());
+          }
+        } catch {
+          // ignore invalid relative URL
+        }
+      }
+    }
+    return out;
+  }, [lineItems, monitor.url]);
   const filtered = useMemo(() => {
     if (!filterQuery) return urls;
     const q = filterQuery.toLowerCase();
@@ -416,15 +432,17 @@ export function CapturedContentPreview({
     let formattedJson: string | null = null;
     let isScalar = false;
 
-    try {
-      const parsed = JSON.parse(rawText);
-      if (typeof parsed === "object" && parsed !== null) {
-        formattedJson = JSON.stringify(parsed, null, 2);
-      } else {
+    if (rawText !== "") {
+      try {
+        const parsed = JSON.parse(rawText);
+        if (typeof parsed === "object" && parsed !== null) {
+          formattedJson = JSON.stringify(parsed, null, 2);
+        } else {
+          isScalar = true;
+        }
+      } catch {
         isScalar = true;
       }
-    } catch {
-      isScalar = true;
     }
 
     return (

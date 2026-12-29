@@ -78,7 +78,10 @@ export function VisualDiff({
       if (attempt <= 0) return url;
       // Never mutate AWS SigV4 / R2 presigned URLs — extra query params invalidate signatures.
       if (/[?&](?:X-Amz-Signature|X-Amz-Algorithm|Signature)=/i.test(url)) return url;
-      return `${url}${url.includes("?") ? "&" : "?"}retry=${attempt}`;
+      const hashIdx = url.indexOf("#");
+      const base = hashIdx === -1 ? url : url.slice(0, hashIdx);
+      const hash = hashIdx === -1 ? "" : url.slice(hashIdx);
+      return `${base}${base.includes("?") ? "&" : "?"}retry=${attempt}${hash}`;
     },
     [attempt],
   );
@@ -170,6 +173,7 @@ export function VisualDiff({
               alt="Visual pixel-diff highlight"
               width={1200}
               height={800}
+              referrerPolicy="no-referrer"
               onError={() => setFailedDiffSrc(diffOverlay)}
               className="block h-auto w-full"
             />
@@ -205,6 +209,7 @@ export function VisualDiff({
               width={1200}
               height={800}
               draggable={false}
+              referrerPolicy="no-referrer"
               ref={checkAfterRef}
               onError={() => setFailedSrc(after)}
               className="block h-auto w-full"
@@ -220,6 +225,7 @@ export function VisualDiff({
                 width={1200}
                 height={800}
                 draggable={false}
+                referrerPolicy="no-referrer"
                 ref={checkBeforeRef}
                 onError={() => setFailedSrc(before)}
                 className="block h-auto w-full"

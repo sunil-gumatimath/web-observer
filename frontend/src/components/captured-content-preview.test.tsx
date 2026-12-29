@@ -17,7 +17,16 @@ const snapshot = {
 } as unknown as SnapshotAccess;
 
 describe("CapturedContentPreview html_meta", () => {
-  afterEach(() => cleanup());
+  const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+
+  afterEach(() => {
+    cleanup();
+    if (originalClipboard) {
+      Object.defineProperty(navigator, "clipboard", originalClipboard);
+    } else {
+      delete (navigator as { clipboard?: Clipboard }).clipboard;
+    }
+  });
 
   it("renders stored facts without the '- ' prefix", () => {
     const { container } = render(

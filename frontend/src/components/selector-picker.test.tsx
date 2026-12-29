@@ -23,11 +23,14 @@ vi.mock("@/lib/api", () => ({
 }));
 
 describe("isSafePreviewUrl", () => {
-	it("allows http, https, and relative URLs", () => {
+	it("allows http, https, and fragments while blocking app-origin relative URLs", () => {
 		expect(isSafePreviewUrl("https://example.com/post")).toBe(true);
 		expect(isSafePreviewUrl("http://example.com")).toBe(true);
-		expect(isSafePreviewUrl("/blog/post-1")).toBe(true);
-		expect(isSafePreviewUrl("posts/item?a=1#top")).toBe(true);
+		expect(isSafePreviewUrl("#top")).toBe(true);
+		expect(isSafePreviewUrl("/blog/post-1")).toBe(false);
+		expect(isSafePreviewUrl("posts/item?a=1#top")).toBe(false);
+		expect(isSafePreviewUrl("/\\evil.example")).toBe(false);
+		expect(isSafePreviewUrl("\\\\evil.example")).toBe(false);
 	});
 
 	it("blocks javascript:, data:, and vbscript: URLs including obfuscated variants", () => {
@@ -109,7 +112,7 @@ describe("buildSanitizedPreviewFragment XSS protection (#113)", () => {
 		const imgs = container.querySelectorAll("img");
 		expect(imgs).toHaveLength(3);
 		expect(imgs[1].getAttribute("src")).toBeNull();
-		expect(imgs[2].getAttribute("src")).toBe("/assets/logo.png");
+		expect(imgs[2].getAttribute("src")).toBeNull();
 	});
 
 	it("preserves custom element wrappers so positional selectors stay accurate", () => {

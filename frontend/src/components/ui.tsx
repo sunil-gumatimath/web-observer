@@ -7,6 +7,7 @@ import {
 	type SelectHTMLAttributes,
 	type TextareaHTMLAttributes,
 	useEffect,
+	useRef,
 	useState,
 } from "react";
 
@@ -209,12 +210,28 @@ export function CopyButton({
 	className?: string;
 }) {
 	const [copied, setCopied] = useState(false);
+	const timerRef = useRef<number | null>(null);
+
+	useEffect(() => {
+		return () => {
+			if (timerRef.current !== null) {
+				window.clearTimeout(timerRef.current);
+				timerRef.current = null;
+			}
+		};
+	}, []);
 
 	async function copy() {
 		try {
 			await navigator.clipboard.writeText(text);
 			setCopied(true);
-			window.setTimeout(() => setCopied(false), 1500);
+			if (timerRef.current !== null) {
+				window.clearTimeout(timerRef.current);
+			}
+			timerRef.current = window.setTimeout(() => {
+				timerRef.current = null;
+				setCopied(false);
+			}, 1500);
 		} catch {
 			/* clipboard unavailable — text stays selectable */
 		}

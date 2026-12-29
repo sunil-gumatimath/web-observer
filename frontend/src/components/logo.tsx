@@ -18,8 +18,6 @@ function LogoIcon({ size = 28, className = "" }: LogoIconProps) {
         width={size}
         height={size}
         fill="none"
-        role="img"
-        aria-label="Web Observer"
         className="h-full w-full"
       >
         {/* Top-left: baseline cell */}

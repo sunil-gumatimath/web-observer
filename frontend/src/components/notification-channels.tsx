@@ -37,20 +37,33 @@ export function NotificationChannelsPanel({
 	const [adding, setAdding] = useState(false);
 	const [testMsg, setTestMsg] = useState<string | null>(null);
 
-	const load = useCallback(async (force = false) => {
+	const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
+	if (workspaceId !== prevWorkspaceId) {
+		setPrevWorkspaceId(workspaceId);
+		const nextCached = readCache<NotificationChannel[]>(cacheKeys.channels(workspaceId))?.data;
+		setChannels(nextCached ?? []);
+		setCanManage(false);
+		setError(null);
+		setTestMsg(null);
+		setBusyId(null);
+		setTestingId(null);
+		setLoading(!nextCached);
+	}
+
+	const load = useCallback(async (force = false, isCancelled?: () => boolean) => {
 		const list = await fetchCached(
 			cacheKeys.channels(workspaceId),
 			() => api.listNotificationChannels(workspaceId),
 			{ force, maxAgeMs: force ? 0 : 5_000 },
 		);
-		setChannels(list);
+		if (!isCancelled?.()) setChannels(list);
 	}, [workspaceId]);
 
 	useEffect(() => {
 		let cancelled = false;
 		(async () => {
 			try {
-				await load();
+				await load(false, () => cancelled);
 			} catch (e) {
 				if (!cancelled)
 					setError(e instanceof Error ? e.message : "Failed to load channels");
@@ -113,6 +126,11 @@ export function NotificationChannelsPanel({
 		setTestMsg(null);
 		try {
 			const res = await api.testNotificationChannel(workspaceId, channel.id);
+			if (!res.ok) {
+				setError(res.detail);
+				toast.error("Test failed", res.detail);
+				return;
+			}
 			setTestMsg(res.detail);
 			toast.success("Test sent", res.detail);
 		} catch (err) {
@@ -133,6 +151,7 @@ export function NotificationChannelsPanel({
 			await load(true);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to delete channel");
+			throw err;
 		} finally {
 			setBusyId(null);
 		}

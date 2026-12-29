@@ -29,18 +29,92 @@ function decodeHtmlEntities(str: string): string {
     .replace(/&#x([0-9a-fA-F]+);/g, (full, hex) => codePointEntity(hex, 16, full));
 }
 
+const HTML_SRC_RE = /\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+const HTML_ALT_RE = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+const HTML_HREF_RE = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i;
+
+function stripTagBlock(raw: string, tag: string): string {
+  const lower = raw.toLowerCase();
+  const openToken = `<${tag}`;
+  const closeToken = `</${tag}`;
+  let out = "";
+  let pos = 0;
+  while (pos < raw.length) {
+    const start = lower.indexOf(openToken, pos);
+    if (start === -1) {
+      out += raw.slice(pos);
+      break;
+    }
+    const nextCh = lower[start + openToken.length] ?? "";
+    if (nextCh && !/[\s/>]/.test(nextCh)) {
+      out += raw.slice(pos, start + openToken.length);
+      pos = start + openToken.length;
+      continue;
+    }
+    const closeTagStart = lower.indexOf(closeToken, start + openToken.length);
+    if (closeTagStart === -1) {
+      out += raw.slice(pos, start);
+      break;
+    }
+    const closeTagEnd = lower.indexOf(">", closeTagStart + closeToken.length);
+    if (closeTagEnd === -1) {
+      out += raw.slice(pos, start);
+      break;
+    }
+    out += raw.slice(pos, start);
+    pos = closeTagEnd + 1;
+  }
+  return out;
+}
+
+function convertHtmlAnchors(raw: string): string {
+  const lower = raw.toLowerCase();
+  let out = "";
+  let pos = 0;
+  while (pos < raw.length) {
+    const start = lower.indexOf("<a", pos);
+    if (start === -1) {
+      out += raw.slice(pos);
+      break;
+    }
+    const afterA = lower[start + 2] ?? "";
+    if (!/\s/.test(afterA)) {
+      out += raw.slice(pos, start + 2);
+      pos = start + 2;
+      continue;
+    }
+    const openEnd = raw.indexOf(">", start + 3);
+    const closeStart = openEnd === -1 ? -1 : lower.indexOf("</a>", openEnd + 1);
+    if (openEnd === -1 || closeStart === -1) {
+      out += raw.slice(pos, start + 2);
+      pos = start + 2;
+      continue;
+    }
+    const openTag = raw.slice(start, openEnd + 1);
+    const inner = raw.slice(openEnd + 1, closeStart);
+    const hrefMatch = HTML_HREF_RE.exec(openTag);
+    const href = hrefMatch ? (hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? "") : "";
+    out += raw.slice(pos, start);
+    out += href ? `[${inner}](${href})` : inner;
+    pos = closeStart + 4;
+  }
+  return out;
+}
+
 /** Soft-clean extracted page text for human reading. */
 function prepareReadableText(raw: string): string {
   if (!raw) return "";
-  let t = raw
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, "")
-    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, "")
-    // Match img with single, double or unquoted attributes
-    .replace(/<img\s+[^>]*src=['"]?([^'"\s>]+)['"]?[^>]*alt=['"]?([^'">]*)['"]?[^>]*\/?>/gi, "![$2]($1)")
-    .replace(/<img\s+[^>]*alt=['"]?([^'">]*)['"]?[^>]*src=['"]?([^'"\s>]+)['"]?[^>]*\/?>/gi, "![$1]($2)")
-    .replace(/<img\s+[^>]*src=['"]?([^'"\s>]+)['"]?[^>]*\/?>/gi, "![]($1)")
-    // Match a with single, double or unquoted href
-    .replace(/<a\s+[^>]*href=['"]?([^'"\s>]+)['"]?[^>]*>(.*?)<\/a>/gi, "[$2]($1)");
+  let t = stripTagBlock(stripTagBlock(raw, "script"), "style");
+  // Linear single-tag scan for <img> (avoids nested [^>]* backtracking).
+  t = t.replace(/<img\b[^>]*>/gi, (tag) => {
+    const srcMatch = HTML_SRC_RE.exec(tag);
+    const src = srcMatch ? (srcMatch[1] ?? srcMatch[2] ?? srcMatch[3] ?? "") : "";
+    if (!src) return tag;
+    const altMatch = HTML_ALT_RE.exec(tag);
+    const alt = altMatch ? (altMatch[1] ?? altMatch[2] ?? altMatch[3] ?? "") : "";
+    return `![${alt}](${src})`;
+  });
+  t = convertHtmlAnchors(t);
   t = decodeHtmlEntities(t);
   // Strip known HTML tags while preserving text angle brackets (e.g. <3, ->, 1 < 2)
   t = t.replace(
@@ -52,36 +126,99 @@ function prepareReadableText(raw: string): string {
   return t;
 }
 
-/** Render inline markdown tokens (links, bold, italic, code, images). */
-function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[] {
-  if (!text) return [];
+function parseLinkDest(text: string, openParen: number): { dest: string; end: number } | null {
+  if (text[openParen] !== "(") return null;
+  let i = openParen + 1;
+  while (i < text.length && /\s/.test(text[i]!)) i++;
+  const destStart = i;
+  while (i < text.length && !/[\s)]/.test(text[i]!)) i++;
+  const dest = text.slice(destStart, i);
+  if (!dest) return null;
+  while (i < text.length && /\s/.test(text[i]!)) i++;
+  if (text[i] === '"' || text[i] === "'") {
+    const quote = text[i]!;
+    const titleEnd = text.indexOf(quote, i + 1);
+    if (titleEnd === -1) return null;
+    i = titleEnd + 1;
+    while (i < text.length && /\s/.test(text[i]!)) i++;
+  }
+  if (text[i] !== ")") return null;
+  return { dest, end: i + 1 };
+}
 
-  // Match: ![alt](url "title"), [text or ![img](...) ](url "title"), `code`, **bold**, *italic*, __bold__, _italic_
-  const pattern = /(!?\[(?:!\[(?:\\.|[^[\]])*\]\((?:\\.|[^()\s]+)(?:\s+["'][^"']*["'])?\)|\\.|[^[\]])*\]\((?:\\.|[^()\s]+)(?:\s+["'][^"']*["'])?\)|`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|__[^_]+__|_[^_]+_)/g;
+function parseMarkdownImageAt(
+  text: string,
+  start: number,
+): { alt: string; dest: string; end: number } | null {
+  if (text[start] !== "!" || text[start + 1] !== "[") return null;
+  const closeBracket = text.indexOf("]", start + 2);
+  if (closeBracket === -1) return null;
+  const parsed = parseLinkDest(text, closeBracket + 1);
+  if (!parsed) return null;
+  return { alt: text.slice(start + 2, closeBracket), dest: parsed.dest, end: parsed.end };
+}
+
+function parseMarkdownLinkAt(
+  text: string,
+  start: number,
+): { label: string; dest: string; end: number } | null {
+  if (text[start] !== "[") return null;
+  let i = start + 1;
+  while (i < text.length) {
+    const ch = text[i]!;
+    if (ch === "\\") {
+      i += 2;
+      continue;
+    }
+    if (ch === "!" && text[i + 1] === "[") {
+      const nestedImg = parseMarkdownImageAt(text, i);
+      if (nestedImg) {
+        i = nestedImg.end;
+        continue;
+      }
+      return null;
+    }
+    if (ch === "[") return null;
+    if (ch === "]") {
+      const parsed = parseLinkDest(text, i + 1);
+      if (!parsed) return null;
+      return { label: text.slice(start + 1, i), dest: parsed.dest, end: parsed.end };
+    }
+    i++;
+  }
+  return null;
+}
+
+/** Render inline markdown tokens (links, bold, italic, code, images) in linear time. */
+function renderInlineMarkdown(text: string, baseUrl?: string, depth = 0): React.ReactNode[] {
+  if (!text) return [];
+  if (depth > 4) return [text];
+
   const nodes: React.ReactNode[] = [];
-  let lastIndex = 0;
-  let match: RegExpExecArray | null;
+  const missingDelim = new Set<string>();
+  let plainStart = 0;
+  let i = 0;
   let keyIndex = 0;
 
-  while ((match = pattern.exec(text)) !== null) {
-    if (match.index > lastIndex) {
-      nodes.push(text.slice(lastIndex, match.index));
-    }
-    const token = match[0];
+  const flushPlain = (end: number) => {
+    if (end > plainStart) nodes.push(text.slice(plainStart, end));
+  };
 
-    if (token.startsWith("![")) {
-      // Image
-      const m = token.match(/^!\[([^\]]*)\]\(([^)\s]+)/);
-      if (m) {
-        const alt = m[1] || "";
-        const src = resolveMarkdownAssetUrl(m[2], baseUrl);
+  while (i < text.length) {
+    const ch = text[i]!;
+
+    if (ch === "!" && text[i + 1] === "[") {
+      const img = parseMarkdownImageAt(text, i);
+      if (img) {
+        flushPlain(i);
+        const src = resolveMarkdownAssetUrl(img.dest, baseUrl);
         if (src) {
           nodes.push(
             // eslint-disable-next-line @next/next/no-img-element
             <img
               key={`img-${keyIndex++}`}
               src={src}
-              alt={alt}
+              alt={img.alt}
               width={96}
               height={24}
               className="inline-block max-h-6 max-w-24 w-auto rounded object-contain align-middle mr-1.5 border border-[var(--hairline)]"
@@ -89,18 +226,23 @@ function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[]
               referrerPolicy="no-referrer"
             />
           );
-        } else if (alt) {
-          nodes.push(alt);
+        } else if (img.alt) {
+          nodes.push(img.alt);
         }
+        i = img.end;
+        plainStart = i;
+        continue;
       }
-    } else if (token.startsWith("[")) {
-      // Link (label may contain a nested ![alt](img))
-      const m = token.match(/^\[([\s\S]*)\]\(([^)\s]+)(?:\s+["'][^"']*["'])?\)$/);
-      if (m) {
-        const label = m[1]?.trim() || m[2];
-        const href = resolveMarkdownAssetUrl(m[2], baseUrl) || m[2];
-        const isSafe = /^https?:\/\//i.test(href) || /^\/(?!\/)/.test(href);
-        if (isSafe) {
+    }
+
+    if (ch === "[") {
+      const link = parseMarkdownLinkAt(text, i);
+      if (link) {
+        flushPlain(i);
+        const label = link.label.trim() || link.dest;
+        const href = resolveMarkdownAssetUrl(link.dest, baseUrl);
+        const isSafe = Boolean(href && /^https?:\/\//i.test(href) && !href.includes("\\"));
+        if (isSafe && href) {
           nodes.push(
             <a
               key={`link-${keyIndex++}`}
@@ -109,51 +251,74 @@ function renderInlineMarkdown(text: string, baseUrl?: string): React.ReactNode[]
               rel="noopener noreferrer"
               className="text-[var(--primary)] hover:opacity-80 hover:underline font-medium"
             >
-              {renderInlineMarkdown(label, baseUrl)}
+              {renderInlineMarkdown(label, baseUrl, depth + 1)}
             </a>
           );
         } else {
           nodes.push(label);
         }
+        i = link.end;
+        plainStart = i;
+        continue;
       }
-    } else if (token.startsWith("`") && token.endsWith("`")) {
-      nodes.push(
-        <code
-          key={`code-${keyIndex++}`}
-          className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[13px] text-[var(--ink)] border border-[var(--hairline)]"
-        >
-          {token.slice(1, -1)}
-        </code>
-      );
-    } else if (
-      (token.startsWith("**") && token.endsWith("**")) ||
-      (token.startsWith("__") && token.endsWith("__"))
-    ) {
-      // Bold
-      nodes.push(
-        <strong key={`b-${keyIndex++}`} className="font-semibold text-[var(--fg)]">
-          {token.slice(2, -2)}
-        </strong>
-      );
-    } else if (
-      (token.startsWith("*") && token.endsWith("*")) ||
-      (token.startsWith("_") && token.endsWith("_"))
-    ) {
-      // Italic
-      nodes.push(
-        <em key={`em-${keyIndex++}`} className="italic">
-          {token.slice(1, -1)}
-        </em>
-      );
     }
 
-    lastIndex = pattern.lastIndex;
+    if (ch === "`" && !missingDelim.has("`")) {
+      const end = text.indexOf("`", i + 1);
+      if (end > i + 1) {
+        flushPlain(i);
+        nodes.push(
+          <code
+            key={`code-${keyIndex++}`}
+            className="rounded bg-[var(--surface-2)] px-1.5 py-0.5 font-mono text-[13px] text-[var(--ink)] border border-[var(--hairline)]"
+          >
+            {text.slice(i + 1, end)}
+          </code>
+        );
+        i = end + 1;
+        plainStart = i;
+        continue;
+      }
+      if (end === -1) missingDelim.add("`");
+    }
+
+    const pair = text.slice(i, i + 2);
+    if ((pair === "**" || pair === "__") && !missingDelim.has(pair)) {
+      const end = text.indexOf(pair, i + 2);
+      if (end > i + 2) {
+        flushPlain(i);
+        nodes.push(
+          <strong key={`b-${keyIndex++}`} className="font-semibold text-[var(--fg)]">
+            {text.slice(i + 2, end)}
+          </strong>
+        );
+        i = end + 2;
+        plainStart = i;
+        continue;
+      }
+      if (end === -1) missingDelim.add(pair);
+    }
+
+    if ((ch === "*" || ch === "_") && !missingDelim.has(ch)) {
+      const end = text.indexOf(ch, i + 1);
+      if (end > i + 1) {
+        flushPlain(i);
+        nodes.push(
+          <em key={`em-${keyIndex++}`} className="italic">
+            {text.slice(i + 1, end)}
+          </em>
+        );
+        i = end + 1;
+        plainStart = i;
+        continue;
+      }
+      if (end === -1) missingDelim.add(ch);
+    }
+
+    i++;
   }
 
-  if (lastIndex < text.length) {
-    nodes.push(text.slice(lastIndex));
-  }
-
+  flushPlain(text.length);
   return nodes;
 }
 

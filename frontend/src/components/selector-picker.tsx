@@ -160,22 +160,19 @@ const TAG_ALLOWED_ATTRS: Record<string, Set<string>> = {
 
 const URL_ATTRS = new Set(["href", "src"]);
 
-/** Allow only http(s) and relative URLs; strip javascript:, data:, vbscript:, etc. */
+/** Allow only absolute http(s) URLs and same-document #fragments. */
 export function isSafePreviewUrl(raw: string): boolean {
 	const cleaned = raw.replace(/[\u0000-\u0020\u007f]+/g, "").trim();
 	if (!cleaned) return false;
-	if (cleaned.startsWith("//")) return false;
-	const schemeMatch = /^([a-zA-Z][a-zA-Z0-9+.-]*):/.exec(cleaned);
-	if (!schemeMatch) {
-		const colonIdx = cleaned.indexOf(":");
-		const delimIdx = cleaned.search(/[/?#]/);
-		if (colonIdx !== -1 && (delimIdx === -1 || colonIdx < delimIdx)) {
-			return false;
-		}
-		return true;
+	if (cleaned.includes("\\") || cleaned.startsWith("//")) return false;
+	if (cleaned.startsWith("#")) return true;
+	if (!/^https?:\/\//i.test(cleaned)) return false;
+	try {
+		const parsed = new URL(cleaned);
+		return parsed.protocol === "http:" || parsed.protocol === "https:";
+	} catch {
+		return false;
 	}
-	const scheme = schemeMatch[1].toLowerCase();
-	return scheme === "http" || scheme === "https";
 }
 
 function appendSanitizedChildren(
@@ -266,9 +263,9 @@ export function SelectorPicker({
 		onCloseRef.current = onClose;
 	}, [onClose]);
 
-	// Reset the picker whenever it opens (or the source URL changes). Adjusting
+	// Reset the picker whenever it opens (or the source URL, mode, or JS mode changes). Adjusting
 	// state during render avoids the cascading render an effect would cause.
-	const pickerKey = open ? initialUrl : null;
+	const pickerKey = open ? `${initialUrl}\0${mode}\0${initialJsRequired}` : null;
 	const [lastPickerKey, setLastPickerKey] = useState<string | null>(pickerKey);
 	if (pickerKey !== lastPickerKey) {
 		setLastPickerKey(pickerKey);
@@ -334,7 +331,14 @@ export function SelectorPicker({
 		shadow.textContent = "";
 		shadow.appendChild(styleEl);
 		shadow.appendChild(fragment);
+		const blockSubmit = (e: Event) => {
+			e.preventDefault();
+			e.stopPropagation();
+		};
+		// `submit` does not cross the shadow boundary (`composed: false`), so capture directly on shadowRoot.
+		shadow.addEventListener("submit", blockSubmit, true);
 		return () => {
+			shadow.removeEventListener("submit", blockSubmit, true);
 			hoveredRef.current = null;
 			shadowRootRef.current = null;
 		};
@@ -346,6 +350,7 @@ export function SelectorPicker({
 		const seqRef = loadSeqRef;
 		return () => {
 			seqRef.current += 1;
+			setLoading(false);
 		};
 	}, [open, url]);
 
@@ -515,6 +520,7 @@ export function SelectorPicker({
 								onMouseOver={onHover}
 								onMouseOut={clearHover}
 								onClickCapture={onPreviewInteract}
+								onAuxClickCapture={onPreviewInteract}
 								onSubmit={stopSubmit}
 								className="max-h-[45vh] overflow-auto rounded-[8px] border border-[var(--hairline)] bg-[var(--canvas)] p-4 text-[var(--ink)]"
 							/>
