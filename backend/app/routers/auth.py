@@ -93,7 +93,11 @@ def _verify_oauth_state(token: str) -> dict[str, str] | None:
 
 def _sign_in_error_redirect(settings: Settings, error_code: str) -> RedirectResponse:
     url = f"{settings.resolved_frontend_url}/sign-in?{urlencode({'error': error_code})}"
-    resp = RedirectResponse(url=url, status_code=302)
+    resp = RedirectResponse(
+        url=url,
+        status_code=302,
+        headers={"Cache-Control": "private, no-store"},
+    )
     resp.delete_cookie(
         key=_OAUTH_STATE_COOKIE,
         path="/api/v1/auth/github",
@@ -212,6 +216,7 @@ def github_login(
         return JSONResponse(
             status_code=503,
             content={"detail": "GitHub OAuth is not configured on this server"},
+            headers={"Cache-Control": "private, no-store"},
         )
 
     next_path = _safe_next_path(next)
@@ -230,7 +235,11 @@ def github_login(
             "code_challenge_method": "S256",
         }
     )
-    resp = RedirectResponse(url=f"{_GITHUB_AUTHORIZE_URL}?{query}", status_code=302)
+    resp = RedirectResponse(
+        url=f"{_GITHUB_AUTHORIZE_URL}?{query}",
+        status_code=302,
+        headers={"Cache-Control": "private, no-store"},
+    )
     resp.set_cookie(
         key=_OAUTH_STATE_COOKIE,
         value=state_cookie,
@@ -312,6 +321,7 @@ def github_callback(
     resp = RedirectResponse(
         url=f"{settings.resolved_frontend_url}{stored['next']}",
         status_code=302,
+        headers={"Cache-Control": "private, no-store"},
     )
     resp.delete_cookie(
         key=_OAUTH_STATE_COOKIE,
@@ -344,7 +354,10 @@ def logout(
         revoke_session_by_token(db, raw_token)
         db.commit()
 
-    resp = JSONResponse(content={"status": "ok"})
+    resp = JSONResponse(
+        content={"status": "ok"},
+        headers={"Cache-Control": "private, no-store"},
+    )
     resp.delete_cookie(
         key=settings.session_cookie_name,
         path="/",

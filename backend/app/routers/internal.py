@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import logging
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
 from pydantic import EmailStr
 from sqlalchemy import delete, select, update
 from sqlalchemy.orm import Session
@@ -18,9 +19,11 @@ from app.models import (
     WorkspaceMember,
 )
 from app.schemas import SeedResponse
+from app.services.audit import write_audit
 from app.services.retention import purge_expired_snapshots
 from app.services.sessions import evict_rate_limit_entries_for_user
 
+logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/v1", tags=["internal"])
 
 
@@ -36,7 +39,7 @@ def require_internal_token(x_internal_token: str | None = Header(default=None)) 
 )
 def seed_dev_workspace(
     email: EmailStr = "dev@example.com",  # type: ignore[assignment]
-    workspace_name: str = "Dev Workspace",
+    workspace_name: str = Query(default="Dev Workspace", max_length=255),
     db: Session = Depends(get_db),
 ) -> SeedResponse:
     settings = get_settings()
@@ -123,6 +126,22 @@ def relink_user(from_user_id: UUID, to_user_id: UUID, db: Session = Depends(get_
         )
         reassigned_keys = res.rowcount or 0  # type: ignore[attr-defined]
     db.execute(delete(UserSession).where(UserSession.user_id == source.id))
+    for ws_id in affected_workspace_ids:
+        write_audit(
+            db,
+            workspace_id=ws_id,
+            principal=None,
+            action="user.relinked",
+            resource_type="user",
+            resource_id=str(target.id),
+            meta={
+                "from_user_id": str(source.id),
+                "to_user_id": str(target.id),
+                "moved_memberships": moved,
+                "merged_memberships": merged,
+                "reassigned_api_keys": reassigned_keys,
+            },
+        )
     db.commit()
     evict_rate_limit_entries_for_user(source.id)
     return {
@@ -141,6 +160,14 @@ def internal_retention_purge(
     db: Session = Depends(get_db),
 ) -> dict:
     result = purge_expired_snapshots(db, workspace_id=workspace_id)
+    logger.info(
+        "internal_retention_purge workspace_id=%s snapshots_deleted=%d runs_deleted=%d objects_deleted=%d events_deleted=%d",
+        workspace_id,
+        result.snapshots_deleted,
+        result.runs_deleted,
+        result.objects_deleted,
+        result.events_deleted,
+    )
     return {
         "snapshots_deleted": result.snapshots_deleted,
         "runs_deleted": result.runs_deleted,

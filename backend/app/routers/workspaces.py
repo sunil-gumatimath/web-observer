@@ -85,7 +85,10 @@ def create_workspace(body: WorkspaceCreate, principal: HumanPrincipal, db: Db) -
             db.scalar(
                 select(func.count())
                 .select_from(WorkspaceMember)
-                .where(WorkspaceMember.user_id == principal.user.id)
+                .where(
+                    WorkspaceMember.user_id == principal.user.id,
+                    WorkspaceMember.role == "owner",
+                )
             )
             or 0
         )
@@ -197,6 +200,33 @@ def update_workspace(
                     detail="A workspace LLM model is required for custom provider bases",
                 )
 
+    if {"resend_api_key", "email_from"}.intersection(data):
+        clearing_resend_key = (
+            "resend_api_key" in data and not str(data.get("resend_api_key") or "").strip()
+        )
+        explicit_email_from = "email_from" in data and bool(
+            str(data.get("email_from") or "").strip()
+        )
+        if clearing_resend_key and explicit_email_from:
+            raise HTTPException(
+                status_code=422,
+                detail="A workspace Resend API key is required for a custom email_from override",
+            )
+        if clearing_resend_key:
+            # Clearing a BYO Resend key atomically clears its sender override.
+            data["email_from"] = None
+        supplied_resend_key = (
+            data.get("resend_api_key") if "resend_api_key" in data else workspace.resend_api_key
+        )
+        final_email_from = data.get("email_from", workspace.email_from)
+        has_resend_key = bool(supplied_resend_key and str(supplied_resend_key).strip())
+        has_email_from = bool(final_email_from and str(final_email_from).strip())
+        if has_email_from and not has_resend_key:
+            raise HTTPException(
+                status_code=422,
+                detail="A workspace Resend API key is required for a custom email_from override",
+            )
+
     for key, value in data.items():
         if key not in allowed:
             continue
@@ -214,10 +244,8 @@ def update_workspace(
             continue
         setattr(workspace, key, value)
     changed = sorted(data.keys())
-    db.commit()
-    db.refresh(workspace)
-    # Audit after commit so the log row commits with the change. Never log the
-    # secret values themselves — only which settings changed.
+    # write_audit flushes internally so workspace changes and the audit row
+    # commit atomically. Never log secret values — only which settings changed.
     write_audit(
         db,
         workspace_id=workspace_id,
@@ -228,6 +256,7 @@ def update_workspace(
         meta={"fields": changed},
     )
     db.commit()
+    db.refresh(workspace)
     return workspace
 
 

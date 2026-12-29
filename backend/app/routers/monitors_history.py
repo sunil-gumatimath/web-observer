@@ -607,7 +607,12 @@ def get_change(
     diff_screenshot_url: str | None = None
     if mode == "visual" and change.run_id is not None:
         diff_key = f"screenshots/{change.monitor_id}/{change.run_id}.diff.png"
-        if object_exists(diff_key):
+        try:
+            diff_exists = object_exists(diff_key)
+        except Exception:  # noqa: BLE001 - storage blip must not break change detail
+            logger.warning("change_diff_exists_check_failed key=%s", diff_key, exc_info=True)
+            diff_exists = False
+        if diff_exists:
             diff_screenshot_url = _resolve_screenshot_url(
                 change.monitor_id, change.run_id, diff_key
             )
@@ -916,10 +921,10 @@ def get_snapshot_raw(
     if snap is None or not snap.raw_object_key:
         raise HTTPException(status_code=404, detail="Snapshot raw content not found")
     data = get_bytes(snap.raw_object_key)
-    if not data:
+    if data is None:
         if snap.run_id and snap.content_type and "image" in snap.content_type:
             data = get_bytes(f"screenshots/{snap.monitor_id}/{snap.run_id}.png")
-        if not data:
+        if data is None:
             raise HTTPException(status_code=404, detail="Snapshot raw content missing from storage")
     return Response(
         content=data,
@@ -928,6 +933,7 @@ def get_snapshot_raw(
         # active content. Never let them run in the app origin: force a
         # download, block MIME sniffing, and sandbox the document.
         headers={
+            "Cache-Control": "private, no-store",
             "Content-Disposition": f'attachment; filename="snapshot-{snap.id}"',
             "Content-Security-Policy": "sandbox; default-src 'none'; base-uri 'none'",
             "X-Content-Type-Options": "nosniff",

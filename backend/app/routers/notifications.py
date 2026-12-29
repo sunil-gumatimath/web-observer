@@ -58,9 +58,8 @@ def _mask_channel_address(channel_type: str, address: str) -> str:
         parsed = urlparse(address)
         host = parsed.netloc
         scheme = parsed.scheme or "https"
-        tail = address[-4:] if len(address) >= 12 else ""
         if host:
-            return f"{scheme}://{host}/••••{tail}"
+            return f"{scheme}://{host}/••••"
     except ValueError:
         pass
     return "••••"
@@ -166,8 +165,9 @@ def create_notification_channel(
             enabled=body.enabled,
         )
         db.add(channel)
+        db.flush()
         audit_action = "notification_channel.created"
-        audit_id = None
+        audit_id = str(channel.id)
         audit_meta = {"type": body.type}
 
     write_audit(
@@ -297,6 +297,7 @@ def test_notification_channel(
     channel_id: UUID,
     db: Db,
     _workspace: AdminWs,
+    principal: AuthPrincipal = Depends(get_current_principal),
 ) -> dict:
     """Send a one-off test message to verify a channel works.
 
@@ -304,6 +305,7 @@ def test_notification_channel(
     path matches real delivery. Returns ok/detail rather than raising on a
     delivery failure, so the UI can show the exact error.
     """
+    from app.services.crypto import decrypt_secret
     from app.services.email import send_email
     from app.services.usage import (
         QuotaExceeded,
@@ -318,6 +320,7 @@ def test_notification_channel(
         raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     channel = _get_channel(db, workspace_id, channel_id)
+    actor = principal if isinstance(principal, AuthPrincipal) else None
 
     title = "[Web Observer] Test notification"
     body = (
@@ -325,37 +328,79 @@ def test_notification_channel(
         "If you can read this, your channel is configured correctly."
     )
 
+    ctype = (channel.type or "").lower()
+    masked_target = _mask_channel_address(ctype, channel.address)
+    error_result: dict | None = None
     try:
-        ctype = (channel.type or "email").lower()
         if ctype == "slack":
             _send_slack(channel.address, title, body)
         elif ctype == "discord":
             _send_discord(channel.address, title, body)
+        elif ctype == "email":
+            raw_ws_key = getattr(_workspace, "resend_api_key", None)
+            ws_api_key: str | None = None
+            ws_from: str | None = None
+            if raw_ws_key:
+                ws_api_key = decrypt_secret(raw_ws_key)
+                if ws_api_key is None:
+                    error_result = {
+                        "ok": False,
+                        "detail": "Stored Resend API key could not be decrypted",
+                    }
+                else:
+                    ws_from = getattr(_workspace, "email_from", None)
+            if error_result is None:
+                send_email(
+                    to=channel.address,
+                    subject=title,
+                    text=body,
+                    api_key=ws_api_key,
+                    from_addr_override=ws_from,
+                )
         else:
-            send_email(to=channel.address, subject=title, text=body)
+            error_result = {"ok": False, "detail": "Unsupported notification channel type"}
     except (SSRFError, ValueError) as exc:
         logger.warning("notification_test_rejected channel_id=%s error=%s", channel_id, exc)
-        return {"ok": False, "detail": "Invalid or blocked notification channel destination"}
+        error_result = {
+            "ok": False,
+            "detail": "Invalid or blocked notification channel destination",
+        }
     except httpx.HTTPStatusError as exc:
         logger.warning(
             "notification_test_http_error channel_id=%s status=%s",
             channel_id,
             exc.response.status_code,
         )
-        return {
+        error_result = {
             "ok": False,
             "detail": f"Upstream webhook returned HTTP {exc.response.status_code}",
         }
     except httpx.TimeoutException:
         logger.warning("notification_test_timeout channel_id=%s", channel_id)
-        return {"ok": False, "detail": "Notification delivery timed out"}
+        error_result = {"ok": False, "detail": "Notification delivery timed out"}
     except Exception as exc:  # noqa: BLE001
         logger.warning("notification_test_failed channel_id=%s exc=%r", channel_id, exc)
-        return {"ok": False, "detail": f"Notification delivery failed ({type(exc).__name__})"}
+        error_result = {
+            "ok": False,
+            "detail": f"Notification delivery failed ({type(exc).__name__})",
+        }
 
     try:
-        increment_notifications(db, workspace_id)
+        write_audit(
+            db,
+            workspace_id=workspace_id,
+            principal=actor,
+            action="notification_channel.tested",
+            resource_type="notification_channel",
+            resource_id=str(channel_id),
+            meta={"type": ctype, "target": masked_target, "ok": error_result is None},
+        )
+        if error_result is None:
+            increment_notifications(db, workspace_id)
         db.commit()
     except Exception:  # noqa: BLE001 - message already sent; don't report delivery failure
         db.rollback()
+
+    if error_result is not None:
+        return error_result
     return {"ok": True, "detail": f"Test {ctype} message sent to {channel.address}"}

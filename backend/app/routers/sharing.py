@@ -94,7 +94,9 @@ def create_share_link(
     db: Db,
     principal: Principal,
     workspace: AdminWs,
+    response: Response,
 ) -> ShareLinkOut:
+    response.headers["Cache-Control"] = "private, no-store"
     monitor = db.scalar(
         select(Monitor)
         .where(Monitor.id == monitor_id, Monitor.workspace_id == workspace_id)
@@ -245,7 +247,8 @@ def _is_expired(
 
 @router.get("/public/share/{token}", response_model=PublicShareOut)
 @limiter.limit("30/minute")
-def get_public_share(request: Request, token: str, db: Db) -> PublicShareOut:
+def get_public_share(request: Request, token: str, response: Response, db: Db) -> PublicShareOut:
+    response.headers["Cache-Control"] = "private, no-store"
     # Dual-verify: match new HMAC-scheme rows and legacy unsalted rows so
     # old links keep working; new links are issued with the HMAC scheme only.
     row = db.scalar(select(ShareLink).where(ShareLink.token_hash.in_(candidate_hashes(token))))
@@ -301,7 +304,9 @@ def create_invite(
     db: Db,
     principal: HumanPrincipal,
     workspace: AdminWs,
+    response: Response,
 ) -> WorkspaceInviteOut:
+    response.headers["Cache-Control"] = "private, no-store"
     # Owners are never grantable via an admin-minted invite: an admin could
     # create an owner invite and redeem it themselves (self-promotion),
     # bypassing the owner-only member-management endpoints. Role *transfers* to
@@ -413,7 +418,8 @@ def revoke_invite(
 
 @router.get("/invites/{token}/preview")
 @limiter.limit("30/minute")
-def preview_invite(request: Request, token: str, db: Db) -> dict:
+def preview_invite(request: Request, token: str, response: Response, db: Db) -> dict:
+    response.headers["Cache-Control"] = "private, no-store"
     row = db.scalar(
         select(WorkspaceInvite).where(WorkspaceInvite.token_hash.in_(candidate_hashes(token)))
     )
@@ -532,6 +538,15 @@ def redeem_invite(
             role=row.role,
         )
     )
+    write_audit(
+        db,
+        workspace_id=row.workspace_id,
+        principal=principal,
+        action="invite.redeemed",
+        resource_type="workspace",
+        resource_id=str(row.workspace_id),
+        meta={"role": row.role},
+    )
     db.commit()
     return _redeem_result(db, row.workspace_id, row.role, workspace=workspace)
 
@@ -552,7 +567,7 @@ def _share_token_allows_screenshot(
     if not callable(scalar_fn):
         return False
     parts = object_key.split("/")
-    if len(parts) < 3:
+    if len(parts) != 3:
         return False
     try:
         monitor_id = uuid.UUID(parts[1])
@@ -570,7 +585,7 @@ def _share_token_allows_screenshot(
     # Never expose .diff.png or noise/unrelated run screenshots via a share token.
     if object_key.endswith(".diff.png"):
         return False
-    if len(parts) >= 3 and parts[2].endswith(".png"):
+    if parts[2].endswith(".png"):
         run_stem = parts[2][:-4]
         try:
             run_id = uuid.UUID(run_stem)
@@ -780,8 +795,10 @@ def get_public_brand_asset(
     if is_public_brand:
         headers["ETag"] = etag
         if_none_match = request.headers.get("if-none-match")
-        if if_none_match and etag in if_none_match:
-            return Response(status_code=304, headers=headers)
+        if if_none_match:
+            tokens = [tok.strip().removeprefix("W/").strip() for tok in if_none_match.split(",")]
+            if "*" in tokens or etag in tokens:
+                return Response(status_code=304, headers=headers)
 
     return Response(
         content=data,

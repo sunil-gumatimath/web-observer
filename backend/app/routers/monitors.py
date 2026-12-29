@@ -310,8 +310,7 @@ def create_monitor(
             # so the scheduler cannot claim a duplicate initial run in flight.
             monitor.next_run_at = now + timedelta(minutes=monitor.schedule_interval_minutes)
 
-    db.commit()
-    db.refresh(monitor)
+    db.flush()
     write_audit(
         db,
         workspace_id=workspace_id,
@@ -322,6 +321,7 @@ def create_monitor(
         meta={"name": monitor.name, "url": monitor.url},
     )
     db.commit()
+    db.refresh(monitor)
 
     # Brand-aware dashboard: best-effort auto-populate logo/title/description/hero
     # from the page's HTML meta (og:title, og:description, og:image, favicon).
@@ -352,18 +352,18 @@ def create_monitor(
 
 
 class SitemapDiscoverIn(BaseModel):
-    url: str
+    url: str = Field(max_length=2048)
     max_urls: int = Field(default=200, ge=1, le=200)
 
 
 class SitemapCreateIn(_MonitorRuleMixin, BaseModel):
-    url: str
+    url: str = Field(max_length=2048)
     # Bounded: each URL becomes a monitor row, so one request cannot create an
     # unbounded batch (individual monitors still count against plan quotas).
     urls: list[str] = Field(min_length=1, max_length=200)
     mode: str = "page_content"
-    css_selector: str | None = None
-    schedule_interval_minutes: int = Field(default=60, ge=1)
+    css_selector: str | None = Field(default=None, max_length=300)
+    schedule_interval_minutes: int = Field(default=60, ge=1, le=525_600)
     js_required: bool = False
     ignore_selectors: list[str] | None = None
     ignore_regexes: list[str] | None = None
@@ -413,6 +413,7 @@ def create_from_sitemap(
     workspace_id: UUID,
     body: SitemapCreateIn,
     db: Db,
+    principal: Principal,
     _workspace: MemberWs,
 ) -> dict:
     """Create monitors for a selected subset of sitemap-discovered URLs.
@@ -438,6 +439,18 @@ def create_from_sitemap(
     ]
 
     result = import_monitors(db, _workspace, rows)
+    write_audit(
+        db,
+        workspace_id=workspace_id,
+        principal=principal,
+        action="monitors.import_sitemap",
+        resource_type="monitor",
+        meta={
+            "created": len(result.created),
+            "skipped": len(result.skipped),
+            "errors": len(result.errors),
+        },
+    )
     db.commit()
     # No per-row Chromium capture for bulk creates; the monitor page captures
     # a screenshot on demand when a site has no usable brand image.
@@ -481,7 +494,7 @@ def monitor_brand_info(
 
 
 class SelectorPreviewIn(BaseModel):
-    url: str
+    url: str = Field(max_length=2048)
     js_required: bool = False
 
 
@@ -544,25 +557,56 @@ def enrich_monitor_brand(
 ) -> Monitor:
     """Discover and re-host brand assets (logo/hero/title/description) for a monitor."""
     monitor = _get_monitor(db, workspace_id, monitor_id)
-    meta = fetch_brand_info(monitor.url, backfill_homepage=True)
-    # Lock the row after the fetch so a brand backfill that committed meanwhile
-    # is the "previous" dict this refresh replaces; uploads use per-write keys,
-    # so cleanup has to compare against the dict that is actually current.
-    db.refresh(monitor, with_for_update=True)
-    previous_brand = dict(getattr(monitor, "brand", None) or {})
+    initial_url = monitor.url
+    initial_brand = dict(getattr(monitor, "brand", None) or {})
+    meta = fetch_brand_info(initial_url, backfill_homepage=True)
+    # Download and upload brand assets before taking the row lock so up to
+    # 60s of outbound I/O never holds a Postgres FOR UPDATE lock.
     brand = store_brand_assets(monitor, meta)
+    # Re-query with FOR UPDATE rather than db.refresh so a concurrent delete
+    # returns 404 (cleaning up our uploads) instead of raising InvalidRequestError.
+    locked = db.scalar(
+        select(Monitor)
+        .where(Monitor.id == monitor_id, Monitor.workspace_id == workspace_id)
+        .with_for_update()
+    )
+    if locked is None:
+        delete_superseded_brand_assets(brand, initial_brand)
+        raise HTTPException(status_code=404, detail="Monitor not found")
+    if locked.url != initial_url:
+        delete_superseded_brand_assets(brand, initial_brand)
+        raise HTTPException(
+            status_code=409,
+            detail="Monitor URL changed while refreshing brand assets; retry.",
+        )
+    previous_brand = dict(getattr(locked, "brand", None) or {})
+    for preview_key in ("preview_path", "preview_at"):
+        if (
+            brand.get(preview_key) == initial_brand.get(preview_key)
+            and previous_brand.get(preview_key)
+            and previous_brand.get(preview_key) != initial_brand.get(preview_key)
+        ):
+            brand[preview_key] = previous_brand[preview_key]
+    for path_key, url_key in (("logo_path", "logo_url"), ("hero_path", "hero_url")):
+        if (
+            brand.get(path_key) == initial_brand.get(path_key)
+            and previous_brand.get(path_key)
+            and previous_brand.get(path_key) != initial_brand.get(path_key)
+        ):
+            brand[path_key] = previous_brand[path_key]
+            brand[url_key] = previous_brand.get(url_key)
     try:
-        monitor.brand = brand
+        locked.brand = brand
         db.commit()
     except Exception:
         db.rollback()
         delete_superseded_brand_assets(brand, previous_brand)
         raise
     delete_superseded_brand_assets(previous_brand, brand)
-    db.refresh(monitor)
+    db.refresh(locked)
     # Explicit user refresh: bypass the cooldown (the route is rate-limited).
-    _enqueue_live_preview(monitor.id, force=True)
-    return monitor
+    _enqueue_live_preview(locked.id, force=True)
+    return locked
 
 
 # Minimum seconds between live-preview captures for one monitor. Each capture
@@ -670,8 +714,16 @@ def update_monitor(
         "ignore_selectors",
         "ignore_regexes",
     }
-    bumps_config = bool(config_fields & data.keys())
-    # alert_config changes do not bump config_version (thresholds don't affect baseline)
+    # Snapshot config fields before mutating so config_version only bumps when
+    # a value actually changes (alert_config thresholds don't affect baseline).
+    prev_config = {
+        field: getattr(monitor, field, None)
+        for field in config_fields
+        if field != "request_headers"
+    }
+    prev_headers = (
+        monitor.get_request_headers() if hasattr(monitor, "get_request_headers") else None
+    )
 
     # Effective mode after this PATCH (body.mode may be absent from the payload).
     effective_mode = data.get("mode") or monitor.mode
@@ -736,7 +788,10 @@ def update_monitor(
     ):
         monitor.set_request_headers(None)
 
-    if getattr(monitor, "http_method", "GET") == "GET":
+    explicit_request_body = (
+        "request_body" in data and data["request_body"] is not None and data["request_body"] != ""
+    )
+    if getattr(monitor, "http_method", "GET") == "GET" and not explicit_request_body:
         monitor.request_body = None
 
     if url_changed:
@@ -747,8 +802,6 @@ def update_monitor(
         monitor.consecutive_unchanged = 0
 
     new_track_stock = bool((getattr(monitor, "alert_config", None) or {}).get("track_stock"))
-    if prev_track_stock != new_track_stock:
-        bumps_config = True
 
     # --- merged-state validation -------------------------------------------
     # The schema validators only see the payload; these checks see the state
@@ -799,6 +852,12 @@ def update_monitor(
         db.rollback()
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    bumps_config = (
+        prev_track_stock != new_track_stock
+        or (prev_headers or None) != (effective_headers or None)
+        or any(prev_config[field] != getattr(monitor, field, None) for field in prev_config)
+    )
+
     if bumps_config:
         monitor.config_version += 1
         db.add(
@@ -816,15 +875,7 @@ def update_monitor(
     if "enabled" in data and data["enabled"] and not prev_enabled:
         monitor.next_run_at = datetime.now(UTC) + timedelta(seconds=5)
 
-    db.commit()
-    db.refresh(monitor)
-    for obj_key in old_brand_keys:
-        try:
-            delete_object(obj_key)
-        except StorageError as exc:
-            logger.debug("brand_asset_delete_failed key=%s error=%s", obj_key, exc)
-    if url_changed:
-        enqueue_brand_enrichment_for([str(monitor.id)])
+    # write_audit flushes internally so the update and audit row commit together.
     write_audit(
         db,
         workspace_id=workspace_id,
@@ -838,6 +889,14 @@ def update_monitor(
         },
     )
     db.commit()
+    db.refresh(monitor)
+    for obj_key in old_brand_keys:
+        try:
+            delete_object(obj_key)
+        except StorageError as exc:
+            logger.debug("brand_asset_delete_failed key=%s error=%s", obj_key, exc)
+    if url_changed:
+        enqueue_brand_enrichment_for([str(monitor.id)])
     return monitor
 
 
@@ -1179,6 +1238,8 @@ def manual_run(
         )
         if active is not None:
             age_ref = active.started_at or active.queued_at or active.created_at or now
+            if age_ref.tzinfo is None:
+                age_ref = age_ref.replace(tzinfo=UTC)
             age = now - age_ref
             # Lost queue message after worker restart: re-enqueue the same run.
             if active.status == RunStatus.QUEUED.value and age >= timedelta(seconds=90):
