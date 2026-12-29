@@ -104,8 +104,7 @@ reported as a set diff, so re-ordering the sitemap is not a change.
 Scans the page for the first price-like token and normalizes it
 (`$19.99` → `USD 19.99`). Reports the price and currency when either changes.
 
-- Defaults to a **daily** schedule, price pages rarely move faster than that
-  and each browser check burns quota.
+- Defaults to a **daily** schedule when created via the **Product price** starter template — price pages rarely move faster than that and each browser check burns quota.
 - Use the optional CSS selector to scope the price search
   (e.g. `#price, .product-price`) and **Ignore selectors** to drop noisy
   cross-sell blocks. Both are honoured locally first, and the optional

@@ -27,8 +27,6 @@ services:
     image: web-observer:local
     container_name: web-observer
     env_file:
-      - path: ./frontend/.env.local
-        required: false
       - path: ./backend/.env
         required: false
     environment:

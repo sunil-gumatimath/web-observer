@@ -79,6 +79,8 @@ export default {
           ? Math.min(directiveTtl, defaultTtl)
           : defaultTtl;
       if (effectiveTtl <= 0) return res;
+      // fetch() responses have immutable headers in Workers; construct a fresh
+      // Response around the cloned body so Cache-Control can be rewritten.
       const cacheRes = new Response(res.clone().body, res);
       cacheRes.headers.set(
         "Cache-Control",

@@ -167,3 +167,119 @@ test("honors s-maxage=0 and bypasses cache for /_next/static query strings", asy
   );
   assert.equal(stored.length, 0);
 });
+
+test("returns cached response on hit without calling origin fetch", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalCaches = globalThis.caches;
+  let fetchCalls = 0;
+  let matchCalls = 0;
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    return new Response("origin");
+  };
+  globalThis.caches = {
+    default: {
+      match: async () => {
+        matchCalls += 1;
+        return new Response("cached", { headers: { "X-Cache": "HIT" } });
+      },
+      put: async () => {
+        throw new Error("should not put on cache hit");
+      },
+    },
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.caches = originalCaches;
+  });
+
+  const response = await worker.fetch(
+    makeRequest("/share/id"),
+    { CACHE_HOST: "public.example" },
+    { waitUntil: () => {} },
+  );
+  assert.equal(matchCalls, 1);
+  assert.equal(fetchCalls, 0);
+  assert.equal(response.headers.get("x-cache"), "HIT");
+  assert.equal(await response.text(), "cached");
+});
+
+test("bypasses cache for non-GET requests", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalCaches = globalThis.caches;
+  let fetchCalls = 0;
+  let matchCalls = 0;
+  let putCalls = 0;
+  globalThis.fetch = async (request) => {
+    fetchCalls += 1;
+    return new Response(request.method);
+  };
+  globalThis.caches = {
+    default: {
+      match: async () => {
+        matchCalls += 1;
+        return undefined;
+      },
+      put: async () => {
+        putCalls += 1;
+      },
+    },
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.caches = originalCaches;
+  });
+
+  for (const method of ["POST", "HEAD"]) {
+    const req = new Request("https://public.example/share/id", { method });
+    const response = await worker.fetch(
+      req,
+      { CACHE_HOST: "public.example" },
+      { waitUntil: () => {} },
+    );
+    assert.equal(response.status, 200);
+  }
+  assert.equal(fetchCalls, 2);
+  assert.equal(matchCalls, 0);
+  assert.equal(putCalls, 0);
+});
+
+test("handles origin responses with immutable headers", async (t) => {
+  const originalFetch = globalThis.fetch;
+  const originalCaches = globalThis.caches;
+  const stored = [];
+  globalThis.fetch = async () => {
+    const res = new Response("immutable body", {
+      status: 200,
+      headers: { "content-type": "text/html" },
+    });
+    res.headers.set = () => {
+      throw new TypeError("Can't modify immutable headers.");
+    };
+    return res;
+  };
+  globalThis.caches = {
+    default: {
+      match: async () => undefined,
+      put: async (_req, res) => {
+        stored.push(res);
+      },
+    },
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+    globalThis.caches = originalCaches;
+  });
+
+  const pending = [];
+  const response = await worker.fetch(
+    makeRequest("/share/immutable"),
+    { CACHE_HOST: "public.example" },
+    { waitUntil: (p) => pending.push(p) },
+  );
+  await Promise.all(pending);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), "immutable body");
+  assert.equal(stored.length, 1);
+  assert.equal(stored[0].headers.get("cache-control"), "public, max-age=300");
+});

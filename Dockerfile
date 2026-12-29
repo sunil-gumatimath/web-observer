@@ -107,7 +107,7 @@ COPY --chown=app:app --from=frontend-build /app/package.json ./package.json
 COPY --chown=app:app --from=frontend-build /app/next.config.ts ./next.config.ts
 
 # Supervision
-COPY docker/supervisord.conf /etc/supervisor/conf.d/web-observer.conf
+COPY docker/supervisord.conf /etc/supervisor/web-observer.conf
 COPY docker/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/wait-for-redis.sh /usr/local/bin/wait-for-redis.sh
 RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh /usr/local/bin/wait-for-redis.sh \

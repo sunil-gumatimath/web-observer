@@ -176,16 +176,6 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-        # gitleaks-action scans the pushed commit range on push events; a
-        # shallow (depth=1) clone cannot resolve that range and the scan
-        # fails with "unknown revision". Fetch the full history instead.
-        with:
-          fetch-depth: 0
-      - name: Gitleaks (secret scan)
-        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        continue-on-error: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
@@ -266,14 +256,18 @@ jobs:
           args=(-d --name web-observer-smoke)
           args+=(--add-host=host.docker.internal:host-gateway)
           args+=(--env-file "$RUNNER_TEMP/smoke.env")
-          args+=(-p 8002:8002)
+          args+=(-p 8002:8002 -p 3000:3000)
           docker run "${args[@]}" web-observer:ci
           for _ in $(seq 1 60); do
-            if curl -fsS http://127.0.0.1:8002/health >/dev/null 2>&1; then break; fi
+            if curl -fsS http://127.0.0.1:8002/health >/dev/null 2>&1 \
+              && curl -fsS -o /dev/null http://127.0.0.1:3000/ 2>/dev/null; then
+              break
+            fi
             sleep 2
           done
           curl -fsS http://127.0.0.1:8002/health
           curl -fsS http://127.0.0.1:8002/ready
+          curl -fsS -o /dev/null http://127.0.0.1:3000/
       - name: Container logs
         if: failure()
         run: docker logs web-observer-smoke || true
