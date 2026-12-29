@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import AlertsPage from "./page";
 
 const mocks = vi.hoisted(() => ({
@@ -82,7 +82,51 @@ vi.mock("next/link", () => ({
   ),
 }));
 
+const DEFAULT_CHANGE_DETAIL = {
+  id: "noise-1",
+  workspace_id: "ws-1",
+  monitor_id: "mon-1",
+  run_id: "run-1",
+  previous_snapshot_id: null,
+  new_snapshot_id: "snap-2",
+  previous_hash: "h1",
+  new_hash: "h2",
+  diff_summary: "noise diff",
+  ai_summary: "[AI triage] Ignored\nFooter date updated",
+  change_category: "other",
+  title: null,
+  impact: "low",
+  confidence: 0.9,
+  is_noise: true,
+  is_read: false,
+  created_at: "2026-12-07T00:00:00Z",
+  diff: "--- a\n+++ b\n@@ -1 +1 @@\n-old\n+new",
+  previous_text: "old",
+  new_text: "new",
+  mode: "page_content",
+  screenshot_url: null,
+  previous_screenshot_url: null,
+  diff_screenshot_url: null,
+};
+
+beforeEach(() => {
+  mocks.readCache.mockImplementation((key: string) => {
+    if (key === "activeWorkspaceId") return { data: "ws-1" };
+    if (key === "activeWorkspaceUid") return { data: null };
+    if (key === "alerts:ws-1:unread:100") return { data: [], updatedAt: "2026-12-01T00:00:00Z" };
+    return undefined;
+  });
+  mocks.fetchCached.mockImplementation(async (key: string) => {
+    if (key === "alertsSummary:ws-1") return { total: 0, unread: 0, noise: 0 };
+    return [];
+  });
+  mocks.ensureWorkspace.mockResolvedValue("ws-1");
+  mocks.markChangeRead.mockResolvedValue({});
+  mocks.getChange.mockResolvedValue(DEFAULT_CHANGE_DETAIL);
+});
+
 afterEach(() => {
+  window.history.replaceState({}, "", "/");
   cleanup();
   vi.clearAllMocks();
 });

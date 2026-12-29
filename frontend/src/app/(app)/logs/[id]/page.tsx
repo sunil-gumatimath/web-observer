@@ -14,7 +14,7 @@ import {
 	SectionTitle,
 	Spinner,
 } from "@/components/ui";
-import { GithubDiff } from "@/components/github-diff";
+import { ChangeDiffViewer } from "@/components/change-diff-viewer";
 import { api } from "@/lib/api";
 import type { ChangeEventDetail, Monitor, MonitorRunLog } from "@/lib/types";
 import { ensureWorkspace } from "@/lib/workspace";
@@ -55,6 +55,10 @@ export default function RunLogDetailPage() {
 	usePageTitle("Run log");
 
 	const params = useParams<{ id: string }>();
+	return <RunLogDetailInner key={params.id} runId={params.id} />;
+}
+
+function RunLogDetailInner({ runId }: { runId: string }) {
 	const [run, setRun] = useState<MonitorRunLog | null>(null);
 	const [monitor, setMonitor] = useState<Monitor | null>(null);
 	const [change, setChange] = useState<ChangeEventDetail | null>(null);
@@ -70,7 +74,7 @@ export default function RunLogDetailPage() {
 			setError(null);
 			try {
 				const ws = await ensureWorkspace();
-				const detail = await api.getRun(ws, params.id);
+				const detail = await api.getRun(ws, runId);
 				if (cancelled) return;
 				setRun(detail);
 				// Fetch monitor context immediately alongside change details instead of
@@ -103,7 +107,7 @@ export default function RunLogDetailPage() {
 		return () => {
 			cancelled = true;
 		};
-	}, [params.id, reloadNonce]);
+	}, [runId, reloadNonce]);
 
 	if (loading) {
 		return (
@@ -254,11 +258,18 @@ export default function RunLogDetailPage() {
 											</div>
 										);
 									})() : null}
-									<GithubDiff
-										before={change.previous_text}
-										after={change.new_text}
-										unifiedDiff={change.diff}
-										baseUrl={monitor?.url}
+									<ChangeDiffViewer
+										mode={monitor?.mode ?? change.mode}
+										monitorId={change.monitor_id}
+										monitorUrl={monitor?.url}
+										previousText={change.previous_text}
+										newText={change.new_text}
+										diff={change.diff}
+										runId={change.run_id}
+										previousRunId={change.previous_run_id}
+										screenshotUrl={change.screenshot_url}
+										previousScreenshotUrl={change.previous_screenshot_url}
+										diffScreenshotUrl={change.diff_screenshot_url}
 									/>
 								</div>
 							) : (

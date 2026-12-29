@@ -63,10 +63,10 @@
   --warning: var(--warn);
   --danger: #ef4444;
 
-  /* Font variables */
-  --font-display: "Linear Display", "SF Pro Display", var(--font-body), -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-body: var(--font-body), "Linear Text", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-  --font-mono: var(--font-mono), "Linear Mono", "JetBrains Mono", ui-monospace, monospace;
+  /* Font variables (next/font overrides these on <body>) */
+  --font-display: "Linear Display", "SF Pro Display", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-body: "Linear Text", "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --font-mono: "Linear Mono", "JetBrains Mono", ui-monospace, monospace;
 
   /* Type Scale */
   --text-xs: 12px;

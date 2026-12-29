@@ -50,6 +50,7 @@ import {
 } from "@/lib/use-monitor-brand-lookup";
 import type { Monitor, MonitorMode, Usage } from "@/lib/types";
 import { ensureWorkspace } from "@/lib/workspace";
+import { keysForMode } from "@/lib/thresholds";
 import { fetchCached, invalidateCachePrefix } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
@@ -59,11 +60,23 @@ const SelectorPicker = dynamic(
 	{ ssr: false },
 );
 
+function canonicalConfig(cfg: Record<string, unknown> | null): string {
+	if (!cfg) return "{}";
+	const sorted: Record<string, unknown> = {};
+	for (const k of Object.keys(cfg).sort()) {
+		sorted[k] = cfg[k];
+	}
+	return JSON.stringify(sorted);
+}
+
 export default function EditMonitorPage() {
 	usePageTitle("Edit monitor");
 	const params = useParams<{ id: string }>();
+	return <EditMonitorInner key={params.id} monitorId={params.id} />;
+}
+
+function EditMonitorInner({ monitorId }: { monitorId: string }) {
 	const router = useRouter();
-	const monitorId = params.id;
 
 	const [workspaceId, setWorkspaceId] = useState<string | null>(null);
 	const [usage, setUsage] = useState<Usage | null>(null);
@@ -164,6 +177,15 @@ export default function EditMonitorPage() {
 			!saving &&
 			(name.trim() !== monitor.name ||
 				url.trim() !== monitor.url ||
+				mode !== ((monitor.mode as MonitorMode) || "page_content") ||
+				intervalRaw !== String(monitor.schedule_interval_minutes) ||
+				jsRequired !== Boolean(monitor.js_required) ||
+				screenshotsEnabled !== Boolean(monitor.screenshots_enabled) ||
+				tagsRaw !== formatTagsInput(monitor.tags) ||
+				watchNote !== (monitor.watch_note ?? "") ||
+				semanticTrigger !== (monitor.semantic_trigger ?? "") ||
+				canonicalConfig(alertConfig) !==
+					canonicalConfig((monitor.alert_config as Record<string, unknown> | null) ?? null) ||
 				(cssSelector ?? "") !== (monitor.css_selector ?? "") ||
 				waitSelector.trim() !== (monitor.wait_selector ?? "") ||
 				httpMethod !== (monitor.http_method === "POST" ? "POST" : "GET") ||
@@ -274,12 +296,21 @@ export default function EditMonitorPage() {
 						onChange={(m) => {
 							if (selectorLabel(m) !== selectorLabel(mode)) setCssSelector(null);
 							setMode(m);
+							setAlertConfig((prev) => {
+								if (!prev) return null;
+								const allowed = new Set<string>(keysForMode(m));
+								const entries = Object.entries(prev).filter(([k]) => allowed.has(k));
+								return entries.length > 0 ? Object.fromEntries(entries) : null;
+							});
 							if (m === "security_scan") {
 								setIntervalRaw(String(Math.max(1440, minInterval)));
 							}
 							if (m === "visual") {
 								setJsRequired(true);
 								setScreenshotsEnabled(true);
+							} else if (mode === "visual") {
+								setJsRequired(false);
+								setScreenshotsEnabled(false);
 							}
 							if (!needsJs(m)) setJsRequired(false);
 						}}

@@ -2,7 +2,7 @@ import Link from "next/link";
 import type { ReactNode } from "react";
 import { Card, PageHeader } from "@/components/ui";
 
-export const metadata = { title: "Documentation · Web Observer" };
+export const metadata = { title: "Documentation" };
 
 const toc = [
   { id: "what-it-is", label: "What it is" },

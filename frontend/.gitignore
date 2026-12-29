@@ -40,9 +40,5 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# next-env
-
-.vercel
-.env*
 # Keep the committed example; .env.local and other .env* stay ignored.
 !.env.example

@@ -37,7 +37,7 @@ export default function HomePage() {
       {/* Top Nav: 56px height, #010102 background, hairline border */}
       <header className="sticky top-0 z-40 h-14 border-b border-[#23252a] bg-[#010102]/95 backdrop-blur-md">
         <div className="mx-auto flex h-full max-w-6xl items-center justify-between gap-2 px-4 sm:px-6">
-          <Link href="/dashboard" className="flex shrink-0 items-center gap-2.5" aria-label="Web Observer dashboard">
+          <Link href="/" className="flex shrink-0 items-center gap-2.5" aria-label="Web Observer home">
             <Logo iconSize={30} responsiveWordmark />
           </Link>
           <div className="flex items-center gap-1.5 sm:gap-2">

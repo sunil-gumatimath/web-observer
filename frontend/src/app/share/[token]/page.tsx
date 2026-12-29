@@ -51,7 +51,11 @@ export default function PublicSharePage() {
   }, [token]);
 
   const data = state.token === token ? state.data : null;
-  const error = state.token === token ? state.error : null;
+  const error = !token
+    ? "This share link is invalid, expired, or has been revoked."
+    : state.token === token
+      ? state.error
+      : null;
 
   if (error) {
     return (
@@ -80,6 +84,8 @@ export default function PublicSharePage() {
     sanitizeExternalBrandUrl(brand?.hero_url),
   ];
   const hostname = brandHostname(data.monitor.url);
+  const trimmedUrl = data.monitor.url.trim();
+  const safeMonitorUrl = /^https?:\/\//i.test(trimmedUrl) ? trimmedUrl : null;
 
   return (
     <main id="main-content" className="mx-auto max-w-3xl px-4 py-10">
@@ -112,9 +118,9 @@ export default function PublicSharePage() {
             <h1 className="truncate text-xl font-semibold tracking-tight text-[var(--fg)]">
               {brand?.title || data.monitor.name}
             </h1>
-            {/^https?:\/\//i.test(data.monitor.url.trim()) ? (
+            {safeMonitorUrl ? (
               <a
-                href={data.monitor.url}
+                href={safeMonitorUrl}
                 target="_blank"
                 rel="noreferrer"
                 className="mt-1 inline-block max-w-full truncate font-mono text-xs text-[var(--ink-subtle)] hover:text-[var(--primary)]"

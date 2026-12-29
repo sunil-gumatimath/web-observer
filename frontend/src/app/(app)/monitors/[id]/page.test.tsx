@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import MonitorDetailPage from "./page";
 
 const mocks = vi.hoisted(() => ({
@@ -33,9 +33,11 @@ vi.mock("@/lib/workspace", () => ({
 vi.mock("@/lib/api", () => ({
 	ApiError: class ApiError extends Error {
 		status: number;
-		constructor(message: string, status: number) {
+		body: unknown;
+		constructor(status: number, message: string, body: unknown = null) {
 			super(message);
 			this.status = status;
+			this.body = body;
 		}
 	},
 	brandAssetUrl: (p?: string | null) => (p ? `/api/assets/${p}` : null),
@@ -73,6 +75,19 @@ const BASE_MONITOR = {
 };
 
 describe("MonitorDetailPage (#117, #118)", () => {
+	beforeEach(() => {
+		mocks.ensureWorkspace.mockResolvedValue("ws-1");
+		mocks.listRuns.mockResolvedValue([]);
+		mocks.listChanges.mockResolvedValue([]);
+		mocks.listShareLinks.mockResolvedValue([]);
+		mocks.getSnapshot.mockResolvedValue(null);
+		mocks.revokeShareLink.mockResolvedValue(undefined);
+		mocks.streamMonitorEvents.mockResolvedValue(undefined);
+		mocks.badgeUrl.mockReturnValue("/badge.svg");
+		mocks.me.mockResolvedValue({ id: "u-adm", is_internal: false });
+		mocks.listMembers.mockResolvedValue([{ user_id: "u-adm", role: "admin" }]);
+	});
+
 	afterEach(() => {
 		vi.useRealTimers();
 		cleanup();
@@ -130,8 +145,11 @@ describe("MonitorDetailPage (#117, #118)", () => {
 		expect(screen.getByText("disabled")).toBeTruthy();
 		expect(screen.getByText(/No expiration/)).toBeTruthy();
 
-		const revokeButtons = screen.getAllByRole("button", { name: "Revoke" });
+		const revokeButtons = screen.getAllByRole("button", { name: "Revoke" }) as HTMLButtonElement[];
 		expect(revokeButtons).toHaveLength(3);
+		await waitFor(() => {
+			expect(revokeButtons[0].disabled).toBe(false);
+		});
 		fireEvent.click(revokeButtons[0]);
 
 		await waitFor(() => {
@@ -162,7 +180,7 @@ describe("MonitorDetailPage (#117, #118)", () => {
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Share" }));
 
-		fireEvent.change(screen.getByLabelText("Share link expiration"), {
+		fireEvent.change(await screen.findByLabelText("Share link expiration"), {
 			target: { value: "30" },
 		});
 		fireEvent.click(screen.getByRole("button", { name: "Create share link" }));
@@ -262,7 +280,11 @@ describe("MonitorDetailPage (#117, #118)", () => {
 		fireEvent.click(screen.getByRole("button", { name: "Share (1)" }));
 		expect(screen.getByText("In-flight link")).toBeTruthy();
 
-		fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+		const revokeBtn = screen.getByRole("button", { name: "Revoke" }) as HTMLButtonElement;
+		await waitFor(() => {
+			expect(revokeBtn.disabled).toBe(false);
+		});
+		fireEvent.click(revokeBtn);
 
 		await waitFor(() => {
 			expect(mocks.revokeShareLink).toHaveBeenCalledWith("ws-1", "mon-1", "link-race");

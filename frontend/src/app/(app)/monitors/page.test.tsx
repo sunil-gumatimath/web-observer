@@ -75,6 +75,7 @@ const SAMPLE_MONITORS = [
 
 describe("MonitorsPage mode query validation (#150)", () => {
 	afterEach(() => {
+		window.history.replaceState({}, "", "/");
 		cleanup();
 		vi.clearAllMocks();
 	});

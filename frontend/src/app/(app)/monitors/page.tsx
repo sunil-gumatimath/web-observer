@@ -39,13 +39,6 @@ const MODE_OPTIONS: Array<{ value: MonitorMode | "all"; label: string }> = [
 	...MONITOR_MODE_OPTIONS.map((o) => ({ value: o.value, label: o.label })),
 ];
 
-/** Last-check time: latest_change.created_at when present, else next_run_at. */
-function lastCheckKey(m: Monitor): number {
-	const raw = m.latest_change?.created_at ?? m.next_run_at;
-	const t = Date.parse(raw);
-	return Number.isNaN(t) ? 0 : t;
-}
-
 /** Status dot: green = checking, red = recent check failures, grey = paused. */
 function statusDot(m: Monitor): { cls: string; label: string } {
 	if (!m.enabled) return { cls: "bg-[var(--ink-tertiary)]", label: "Paused" };
@@ -140,6 +133,17 @@ export default function MonitorsPage() {
 				);
 				if (!cancelled) {
 					setMonitors(list);
+					const validIds = new Set(list.map((m) => m.id));
+					setSelected((prev) => {
+						if (prev.size === 0) return prev;
+						let changed = false;
+						const next = new Set<string>();
+						for (const id of prev) {
+							if (validIds.has(id)) next.add(id);
+							else changed = true;
+						}
+						return changed ? next : prev;
+					});
 					setError(null);
 					setLastUpdated(new Date());
 				}
@@ -176,7 +180,9 @@ export default function MonitorsPage() {
 		});
 		const dir = sortDir === "asc" ? 1 : -1;
 		out.sort((a, b) => {
-			if (sortKey === "schedule") return (lastCheckKey(a) - lastCheckKey(b)) * dir;
+			if (sortKey === "schedule") {
+				return (a.schedule_interval_minutes - b.schedule_interval_minutes) * dir;
+			}
 			return (
 				a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) * dir
 			);
@@ -468,7 +474,21 @@ export default function MonitorsPage() {
 														style={{ contentVisibility: "auto", containIntrinsicSize: "0 56px" }}
 														className="cursor-pointer transition hover:bg-[var(--surface-2)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--ring-focus)]"
 														onMouseEnter={() => router.prefetch(`/monitors/${m.id}`)}
-														onClick={() => router.push(`/monitors/${m.id}`)}
+														onClick={(e) => {
+															if (
+																e.metaKey ||
+																e.ctrlKey ||
+																e.shiftKey ||
+																e.altKey ||
+																e.button !== 0
+															) {
+																return;
+															}
+															if ((e.target as Element | null)?.closest("a,button,input")) {
+																return;
+															}
+															router.push(`/monitors/${m.id}`);
+														}}
 														onKeyDown={(e) => {
 															if (e.target !== e.currentTarget) return;
 															if (e.key === "Enter" || e.key === " ") {

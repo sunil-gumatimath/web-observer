@@ -19,17 +19,28 @@ const ERROR_MESSAGES: Record<string, string> = {
 function sanitizeNext(raw: string | null): string {
   if (!raw) return "/dashboard";
   const trimmed = raw.trim();
-  if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.includes("\\")) {
+  if (
+    !trimmed.startsWith("/") ||
+    trimmed.startsWith("//") ||
+    trimmed.includes("\\") ||
+    /[\u0000-\u001F\u007F]/.test(trimmed)
+  ) {
     return "/dashboard";
   }
-  return trimmed;
+  try {
+    const parsed = new URL(trimmed, "https://example.invalid");
+    if (parsed.origin !== "https://example.invalid") return "/dashboard";
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return "/dashboard";
+  }
 }
 
 function SignInCard() {
   const searchParams = useSearchParams();
   const { isLoaded, isSignedIn, githubOAuthEnabled } = useSession();
   const errorKey = searchParams.get("error") ?? "";
-  const errorMessage = ERROR_MESSAGES[errorKey] ?? null;
+  const errorMessage = Object.hasOwn(ERROR_MESSAGES, errorKey) ? ERROR_MESSAGES[errorKey] : null;
   const nextPath = sanitizeNext(searchParams.get("next") ?? searchParams.get("redirect_url"));
   const githubLoginHref = `${config.apiBaseUrl}/api/v1/auth/github/login?next=${encodeURIComponent(nextPath)}`;
 
@@ -67,7 +78,7 @@ function SignInCard() {
           <div className="space-y-3 text-center">
             <p className="text-sm text-[var(--ink-muted)]">You are already signed in.</p>
             <Link href={nextPath} className="btn-linear btn-linear-primary w-full justify-center">
-              Continue to dashboard
+              {nextPath !== "/dashboard" ? "Continue" : "Continue to dashboard"}
             </Link>
           </div>
         ) : isLoaded && !githubOAuthEnabled ? (
@@ -112,7 +123,16 @@ function SignInCard() {
 
 export default function SignInPage() {
   return (
-    <Suspense>
+    <Suspense
+      fallback={
+        <main
+          id="main-content"
+          className="flex min-h-screen items-center justify-center text-sm text-[var(--muted)]"
+        >
+          Loading…
+        </main>
+      }
+    >
       <SignInCard />
     </Suspense>
   );

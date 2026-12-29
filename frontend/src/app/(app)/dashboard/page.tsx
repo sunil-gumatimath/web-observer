@@ -101,7 +101,9 @@ export default function DashboardPage() {
   const [monitors, setMonitors] = useState<Monitor[]>(initialMonitors?.data ?? []);
   const [usage, setUsage] = useState<Usage | null>(initialUsage?.data ?? null);
   const [alerts, setAlerts] = useState<AlertsSummary | null>(initialAlerts?.data ?? null);
-  const [channels, setChannels] = useState<NotificationChannel[]>(initialChannels?.data ?? []);
+  const [channels, setChannels] = useState<NotificationChannel[] | null>(
+    initialChannels?.data ?? null,
+  );
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(!hasCachedDashboard);
   const [workspaceId, setWorkspaceId] = useState<string>(initialWs);
@@ -155,7 +157,7 @@ export default function DashboardPage() {
             cacheKeys.channels(ws),
             () => api.listNotificationChannels(ws),
             opts,
-          ).catch(() => []),
+          ).catch(() => null),
         ]);
         const hasChecksAlready =
           (u?.checks_count ?? 0) > 0 || m.some((item) => Boolean(item.latest_change));
@@ -165,7 +167,7 @@ export default function DashboardPage() {
           setBaselineCaptured(hasChecksAlready);
           setUsage(u);
           setAlerts(a);
-          setChannels(c);
+          setChannels((prev) => c ?? prev);
           setError(null);
           setLastUpdated(new Date());
           setLoading(false);
@@ -262,7 +264,7 @@ export default function DashboardPage() {
       return timeB - timeA;
     })
     .slice(0, 8);
-  const hasChannel = channels.some((c) => c.enabled);
+  const hasChannel = channels === null || channels.some((c) => c.enabled);
   const showChecklist = !hasMonitor || !hasBaseline || !hasChannel;
 
   return (

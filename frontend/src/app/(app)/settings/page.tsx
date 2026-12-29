@@ -47,6 +47,17 @@ function localHourLabel(hourUtc: number): string {
   }
 }
 
+function isValidHttpsUrl(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === "https:" && Boolean(parsed.hostname);
+  } catch {
+    return false;
+  }
+}
+
 export default function SettingsPage() {
   usePageTitle("Settings");
 
@@ -315,7 +326,7 @@ export default function SettingsPage() {
                     Health:{" "}
                     <span
                       className={
-                        apiStatus.startsWith("ok") || apiStatus.includes("ok")
+                        /^ok(?:\s|$)/.test(apiStatus)
                           ? "text-emerald-600 dark:text-emerald-400"
                           : apiStatus === "…"
                             ? "text-[var(--ink-subtle)]"
@@ -393,14 +404,29 @@ export default function SettingsPage() {
 const EMPTY_PLACEHOLDER =
   "rounded-[8px] border border-dashed border-[var(--hairline-strong)] px-3 py-6 text-center text-xs text-[var(--ink-subtle)]";
 
-function SecretRevealBox({ label, value }: { label: string; value: string }) {
+function SecretRevealBox({
+  label,
+  value,
+  onDismiss,
+}: {
+  label: string;
+  value: string;
+  onDismiss?: () => void;
+}) {
   return (
     <div className="space-y-1">
       <div className="flex items-center justify-between gap-3">
         <p className="text-xs font-semibold text-amber-700 dark:text-amber-300">
           {label}
         </p>
-        <CopyButton text={value} />
+        <div className="flex items-center gap-1.5">
+          <CopyButton text={value} />
+          {onDismiss ? (
+            <Button type="button" variant="ghost" size="sm" onClick={onDismiss}>
+              Dismiss
+            </Button>
+          ) : null}
+        </div>
       </div>
       <p className="break-all rounded-lg border border-amber-500/30 bg-amber-500/15 p-3 font-mono text-xs text-amber-700 dark:border-amber-500/20 dark:bg-amber-500/10 dark:text-amber-200">
         {value}
@@ -569,7 +595,32 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
           </Button>
         </div>
 
-        <div className="flex flex-wrap items-end gap-2">
+        <form
+          className="flex flex-wrap items-end gap-2"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!apiKeyName.trim()) {
+              setKeyNameError(true);
+              return;
+            }
+            setKeyNameError(false);
+            setErr(null);
+            setCreatingKey(true);
+            try {
+              const r = await api.createApiKey(workspaceId, apiKeyName.trim(), apiKeyRole);
+              setApiKey(r.raw_key);
+              toast.success(
+                "API key created",
+                "Copy it now — it will not be shown again.",
+              );
+              await loadApiKeys(true);
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : "API key failed");
+            } finally {
+              setCreatingKey(false);
+            }
+          }}
+        >
           <div className="min-w-48 flex-1">
             <Label htmlFor="key-name">Key label</Label>
             <Input
@@ -604,40 +655,16 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
               <option value="admin">Admin</option>
             </Select>
           </div>
-          <Button
-            type="button"
-            disabled={creatingKey}
-            onClick={async () => {
-              if (!apiKeyName.trim()) {
-                setKeyNameError(true);
-                return;
-              }
-              setKeyNameError(false);
-              setErr(null);
-              setCreatingKey(true);
-              try {
-                const r = await api.createApiKey(workspaceId, apiKeyName.trim(), apiKeyRole);
-                setApiKey(r.raw_key);
-                toast.success(
-                  "API key created",
-                  "Copy it now — it will not be shown again.",
-                );
-                await loadApiKeys(true);
-              } catch (e) {
-                setErr(e instanceof Error ? e.message : "API key failed");
-              } finally {
-                setCreatingKey(false);
-              }
-            }}
-          >
+          <Button type="submit" disabled={creatingKey}>
             {creatingKey ? "Creating…" : "Create API key"}
           </Button>
-        </div>
+        </form>
 
         {apiKey ? (
           <SecretRevealBox
             label="Save your secret key now. It will never be shown again:"
             value={apiKey}
+            onDismiss={() => setApiKey(null)}
           />
         ) : null}
 
@@ -698,7 +725,28 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
           </Button>
         </div>
 
-        <div>
+        <form
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!isValidHttpsUrl(webhookUrl)) {
+              setErr("Enter an https:// webhook URL first.");
+              return;
+            }
+            setErr(null);
+            setCreatingWebhook(true);
+            try {
+              const r = await api.createWebhook(workspaceId, webhookUrl.trim());
+              setWebhookSecret(r.secret);
+              toast.success("Webhook created", "Store the signing secret securely.");
+              setWebhookUrl("");
+              await loadWebhooks(true);
+            } catch (e) {
+              setErr(e instanceof Error ? e.message : "Webhook failed");
+            } finally {
+              setCreatingWebhook(false);
+            }
+          }}
+        >
           <Label htmlFor="wh">Webhook URL (https)</Label>
           <div className="mt-1 flex gap-2">
             <Input
@@ -707,53 +755,32 @@ function EnterprisePanel({ workspaceId }: { workspaceId: string }) {
               type="url"
               autoComplete="off"
               spellCheck={false}
-              placeholder="https://example.com/webhooks/monitor-the-web"
+              placeholder="https://example.com/webhooks/web-observer"
               value={webhookUrl}
               aria-describedby="wh-hint"
               aria-invalid={
-                webhookUrl.trim() !== "" && !webhookUrl.trim().startsWith("https://")
+                webhookUrl.trim() !== "" && !isValidHttpsUrl(webhookUrl)
                   ? true
                   : undefined
               }
               onChange={(e) => setWebhookUrl(e.target.value)}
             />
-            <Button
-              type="button"
-              disabled={creatingWebhook}
-              onClick={async () => {
-                if (!webhookUrl.trim().startsWith("https://")) {
-                  setErr("Enter an https:// webhook URL first.");
-                  return;
-                }
-                setErr(null);
-                setCreatingWebhook(true);
-                try {
-                  const r = await api.createWebhook(workspaceId, webhookUrl.trim());
-                  setWebhookSecret(r.secret);
-                  toast.success("Webhook created", "Store the signing secret securely.");
-                  setWebhookUrl("");
-                  await loadWebhooks(true);
-                } catch (e) {
-                  setErr(e instanceof Error ? e.message : "Webhook failed");
-                } finally {
-                  setCreatingWebhook(false);
-                }
-              }}
-            >
+            <Button type="submit" disabled={creatingWebhook}>
               {creatingWebhook ? "Adding…" : "Add webhook"}
             </Button>
           </div>
-          {!webhookUrl.trim().startsWith("https://") ? (
+          {!isValidHttpsUrl(webhookUrl) ? (
             <p id="wh-hint" className="mt-1 text-xs text-[var(--ink-subtle)]">
-              Must start with https:// to be enabled.
+              Must be a valid https:// URL to be enabled.
             </p>
           ) : null}
-        </div>
+        </form>
 
         {webhookSecret ? (
           <SecretRevealBox
             label="Webhook signing secret (used for X-MTW-Signature HMAC):"
             value={webhookSecret}
+            onDismiss={() => setWebhookSecret(null)}
           />
         ) : null}
 

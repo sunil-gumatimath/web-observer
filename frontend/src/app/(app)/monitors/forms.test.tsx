@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import NewMonitorPage from "./new/page";
 import EditMonitorPage from "./[id]/edit/page";
 
@@ -51,6 +51,13 @@ vi.mock("@/lib/brand", () => ({
 }));
 
 describe("NewMonitorPage and EditMonitorPage parity (#118)", () => {
+	beforeEach(() => {
+		mocks.ensureWorkspace.mockResolvedValue("ws-1");
+		mocks.brandInfo.mockRejectedValue(new Error("skip"));
+		mocks.getCachedMe.mockResolvedValue({ id: "u-1", is_internal: false });
+		mocks.listMembers.mockResolvedValue([{ user_id: "u-1", email: null, role: "admin" }]);
+	});
+
 	afterEach(() => {
 		cleanup();
 		vi.clearAllMocks();
