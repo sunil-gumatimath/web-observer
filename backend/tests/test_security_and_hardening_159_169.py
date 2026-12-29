@@ -41,7 +41,7 @@ from app.models import (
     WorkspaceMember,
 )
 from app.models.entities import OutboxStatus, RunStatus
-from app.routers import enterprise, monitors, notifications, sharing
+from app.routers import enterprise, monitors_history, notifications, sharing
 from app.schemas import MonitorCreate, MonitorUpdate
 from app.security.ssrf import (
     MAX_PINNED_CONNECT_IPS,
@@ -1439,7 +1439,7 @@ def test_redeem_invite_existing_member_reports_actual_membership_role() -> None:
 
 
 def test_monitors_router_has_no_unused_import_regressions() -> None:
-    assert monitors.value_history is not None
+    assert monitors_history.value_history is not None
 
 
 # ---------------------------------------------------------------------------

@@ -208,8 +208,6 @@ class Workspace(Base):
     # free | pro | business | enterprise
     plan: Mapped[str] = mapped_column(String(32), nullable=False, default="free")
     plan_status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
-    stripe_customer_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
-    stripe_subscription_id: Mapped[str | None] = mapped_column(String(255), nullable=True)
     # Per-account (bring-your-own) integration keys. When set they override the
     # server-managed defaults below (webdog.ai-style "managed or self-serve").
     llm_api_key: Mapped[str | None] = mapped_column(Text, nullable=True)

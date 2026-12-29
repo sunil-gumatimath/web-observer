@@ -28,8 +28,6 @@ export function normalizeBrandLookupUrl(
 /** A live preview older than this is re-captured when the monitor page opens. */
 const LIVE_PREVIEW_MAX_AGE_MS = 60 * 60 * 1000;
 
-export type BrandPreviewKind = "hero" | "live";
-
 const DEAD_LOGO_HOSTS = ["logo.clearbit.com"];
 
 /** Filter out known-defunct external logo providers left in legacy monitor records. */
@@ -121,15 +119,6 @@ export function brandHostname(url: string | null | undefined): string {
   } catch {
     return "";
   }
-}
-
-/** Which kind of image `brandPreviewUrl` resolves to (hero > live). */
-export function brandPreviewKind(
-  brand: MonitorBrand | null | undefined,
-): BrandPreviewKind | null {
-  if (brandHeroUrl(brand)) return "hero";
-  if (livePreviewUrl(brand)) return "live";
-  return null;
 }
 
 /** True when there is no live preview yet, or it is older than `maxAgeMs`. */

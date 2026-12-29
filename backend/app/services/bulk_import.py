@@ -38,6 +38,7 @@ MAX_IMPORT_ERRORS = 100
 MAX_CSV_COLUMNS = 64
 MAX_CSV_CELL_CHARS = 65_536
 MAX_JSON_DEPTH = 32
+_DNS_VALIDATION_TIMEOUT_SECONDS = 30.0
 
 
 @dataclass
@@ -237,22 +238,25 @@ def import_monitors(
             except SSRFError as exc:
                 return u, str(exc)
 
-        # Bound DNS resolution to the 30s deadline; do not fall back to
+        # Bound DNS resolution to the deadline; do not fall back to
         # sequential blocking getaddrinfo() for uncached rows after timeout.
-        deadline = _time.monotonic() + 30.0
+        deadline = _time.monotonic() + _DNS_VALIDATION_TIMEOUT_SECONDS
         pool = ThreadPoolExecutor(max_workers=min(16, len(candidate_urls)))
         timed_out = False
         try:
             futures = {pool.submit(_check_url, u): u for u in candidate_urls}
-            for fut in as_completed(futures):
-                if _time.monotonic() > deadline:
-                    timed_out = True
-                    break
-                try:
-                    u, err = fut.result(timeout=max(0.1, deadline - _time.monotonic()))
-                    url_validation_cache[u] = err
-                except Exception:  # noqa: BLE001
-                    url_validation_cache[futures[fut]] = "dns_error: DNS validation timed out"
+            try:
+                for fut in as_completed(futures, timeout=max(0.0, deadline - _time.monotonic())):
+                    if _time.monotonic() > deadline:
+                        timed_out = True
+                        break
+                    try:
+                        u, err = fut.result(timeout=max(0.1, deadline - _time.monotonic()))
+                        url_validation_cache[u] = err
+                    except Exception:  # noqa: BLE001
+                        url_validation_cache[futures[fut]] = "dns_error: DNS validation timed out"
+            except TimeoutError:
+                timed_out = True
             if timed_out:
                 for u in futures.values():
                     url_validation_cache.setdefault(u, "dns_error: DNS validation timed out")

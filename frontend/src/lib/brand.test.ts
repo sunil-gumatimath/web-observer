@@ -3,7 +3,6 @@ import { describe, expect, it } from "vitest";
 import {
   brandHeroUrl,
   brandHostname,
-  brandPreviewKind,
   brandPreviewUrl,
   hasBrandData,
   isLivePreviewStale,
@@ -49,7 +48,6 @@ describe("brandPreviewUrl", () => {
       logo_path: "brand-assets/a/logo.svg",
     };
     expect(brandPreviewUrl(brand)).toContain("brand-assets/a/hero.png");
-    expect(brandPreviewKind(brand)).toBe("hero");
     expect(brandHeroUrl(brand)).toContain("brand-assets/a/hero.png");
 
     // Without a hero image, the live web screenshot wins and is versioned by capture time.
@@ -57,19 +55,12 @@ describe("brandPreviewUrl", () => {
     const url = brandPreviewUrl(noHero);
     expect(url).toContain("brand-assets/a/preview.png?v=");
     expect(url).toContain(encodeURIComponent("2026-01-01T00:00:00+00:00"));
-    expect(brandPreviewKind(noHero)).toBe("live");
   });
 
   it("extracts a clean hostname for brand display", () => {
     expect(brandHostname("https://www.vercel.com/changelog")).toBe("vercel.com");
     expect(brandHostname("stripe.com/pricing")).toBe("stripe.com");
     expect(brandHostname("")).toBe("");
-  });
-
-  it("classifies hero and non-preview brands", () => {
-    expect(brandPreviewKind({ hero_url: "https://example.com/h.png" })).toBe("hero");
-    expect(brandPreviewKind({ logo_url: "https://example.com/l.png" })).toBeNull();
-    expect(brandPreviewKind(null)).toBeNull();
   });
 
   it("treats a missing or old live preview as stale", () => {
@@ -122,7 +113,6 @@ describe("brandPreviewUrl", () => {
     };
     expect(brandHeroUrl(brand)).toBeNull();
     expect(brandPreviewUrl(brand)).toContain("brand-assets/w/preview.png");
-    expect(brandPreviewKind(brand)).toBe("live");
   });
 
   it("filters defunct Clearbit logo URLs and flags stale brands for refresh", () => {
