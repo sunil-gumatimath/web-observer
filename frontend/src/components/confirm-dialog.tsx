@@ -99,6 +99,9 @@ export function ConfirmButton({
 		try {
 			await onConfirm();
 			setOpen(false);
+		} catch {
+			// Callers surface failures via the `error` prop or a toast; keep the
+			// dialog open and avoid an unhandled rejection escaping the click handler.
 		} finally {
 			pendingRef.current = false;
 			setPending(false);

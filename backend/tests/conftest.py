@@ -76,6 +76,31 @@ def _truncate_app_tables(engine: Engine) -> None:
         conn.execute(text(f"TRUNCATE TABLE {table_names} RESTART IDENTITY CASCADE"))
 
 
+@pytest.fixture(autouse=True)
+def _reset_rate_limits() -> Generator[None, None, None]:
+    """Keep slowapi counters per-test.
+
+    Several suites call rate-limited handlers directly, so a window shared
+    across the session let earlier tests spend a later test's budget and fail it
+    with a 429 instead of the behavior under test. Limits still apply within a
+    single test.
+    """
+    from limits.storage import MemoryStorage
+
+    from app.rate_limit import limiter
+
+    yield
+    # Only reset process-local memory stores (primary or slowapi's fallback
+    # when Redis is unreachable); never flush a shared Redis instance.
+    storages = [
+        getattr(limiter, "_storage", None),
+        getattr(getattr(limiter, "_fallback_limiter", None), "storage", None),
+    ]
+    for storage in storages:
+        if isinstance(storage, MemoryStorage):
+            storage.reset()
+
+
 @pytest.fixture(scope="session")
 def _migrated_pg_engine() -> Generator[Engine, None, None]:
     if not postgres_available():

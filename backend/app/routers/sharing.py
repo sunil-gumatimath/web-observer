@@ -594,20 +594,41 @@ def _share_token_allows_screenshot(
 
 
 def _session_allows_brand_preview(request: Request, db, object_key: str) -> bool:
-    parts = object_key.split("/")
-    if len(parts) != 3 or parts[0] != "brand-assets" or not parts[2].startswith("preview."):
+    from app.services.branding import is_brand_preview_asset_key
+
+    if not is_brand_preview_asset_key(object_key):
         return False
+    parts = object_key.split("/")
     try:
         monitor_id = uuid.UUID(parts[1])
     except ValueError:
         return False
     try:
-        from app.auth import get_current_principal, require_workspace_member
+        from app.auth import require_workspace_member
+        from app.config import get_settings
+        from app.services.sessions import lookup_session
 
-        principal = get_current_principal(request, db)
+        # Resolve the opaque session cookie directly instead of calling the
+        # ``get_current_principal`` dependency: its ``background_tasks`` /
+        # header / ``db`` / ``settings`` parameters are FastAPI markers, so a
+        # direct call with positional arguments raised AttributeError and every
+        # session-authorized preview silently 403'd.
+        raw_session = request.cookies.get(get_settings().session_cookie_name)
+        if not raw_session:
+            return False
+        found = lookup_session(db, raw_session)
+        if found is None:
+            return False
+        _session_row, user = found
         monitor = db.get(Monitor, monitor_id)
         if monitor is None:
             return False
+        principal = AuthPrincipal(
+            user=user,
+            is_internal=False,
+            session_user_id=user.id,
+            auth_method="session",
+        )
         require_workspace_member(monitor.workspace_id, principal, db)
         return True
     except HTTPException:
@@ -617,12 +638,14 @@ def _session_allows_brand_preview(request: Request, db, object_key: str) -> bool
 
 
 def _share_token_allows_brand_preview(db, object_key: str, share_token: str) -> bool:
+    from app.services.branding import is_brand_preview_asset_key
+
     scalar_fn = getattr(db, "scalar", None)
     if scalar_fn is None:
         return False
-    parts = object_key.split("/")
-    if len(parts) != 3 or parts[0] != "brand-assets" or not parts[2].startswith("preview."):
+    if not is_brand_preview_asset_key(object_key):
         return False
+    parts = object_key.split("/")
     try:
         monitor_id = uuid.UUID(parts[1])
     except ValueError:

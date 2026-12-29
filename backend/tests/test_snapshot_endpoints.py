@@ -8,7 +8,7 @@ import pytest
 from fastapi import HTTPException
 
 from app.models.entities import Snapshot
-from app.routers.monitors import get_snapshot, get_snapshot_raw
+from app.routers.monitors_history import get_snapshot, get_snapshot_raw
 from app.services.storage import StorageError
 
 
@@ -35,7 +35,7 @@ def test_get_snapshot_screenshots_fallback():
     db.scalar.return_value = mock_snap
 
     with patch(
-        "app.routers.monitors.presigned_get_url", side_effect=StorageError("local", "no s3")
+        "app.routers.monitors_history.presigned_get_url", side_effect=StorageError("local", "no s3")
     ):
         res = get_snapshot(
             workspace_id=ws_id,
@@ -88,7 +88,7 @@ def test_get_snapshot_image_content_type_fallback_is_signed():
     db.scalar.return_value = mock_snap
 
     with patch(
-        "app.routers.monitors.presigned_get_url", side_effect=StorageError("local", "no s3")
+        "app.routers.monitors_history.presigned_get_url", side_effect=StorageError("local", "no s3")
     ):
         res = get_snapshot(
             workspace_id=ws_id,
@@ -131,7 +131,7 @@ def test_get_snapshot_raw_fallback():
     db.scalar.return_value = mock_snap
 
     with patch(
-        "app.routers.monitors.presigned_get_url", side_effect=StorageError("local", "no s3")
+        "app.routers.monitors_history.presigned_get_url", side_effect=StorageError("local", "no s3")
     ):
         res = get_snapshot(
             workspace_id=ws_id,
@@ -165,7 +165,7 @@ def test_get_snapshot_raw_endpoint_serves_bytes():
     db = MagicMock()
     db.scalar.return_value = mock_snap
 
-    with patch("app.routers.monitors.get_bytes", return_value=b"<html></html>"):
+    with patch("app.routers.monitors_history.get_bytes", return_value=b"<html></html>"):
         response = get_snapshot_raw(
             workspace_id=ws_id,
             snapshot_id=snap_id,
@@ -201,7 +201,7 @@ def test_get_snapshot_raw_endpoint_404_when_missing():
 
 def test_get_change_visual_diff_and_previous_run_id():
     from app.models.entities import ChangeEvent, Monitor
-    from app.routers.monitors import get_change
+    from app.routers.monitors_history import get_change
 
     ws_id = uuid.uuid4()
     mon_id = uuid.uuid4()
@@ -283,8 +283,8 @@ def test_ask_change_checks_llm_api_key_before_fetching_snapshot_blobs(monkeypatc
 
     from starlette.requests import Request
 
-    from app.routers import monitors as monitors_router
-    from app.routers.monitors import AskChangeIn, ask_change
+    from app.routers import monitors_history as monitors_router
+    from app.routers.monitors_history import AskChangeIn, ask_change
 
     ws_id = uuid.uuid4()
     change_id = uuid.uuid4()
@@ -343,8 +343,8 @@ def test_ask_change_validates_workspace_llm_config_before_fetching_blobs(monkeyp
 
     from starlette.requests import Request
 
-    from app.routers import monitors as monitors_router
-    from app.routers.monitors import AskChangeIn, ask_change
+    from app.routers import monitors_history as monitors_router
+    from app.routers.monitors_history import AskChangeIn, ask_change
 
     ws_id = uuid.uuid4()
     change_id = uuid.uuid4()
@@ -394,7 +394,7 @@ def test_visual_change_and_runs_return_signed_screenshot_urls():
     from urllib.parse import parse_qs, urlparse
 
     from app.models.entities import ChangeEvent, Monitor, MonitorRun
-    from app.routers.monitors import get_change, list_changes, list_runs
+    from app.routers.monitors_history import get_change, list_changes, list_runs
     from app.services.branding import verify_screenshot_signature
 
     ws_id = uuid.uuid4()
@@ -481,8 +481,11 @@ def test_visual_change_and_runs_return_signed_screenshot_urls():
     db.get.side_effect = _get
 
     with (
-        patch("app.routers.monitors.presigned_get_url", side_effect=StorageError("local", "no s3")),
-        patch("app.routers.monitors.get_bytes", return_value=None),
+        patch(
+            "app.routers.monitors_history.presigned_get_url",
+            side_effect=StorageError("local", "no s3"),
+        ),
+        patch("app.routers.monitors_history.get_bytes", return_value=None),
     ):
         detail = get_change(workspace_id=ws_id, change_id=change_id, db=db, _workspace=MagicMock())
 
@@ -517,8 +520,11 @@ def test_visual_change_and_runs_return_signed_screenshot_urls():
     monitor.mode = "page_content"
     monitor.screenshots_enabled = False
     with (
-        patch("app.routers.monitors.presigned_get_url", side_effect=StorageError("local", "no s3")),
-        patch("app.routers.monitors.get_bytes", return_value=None),
+        patch(
+            "app.routers.monitors_history.presigned_get_url",
+            side_effect=StorageError("local", "no s3"),
+        ),
+        patch("app.routers.monitors_history.get_bytes", return_value=None),
     ):
         hist_detail = get_change(
             workspace_id=ws_id, change_id=change_id, db=db, _workspace=MagicMock()

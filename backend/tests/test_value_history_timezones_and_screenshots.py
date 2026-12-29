@@ -35,7 +35,7 @@ def _sqlite_session_factory():
 
 
 def test_value_history_reads_persisted_parsed_value_and_backfills_legacy(monkeypatch) -> None:
-    from app.routers import monitors as monitors_router
+    from app.routers import monitors_history as monitors_router
     from app.services import conditional
 
     engine, factory = _sqlite_session_factory()
@@ -101,7 +101,7 @@ def test_value_history_reads_persisted_parsed_value_and_backfills_legacy(monkeyp
 
 
 def test_value_history_does_not_reparse_unparseable_snapshots(monkeypatch) -> None:
-    from app.routers import monitors as monitors_router
+    from app.routers import monitors_history as monitors_router
     from app.services import conditional
 
     engine, factory = _sqlite_session_factory()
@@ -157,7 +157,7 @@ def test_value_history_does_not_reparse_unparseable_snapshots(monkeypatch) -> No
 
 
 def test_value_history_reparses_when_monitor_switches_value_mode() -> None:
-    from app.routers import monitors as monitors_router
+    from app.routers import monitors_history as monitors_router
 
     engine, factory = _sqlite_session_factory()
     try:
@@ -501,7 +501,7 @@ def test_advisory_preview_sets_max_height_while_visual_capture_defaults_unlimite
 
 
 def test_mark_change_noise_false_preserves_one_line_triage_summary() -> None:
-    from app.routers import monitors as monitors_router
+    from app.routers import monitors_history as monitors_router
     from app.schemas import NoiseFeedbackIn
 
     engine, factory = _sqlite_session_factory()

@@ -13,7 +13,14 @@ from fastapi import HTTPException
 from app.auth import AuthPrincipal
 from app.config import Settings, get_settings
 from app.rate_limit import limiter
-from app.routers import enterprise, monitors, notifications, sharing, workspaces
+from app.routers import (
+    enterprise,
+    monitors,
+    monitors_live,
+    notifications,
+    sharing,
+    workspaces,
+)
 from app.schemas import _validate_regex_patterns
 from app.security.ssrf import (
     PinnedIPTransport,
@@ -74,7 +81,7 @@ def test_expensive_routes_have_explicit_rate_limits() -> None:
     limited = {k for k in limiter._route_limits}
     assert f"{monitors.__name__}.discover_sitemap" in limited
     assert f"{monitors.__name__}.create_from_sitemap" in limited
-    assert f"{monitors.__name__}.monitor_events" in limited
+    assert f"{monitors_live.__name__}.monitor_events" in limited
     assert f"{enterprise.__name__}.bulk_import_monitors" in limited
     assert f"{sharing.__name__}.redeem_invite" in limited
 
@@ -83,16 +90,16 @@ def test_sse_concurrent_stream_cap_returns_429_when_exhausted(monkeypatch) -> No
     ws_id = uuid.uuid4()
     mon_id = uuid.uuid4()
     key = "user:sse-cap-test"
-    monitors._sse_active_streams.pop(key, None)
+    monitors_live._sse_active_streams.pop(key, None)
 
-    monkeypatch.setattr(monitors, "_get_monitor", lambda db, w, m: SimpleNamespace(id=m))
-    monkeypatch.setattr(monitors, "_key_func", lambda req: key)
+    monkeypatch.setattr(monitors_live, "_get_monitor", lambda db, w, m: SimpleNamespace(id=m))
+    monkeypatch.setattr(monitors_live, "_key_func", lambda req: key)
 
     db = FakeDB()
     responses = []
     try:
-        for _ in range(monitors.SSE_MAX_CONCURRENT_STREAMS):
-            resp = monitors.monitor_events(
+        for _ in range(monitors_live.SSE_MAX_CONCURRENT_STREAMS):
+            resp = monitors_live.monitor_events(
                 _req("GET", "/events"),
                 ws_id,
                 mon_id,
@@ -102,7 +109,7 @@ def test_sse_concurrent_stream_cap_returns_429_when_exhausted(monkeypatch) -> No
             responses.append(resp)
 
         with pytest.raises(HTTPException) as exc:
-            monitors.monitor_events(
+            monitors_live.monitor_events(
                 _req("GET", "/events"),
                 ws_id,
                 mon_id,
@@ -111,7 +118,7 @@ def test_sse_concurrent_stream_cap_returns_429_when_exhausted(monkeypatch) -> No
             )
         assert exc.value.status_code == 429
     finally:
-        monitors._sse_active_streams.pop(key, None)
+        monitors_live._sse_active_streams.pop(key, None)
 
 
 @pytest.mark.asyncio
@@ -119,25 +126,25 @@ async def test_sse_slot_released_if_stream_never_iterated_or_waiter_fails(monkey
     ws_id = uuid.uuid4()
     mon_id = uuid.uuid4()
     key = "user:sse-release-test"
-    monitors._sse_active_streams.pop(key, None)
+    monitors_live._sse_active_streams.pop(key, None)
 
-    monkeypatch.setattr(monitors, "_get_monitor", lambda db, w, m: SimpleNamespace(id=m))
-    monkeypatch.setattr(monitors, "_key_func", lambda req: key)
+    monkeypatch.setattr(monitors_live, "_get_monitor", lambda db, w, m: SimpleNamespace(id=m))
+    monkeypatch.setattr(monitors_live, "_key_func", lambda req: key)
 
     db = FakeDB()
     try:
         # 1) Response returned, BackgroundTask runs without iterating body_iterator.
-        resp = monitors.monitor_events(
+        resp = monitors_live.monitor_events(
             _req("GET", "/events"),
             ws_id,
             mon_id,
             db,  # type: ignore[arg-type]
             SimpleNamespace(id=ws_id),  # type: ignore[arg-type]
         )
-        assert monitors._sse_active_streams.get(key) == 1
+        assert monitors_live._sse_active_streams.get(key) == 1
         assert resp.background is not None
         await resp.background()
-        assert monitors._sse_active_streams.get(key, 0) == 0
+        assert monitors_live._sse_active_streams.get(key, 0) == 0
 
         # 2) Waiter construction fails -> slot still released once, and background task is idempotent.
         import app.services.live_events as live_events
@@ -146,21 +153,21 @@ async def test_sse_slot_released_if_stream_never_iterated_or_waiter_fails(monkey
             raise RuntimeError("redis down")
 
         monkeypatch.setattr(live_events, "MonitorEventWaiter", _boom_waiter)
-        resp2 = monitors.monitor_events(
+        resp2 = monitors_live.monitor_events(
             _req("GET", "/events"),
             ws_id,
             mon_id,
             db,  # type: ignore[arg-type]
             SimpleNamespace(id=ws_id),  # type: ignore[arg-type]
         )
-        assert monitors._sse_active_streams.get(key) == 1
+        assert monitors_live._sse_active_streams.get(key) == 1
         chunks = [chunk async for chunk in resp2.body_iterator]
         assert any("stream error" in str(c) for c in chunks)
-        assert monitors._sse_active_streams.get(key, 0) == 0
+        assert monitors_live._sse_active_streams.get(key, 0) == 0
         await resp2.background()
-        assert monitors._sse_active_streams.get(key, 0) == 0
+        assert monitors_live._sse_active_streams.get(key, 0) == 0
     finally:
-        monitors._sse_active_streams.pop(key, None)
+        monitors_live._sse_active_streams.pop(key, None)
 
 
 # ---------------------------------------------------------------------------

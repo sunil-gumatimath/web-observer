@@ -69,6 +69,13 @@ jobs:
         run: ruff format --check app tests
       - name: Pyright typecheck
         run: npx --yes pyright@1.1.414 app
+      - name: Backend dependency audit
+        # Mirrors the frontend's npm audit. CVE-2026-137940 is ignored because
+        # no patched Pillow exists yet (13.0.0 is the newest release); drop the
+        # ignore once a fixed version ships.
+        run: |
+          pip install --quiet pip-audit
+          pip-audit --require-hashes -r requirements.lock --ignore-vuln CVE-2026-137940
       - name: Gitleaks (secret scan)
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
@@ -212,11 +219,22 @@ jobs:
         run: npm test
       - name: Validate share cache worker config
         working-directory: workers/share-cache
-        run: npx --yes wrangler@4 deploy --dry-run --config wrangler.toml --outdir "$RUNNER_TEMP/share-cache"
+        run: npx --yes wrangler@4.177.0 deploy --dry-run --config wrangler.toml --outdir "$RUNNER_TEMP/share-cache"
 
   container:
     name: Docker image and Compose validation
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: monitor
+          POSTGRES_PASSWORD: monitor
+          POSTGRES_DB: web_observer_test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U monitor -d web_observer_test"
+          --health-interval 5s --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
@@ -229,3 +247,36 @@ jobs:
           docker buildx build --load --tag web-observer:ci
           --build-arg NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8002
           .
+      # An image that builds but cannot start (bad entrypoint, migration, or
+      # import) used to pass CI. Boot the real container against the Postgres
+      # service and prove /health and /ready answer.
+      - name: Smoke-test the built image
+        run: |
+          # Ephemeral, generated per run: nothing secret-shaped is committed.
+          {
+            echo "APP_ENV=production"
+            echo "SECRET_KEY=$(openssl rand -hex 32)"
+            echo "INTERNAL_API_TOKEN=$(openssl rand -hex 24)"
+            echo "GITHUB_CLIENT_ID=$(openssl rand -hex 8)"
+            echo "GITHUB_CLIENT_SECRET=$(openssl rand -hex 16)"
+            echo "FRONTEND_URL=https://ci.example.com"
+            # sslmode=disable: the CI Postgres service has no TLS; db.py forces require elsewhere.
+            echo "DATABASE_URL=postgresql+psycopg://monitor:monitor@host.docker.internal:5432/web_observer_test?sslmode=disable"
+          } > "$RUNNER_TEMP/smoke.env"
+          args=(-d --name web-observer-smoke)
+          args+=(--add-host=host.docker.internal:host-gateway)
+          args+=(--env-file "$RUNNER_TEMP/smoke.env")
+          args+=(-p 8002:8002)
+          docker run "${args[@]}" web-observer:ci
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:8002/health >/dev/null 2>&1; then break; fi
+            sleep 2
+          done
+          curl -fsS http://127.0.0.1:8002/health
+          curl -fsS http://127.0.0.1:8002/ready
+      - name: Container logs
+        if: failure()
+        run: docker logs web-observer-smoke || true
+      - name: Stop container
+        if: always()
+        run: docker rm -f web-observer-smoke || true

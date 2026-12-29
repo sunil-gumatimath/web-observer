@@ -15,3 +15,13 @@ paths = [
   "^data/",
   "^logs/",
 ]
+
+  # Placeholder values that only ever existed in CI workflow test data on the
+  # fix/open-audit-issues branch history. The smoke step now generates its
+  # throwaway values at run time instead of committing literals.
+  regexes = [
+    "ci-secret-key-[0-9a-f]+",
+    "ci-internal-token-[0-9a-f]+",
+    "ci-client-id",
+    "ci-client-secret",
+  ]

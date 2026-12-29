@@ -305,11 +305,26 @@ Staging/production are not configured (hosting config removed).
 ## 9. Release basics
 
 - Migrations via Alembic (`alembic upgrade head`), the schema's only source of truth
-  (head revision: `033_normalize_user_emails`); container startup applies
+  (head revision: `034_drop_stripe_columns`); container startup applies
   pending migrations automatically under a Postgres advisory lock unless
   `WEB_OBSERVER_SKIP_MIGRATIONS=true` is set
-- Migration `031_github_oauth_sessions` is one-way: its downgrade drops the
-  GitHub linkage and every session. Snapshot `users` before rolling back.
+- Several downgrades are **not** restorations. Snapshot the database before
+  rolling back past any of these, and prefer restoring that snapshot to running
+  `alembic downgrade`:
+  - `031_github_oauth_sessions` is one-way: its downgrade drops the GitHub
+    linkage columns, `avatar_url`, and every session (all users must sign in
+    again).
+  - `029_notification_channel_unique` de-duplicated rows during the upgrade, so
+    its downgrade only drops the unique constraint; the merged duplicate rows
+    do not come back.
+  - `034_drop_stripe_columns` re-adds `stripe_customer_id` /
+    `stripe_subscription_id` as empty nullable columns; the recorded Stripe ids
+    are gone. Stripe billing is not wired to anything any more, which is why the
+    columns were dropped — do not downgrade expecting to resume billing.
+  - `018_normalize_plain_http_js` and `033_normalize_user_emails` normalize data
+    and have no-op downgrades: the pre-normalization values are unrecoverable by
+    design (which rows carried the meaningless mode value, original email
+    casing).
 - Outside development (`APP_ENV` != `development`/`dev`/`local`/`test`/`testing`),
   `SECRET_KEY` must be at least `32` characters. When rotating an existing shorter
   `SECRET_KEY`, set the previous key in `PREVIOUS_SECRET_KEY` while rolling out the

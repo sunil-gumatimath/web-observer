@@ -13,7 +13,7 @@ import pytest
 
 from app.models.entities import ChangeEvent, Monitor, Snapshot
 from app.routers import enterprise
-from app.routers.monitors import get_change, get_snapshot
+from app.routers.monitors_history import get_change, get_snapshot
 from app.services import bulk_import, fetcher
 from app.services.extract import ExtractionError, extract_price
 from app.services.fetcher import FetchResult, fetch_url
@@ -246,10 +246,10 @@ def test_get_snapshot_and_get_change_strip_rss_identity_markers(
         return None
 
     db.get.side_effect = mock_get
-    monkeypatch.setattr("app.routers.monitors.get_bytes", lambda _k: None)
+    monkeypatch.setattr("app.routers.monitors_history.get_bytes", lambda _k: None)
 
     with patch(
-        "app.routers.monitors.presigned_get_url", side_effect=StorageError("local", "no s3")
+        "app.routers.monitors_history.presigned_get_url", side_effect=StorageError("local", "no s3")
     ):
         db.scalar.return_value = curr_snap
         snap_out = get_snapshot(

@@ -18,7 +18,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy.dialects import postgresql
 
-from app.routers import monitors
+from app.routers import monitors, monitors_history
 from app.schemas import MonitorCreate, MonitorUpdate
 from app.services.plans import PlanLimits
 
@@ -500,9 +500,11 @@ def test_pause_all_resume_all_write_audit(monkeypatch, fn, expected: str) -> Non
     ],
 )
 def test_member_ws_dependency_on_previously_any_ws_routes(name: str) -> None:
-    fn = getattr(monitors, name)
+    # mark_change_read / mark_all_alerts_read live with the inbox history now.
+    module = monitors_history if hasattr(monitors_history, name) else monitors
+    fn = getattr(module, name)
     hints = get_type_hints(fn, include_extras=True)
-    assert hints["_workspace"] is monitors.MemberWs
+    assert hints["_workspace"] is module.MemberWs
 
 
 # --------------------------------------------------------------------------

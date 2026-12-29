@@ -16,6 +16,7 @@ from pydantic import ValidationError
 from app.models.entities import ChangeEvent, Monitor, MonitorRun, Snapshot
 from app.routers import enterprise
 from app.routers import monitors as monitors_router
+from app.routers import monitors_history as monitors_history_router
 from app.schemas import MonitorCreate, MonitorUpdate
 from app.services import (
     bulk_import,
@@ -303,7 +304,7 @@ def test_get_change_visual_diff_uses_recorded_threshold_even_after_config_edit(
                 return mon
             return None
 
-    out = monitors_router.get_change(
+    out = monitors_history_router.get_change(
         workspace_id=ws_id,
         change_id=change.id,
         db=_FakeDb(),
