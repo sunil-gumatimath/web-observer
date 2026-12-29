@@ -8,8 +8,8 @@ export default function manifest(): MetadataRoute.Manifest {
       "Detect web page changes and get high-signal alerts with diffs.",
     start_url: "/dashboard",
     display: "standalone",
-    background_color: "#020617",
-    theme_color: "#0284c7",
+    background_color: "#010102",
+    theme_color: "#5e6ad2",
     icons: [
       {
         src: "/icon.svg",
@@ -19,7 +19,7 @@ export default function manifest(): MetadataRoute.Manifest {
       },
       {
         src: "/apple-icon.svg",
-        sizes: "180x180",
+        sizes: "any",
         type: "image/svg+xml",
         purpose: "any",
       },

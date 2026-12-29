@@ -9,6 +9,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 import time
+import zlib
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
@@ -22,6 +23,10 @@ class SSRFError(Exception):
     def __init__(self, code: str, message: str) -> None:
         self.code = code
         super().__init__(message)
+
+
+class _ResponseTooLarge(httpx.ReadError):
+    """Raised when a streaming response exceeds ``max_response_bytes``."""
 
 
 _BLOCKED_NETWORKS = [
@@ -60,7 +65,14 @@ class ValidatedURL:
 
 
 def _is_blocked_ip(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
-    if ip.is_private or ip.is_loopback or ip.is_link_local or ip.is_multicast or ip.is_reserved:
+    if (
+        ip.is_private
+        or ip.is_loopback
+        or ip.is_link_local
+        or (isinstance(ip, ipaddress.IPv6Address) and ip.is_site_local)
+        or ip.is_multicast
+        or ip.is_reserved
+    ):
         return True
     if ip.is_unspecified:
         return True
@@ -255,20 +267,26 @@ class PinnedIPTransport(httpx.HTTPTransport):
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
         original = request.url
-        # Preserve the original Host header (with port when non-default).
+        original_extensions = request.extensions
+        added_host = False
+        # Preserve the original Host header (with port when non-default for scheme).
         if not any(k.lower() == b"host" for k, _ in request.headers.raw):
             port = original.port
             raw_host = original.host
             formatted_host = (
                 f"[{raw_host}]" if ":" in raw_host and not raw_host.startswith("[") else raw_host
             )
-            if port is not None and port not in (80, 443):
+            default_port = (
+                443 if original.scheme == "https" else 80 if original.scheme == "http" else None
+            )
+            if port is not None and port != default_port:
                 host_value = f"{formatted_host}:{port}"
             else:
                 host_value = formatted_host
             request.headers["Host"] = host_value
+            added_host = True
         # Preserve correct TLS SNI / certificate verification hostname.
-        request.extensions = dict(request.extensions)
+        request.extensions = dict(original_extensions)
         request.extensions.setdefault("sni_hostname", self._server_hostname)
         # Pin the actual TCP target to the validated IP (bracket IPv6 literals explicitly).
         pinned_host = (
@@ -281,6 +299,9 @@ class PinnedIPTransport(httpx.HTTPTransport):
             return super().handle_request(request)
         finally:
             request.url = original
+            request.extensions = original_extensions
+            if added_host:
+                request.headers.pop("host", None)
 
 
 def _read_bounded_stream_response(
@@ -293,21 +314,92 @@ def _read_bounded_stream_response(
     """Read a streaming response up to *max_response_bytes* before *deadline*."""
     chunks: list[bytes] = []
     total = 0
-    for chunk in resp.iter_bytes():
-        if time.perf_counter() >= deadline:
-            raise httpx.ReadTimeout("Response body exceeded total deadline", request=resp.request)
-        if total + len(chunk) > max_response_bytes:
-            if truncate_on_limit:
-                remaining_bytes = max_response_bytes - total
-                if remaining_bytes > 0:
-                    chunks.append(chunk[:remaining_bytes])
-                break
-            raise httpx.ReadError(
-                f"Response body exceeded {max_response_bytes} bytes",
+    encoding = ""
+    if hasattr(resp.headers, "get"):
+        encoding = str(resp.headers.get("content-encoding") or "").strip().lower()
+
+    use_raw_decompress = (
+        bool(encoding)
+        and encoding != "identity"
+        and hasattr(resp, "iter_raw")
+        and not getattr(resp, "is_stream_consumed", False)
+    )
+    if use_raw_decompress:
+        if encoding in ("gzip", "x-gzip"):
+            decompressor = zlib.decompressobj(16 + zlib.MAX_WBITS)
+        elif encoding == "deflate":
+            decompressor = zlib.decompressobj()
+        else:
+            raise _ResponseTooLarge(
+                f"Unsupported Content-Encoding: {encoding}",
                 request=resp.request,
             )
-        chunks.append(chunk)
-        total += len(chunk)
+        raw_total = 0
+        max_raw_bytes = max(max_response_bytes * 2, 4096)
+        try:
+            for raw_chunk in resp.iter_raw():
+                if time.perf_counter() >= deadline:
+                    raise httpx.ReadTimeout(
+                        "Response body exceeded total deadline", request=resp.request
+                    )
+                raw_total += len(raw_chunk)
+                if raw_total > max_raw_bytes and not truncate_on_limit:
+                    raise _ResponseTooLarge(
+                        f"Compressed response body exceeded {max_raw_bytes} bytes",
+                        request=resp.request,
+                    )
+                remaining = max_response_bytes - total
+                decoded = decompressor.decompress(raw_chunk, remaining + 1)
+                if len(decoded) > remaining or decompressor.unconsumed_tail:
+                    if truncate_on_limit:
+                        if remaining > 0:
+                            chunks.append(decoded[:remaining])
+                        break
+                    raise _ResponseTooLarge(
+                        f"Response body exceeded {max_response_bytes} bytes",
+                        request=resp.request,
+                    )
+                chunks.append(decoded)
+                total += len(decoded)
+                if raw_total > max_raw_bytes and truncate_on_limit:
+                    break
+            else:
+                tail = decompressor.flush()
+                if total + len(tail) > max_response_bytes:
+                    if truncate_on_limit:
+                        remaining = max_response_bytes - total
+                        if remaining > 0:
+                            chunks.append(tail[:remaining])
+                    else:
+                        raise _ResponseTooLarge(
+                            f"Response body exceeded {max_response_bytes} bytes",
+                            request=resp.request,
+                        )
+                else:
+                    chunks.append(tail)
+        except zlib.error as exc:
+            raise httpx.ReadError(
+                f"Invalid compressed response: {exc}",
+                request=resp.request,
+            ) from exc
+    else:
+        for chunk in resp.iter_bytes():
+            if time.perf_counter() >= deadline:
+                raise httpx.ReadTimeout(
+                    "Response body exceeded total deadline", request=resp.request
+                )
+            if total + len(chunk) > max_response_bytes:
+                if truncate_on_limit:
+                    remaining_bytes = max_response_bytes - total
+                    if remaining_bytes > 0:
+                        chunks.append(chunk[:remaining_bytes])
+                    break
+                raise _ResponseTooLarge(
+                    f"Response body exceeded {max_response_bytes} bytes",
+                    request=resp.request,
+                )
+            chunks.append(chunk)
+            total += len(chunk)
     body = b"".join(chunks)
     # iter_bytes() yields already-decoded bytes; strip Content-Encoding and
     # Transfer-Encoding so httpx.Response does not attempt a second decode, and
@@ -341,7 +433,7 @@ def pinned_post(
     content: bytes | str | None = None,
     headers: dict | None = None,
     timeout: float = 30.0,
-    retry_exceptions: tuple[type[Exception], ...] = (httpx.TimeoutException, httpx.TransportError),
+    retry_exceptions: tuple[type[Exception], ...] = (httpx.ConnectError, httpx.ConnectTimeout),
     resolved_ips: list[str] | None = None,
     max_ips: int = MAX_PINNED_CONNECT_IPS,
     max_response_bytes: int = DEFAULT_PINNED_POST_MAX_BYTES,
@@ -369,7 +461,10 @@ def pinned_post(
                 follow_redirects=False,
                 trust_env=False,
             ) as client:
-                req_kwargs: dict[str, object] = {"headers": headers}
+                req_headers = dict(headers) if headers else {}
+                if not any(k.lower() == "accept-encoding" for k in req_headers):
+                    req_headers["Accept-Encoding"] = "identity"
+                req_kwargs: dict[str, object] = {"headers": req_headers}
                 if content is not None:
                     req_kwargs["content"] = content
                 else:
@@ -383,6 +478,8 @@ def pinned_post(
                             truncate_on_limit=truncate_on_limit,
                         )
                 return client.post(url, **req_kwargs)  # type: ignore[arg-type]
+        except _ResponseTooLarge:
+            raise
         except retry_exceptions as exc:
             last_exc = exc
             continue

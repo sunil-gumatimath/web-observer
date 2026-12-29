@@ -138,11 +138,34 @@ async function fetchCore<T>(
   opts?: {
     init?: RequestInit;
     authenticated?: boolean;
+    includeCredentials?: boolean;
     asBlob?: boolean;
   },
 ): Promise<T> {
-  const { init, authenticated = true, asBlob = false } = opts ?? {};
+  const { init, authenticated = true, includeCredentials, asBlob = false } = opts ?? {};
   const headers = authenticated ? await authHeaders() : undefined;
+  let mergedHeaders: Record<string, string> | undefined = headers ? { ...headers } : undefined;
+  if (init?.headers) {
+    const target: Record<string, string> = mergedHeaders ?? {};
+    const entries: Array<[string, string]> =
+      init.headers instanceof Headers
+        ? Array.from(init.headers.entries())
+        : Array.isArray(init.headers)
+          ? init.headers
+          : Object.entries(init.headers).filter(
+              (entry): entry is [string, string] => entry[1] !== undefined,
+            );
+    for (const [key, value] of entries) {
+      const lower = key.toLowerCase();
+      for (const existing of Object.keys(target)) {
+        if (existing.toLowerCase() === lower && existing !== key) {
+          delete target[existing];
+        }
+      }
+      target[key] = value;
+    }
+    mergedHeaders = target;
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
   const parentSignal = init?.signal;
@@ -162,9 +185,9 @@ async function fetchCore<T>(
   try {
     res = await fetch(`${config.apiBaseUrl}${path}`, {
       ...init,
-      credentials: authenticated ? "include" : "omit",
+      credentials: (includeCredentials ?? authenticated) ? "include" : "omit",
       signal: controller.signal,
-      ...(headers ? { headers: { ...headers, ...(init?.headers ?? {}) } } : {}),
+      ...(mergedHeaders ? { headers: mergedHeaders } : {}),
       cache: "no-store",
     });
 
@@ -212,9 +235,15 @@ async function fetchCore<T>(
     if (res.status === 401 && authenticated) {
       for (const listener of unauthorizedListeners) listener();
     }
+    const rawDetail =
+      typeof body === "object" && body && "detail" in body
+        ? (body as { detail: unknown }).detail
+        : undefined;
     const message =
-      authenticated && typeof body === "object" && body && "detail" in body
-        ? JSON.stringify((body as { detail: unknown }).detail)
+      authenticated && rawDetail !== undefined
+        ? typeof rawDetail === "string"
+          ? rawDetail
+          : JSON.stringify(rawDetail)
         : res.statusText;
     throw new ApiError(res.status, message, body);
   }
@@ -229,6 +258,8 @@ const request = <T>(path: string, init?: RequestInit): Promise<T> =>
 const requestBlob = (path: string): Promise<Blob> =>
   fetchCore<Blob>(path, { authenticated: true, asBlob: true });
 
+const enc = encodeURIComponent;
+
 const encodePathSegments = (path: string) =>
   path.split("/").map((seg) => encodeURIComponent(seg)).join("/");
 
@@ -237,9 +268,12 @@ const encodePathSegments = (path: string) =>
  * brand-asset endpoint so they render on the dashboard and public share pages).
  */
 export function brandAssetUrl(path: string | null | undefined): string | null {
-  if (!path) return null;
+  if (!path || /[\u0000-\u001F\u007F]/.test(path)) return null;
   if (path.startsWith("http://") || path.startsWith("https://")) {
     return path;
+  }
+  if (path.startsWith("//") || path.startsWith("/\\") || path.startsWith("\\")) {
+    return null;
   }
   if (path.startsWith("/")) {
     return `${config.apiBaseUrl}${path}`;
@@ -301,6 +335,7 @@ export const api = {
     fetchCore<{ status: string }>("/api/v1/auth/logout", {
       init: { method: "POST" },
       authenticated: false,
+      includeCredentials: true,
     }),
 
   me: () => request<MeResponse>("/api/v1/me"),
@@ -314,19 +349,19 @@ export const api = {
   seed: () => request<SeedResponse>("/api/v1/internal/seed", { method: "POST" }),
 
   listMonitors: (workspaceId: string) =>
-    request<Monitor[]>(`/api/v1/workspaces/${workspaceId}/monitors`),
+    request<Monitor[]>(`/api/v1/workspaces/${enc(workspaceId)}/monitors`),
 
   getMonitor: (workspaceId: string, monitorId: string) =>
-    request<Monitor>(`/api/v1/workspaces/${workspaceId}/monitors/${monitorId}`),
+    request<Monitor>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}`),
 
   createMonitor: (workspaceId: string, body: MonitorCreateInput) =>
-    request<Monitor>(`/api/v1/workspaces/${workspaceId}/monitors`, {
+    request<Monitor>(`/api/v1/workspaces/${enc(workspaceId)}/monitors`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
 
   discoverSitemap: (workspaceId: string, url: string, maxUrls?: number) =>
-    request<SitemapDiscovery>(`/api/v1/workspaces/${workspaceId}/monitors/discover-sitemap`, {
+    request<SitemapDiscovery>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/discover-sitemap`, {
       method: "POST",
       body: JSON.stringify({ url, max_urls: maxUrls ?? 200 }),
     }),
@@ -345,56 +380,56 @@ export const api = {
     },
   ) =>
     request<SitemapImportResult>(
-      `/api/v1/workspaces/${workspaceId}/monitors/from-sitemap`,
+      `/api/v1/workspaces/${enc(workspaceId)}/monitors/from-sitemap`,
       { method: "POST", body: JSON.stringify(body) },
     ),
 
   updateMonitor: (workspaceId: string, monitorId: string, body: MonitorUpdateInput) =>
-    request<Monitor>(`/api/v1/workspaces/${workspaceId}/monitors/${monitorId}`, {
+    request<Monitor>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
 
   pauseMonitor: (workspaceId: string, monitorId: string) =>
-    request<Monitor>(`/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/pause`, {
+    request<Monitor>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/pause`, {
       method: "POST",
     }),
 
   resumeMonitor: (workspaceId: string, monitorId: string) =>
-    request<Monitor>(`/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/resume`, {
+    request<Monitor>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/resume`, {
       method: "POST",
     }),
 
   pauseAllMonitors: (workspaceId: string) =>
     request<{ updated: number }>(
-      `/api/v1/workspaces/${workspaceId}/monitors/pause-all`,
+      `/api/v1/workspaces/${enc(workspaceId)}/monitors/pause-all`,
       { method: "POST" },
     ),
 
   resumeAllMonitors: (workspaceId: string) =>
     request<{ updated: number }>(
-      `/api/v1/workspaces/${workspaceId}/monitors/resume-all`,
+      `/api/v1/workspaces/${enc(workspaceId)}/monitors/resume-all`,
       { method: "POST" },
     ),
 
   deleteMonitor: (workspaceId: string, monitorId: string) =>
-    request<void>(`/api/v1/workspaces/${workspaceId}/monitors/${monitorId}`, {
+    request<void>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}`, {
       method: "DELETE",
     }),
 
   runMonitor: (workspaceId: string, monitorId: string) =>
     request<{ run_id: string; status: string; message: string }>(
-      `/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/run`,
+      `/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/run`,
       { method: "POST" },
     ),
 
   getRun: (workspaceId: string, runId: string) =>
-    request<MonitorRunLog>(`/api/v1/workspaces/${workspaceId}/runs/${runId}`),
+    request<MonitorRunLog>(`/api/v1/workspaces/${enc(workspaceId)}/runs/${enc(runId)}`),
 
   listRunLogs: (workspaceId: string, opts?: RunLogFilters) => {
     const qs = runLogQuery(opts);
     return request<RunLogPage>(
-      `/api/v1/workspaces/${workspaceId}/runs${qs ? `?${qs}` : ""}`,
+      `/api/v1/workspaces/${enc(workspaceId)}/runs${qs ? `?${qs}` : ""}`,
     );
   },
 
@@ -405,39 +440,39 @@ export const api = {
     format: ExportFormat = "csv",
   ) =>
     requestBlob(
-      `/api/v1/workspaces/${workspaceId}/export/runs?${runLogQuery(opts, format)}`,
+      `/api/v1/workspaces/${enc(workspaceId)}/export/runs?${runLogQuery(opts, format)}`,
     ),
 
   /** Authenticated monitor export blob (CSV or JSON). */
   exportMonitors: (workspaceId: string, format: ExportFormat = "csv") =>
     requestBlob(
-      `/api/v1/workspaces/${workspaceId}/export/monitors?format=${format}`,
+      `/api/v1/workspaces/${enc(workspaceId)}/export/monitors?format=${enc(format)}`,
     ),
 
   /** Authenticated change export blob (JSON). */
   exportChanges: (workspaceId: string) =>
-    requestBlob(`/api/v1/workspaces/${workspaceId}/export/changes`),
+    requestBlob(`/api/v1/workspaces/${enc(workspaceId)}/export/changes`),
 
   listRuns: (workspaceId: string, monitorId: string) =>
-    request<MonitorRun[]>(`/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/runs`),
+    request<MonitorRun[]>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/runs`),
 
   getSnapshot: (workspaceId: string, snapshotId: string) =>
-    request<SnapshotAccess>(`/api/v1/workspaces/${workspaceId}/snapshots/${snapshotId}`),
+    request<SnapshotAccess>(`/api/v1/workspaces/${enc(workspaceId)}/snapshots/${enc(snapshotId)}`),
 
   listChanges: (workspaceId: string, monitorId: string) =>
-    request<ChangeEvent[]>(`/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/changes`),
+    request<ChangeEvent[]>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/changes`),
 
   getValueHistory: (workspaceId: string, monitorId: string) =>
     request<ValueHistory>(
-      `/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/value-history`,
+      `/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/value-history`,
     ),
 
   getChange: (workspaceId: string, changeId: string) =>
-    request<ChangeEventDetail>(`/api/v1/workspaces/${workspaceId}/changes/${changeId}`),
+    request<ChangeEventDetail>(`/api/v1/workspaces/${enc(workspaceId)}/changes/${enc(changeId)}`),
 
   askChangeAi: (workspaceId: string, changeId: string, prompt: string) =>
     request<{ text: string }>(
-      `/api/v1/workspaces/${workspaceId}/changes/${changeId}/ask-ai`,
+      `/api/v1/workspaces/${enc(workspaceId)}/changes/${enc(changeId)}/ask-ai`,
       {
         method: "POST",
         body: JSON.stringify({ prompt }),
@@ -455,12 +490,12 @@ export const api = {
     if (opts?.limit) q.set("limit", String(opts.limit));
     const qs = q.toString();
     return request<AlertInboxItem[]>(
-      `/api/v1/workspaces/${workspaceId}/alerts${qs ? `?${qs}` : ""}`,
+      `/api/v1/workspaces/${enc(workspaceId)}/alerts${qs ? `?${qs}` : ""}`,
     );
   },
 
   alertsSummary: (workspaceId: string) =>
-    request<AlertsSummary>(`/api/v1/workspaces/${workspaceId}/alerts/summary`),
+    request<AlertsSummary>(`/api/v1/workspaces/${enc(workspaceId)}/alerts/summary`),
 
   getChangeActivity: (workspaceId: string, opts?: { days?: number; include_noise?: boolean }) => {
     const q = new URLSearchParams();
@@ -468,31 +503,31 @@ export const api = {
     if (opts?.include_noise) q.set("include_noise", "true");
     const qs = q.toString();
     return request<ChangeActivity>(
-      `/api/v1/workspaces/${workspaceId}/changes/activity${qs ? `?${qs}` : ""}`,
+      `/api/v1/workspaces/${enc(workspaceId)}/changes/activity${qs ? `?${qs}` : ""}`,
     );
   },
 
   markChangeRead: (workspaceId: string, changeId: string, isRead = true) =>
-    request<ChangeEvent>(`/api/v1/workspaces/${workspaceId}/changes/${changeId}/read`, {
+    request<ChangeEvent>(`/api/v1/workspaces/${enc(workspaceId)}/changes/${enc(changeId)}/read`, {
       method: "POST",
       body: JSON.stringify({ is_read: isRead }),
     }),
 
   markAllAlertsRead: (workspaceId: string) =>
-    request<AlertsSummary>(`/api/v1/workspaces/${workspaceId}/alerts/read-all`, {
+    request<AlertsSummary>(`/api/v1/workspaces/${enc(workspaceId)}/alerts/read-all`, {
       method: "POST",
     }),
 
   getUsage: (workspaceId: string) =>
-    request<Usage>(`/api/v1/workspaces/${workspaceId}/usage`),
+    request<Usage>(`/api/v1/workspaces/${enc(workspaceId)}/usage`),
 
   listNotificationChannels: (workspaceId: string) =>
     request<NotificationChannel[]>(
-      `/api/v1/workspaces/${workspaceId}/notification-channels`,
+      `/api/v1/workspaces/${enc(workspaceId)}/notification-channels`,
     ),
 
   getWorkspace: (workspaceId: string) =>
-    request<WorkspaceInfo>(`/api/v1/workspaces/${workspaceId}`),
+    request<WorkspaceInfo>(`/api/v1/workspaces/${enc(workspaceId)}`),
 
   updateWorkspace: (
     workspaceId: string,
@@ -503,7 +538,7 @@ export const api = {
       ai_summaries_enabled?: boolean;
     },
   ) =>
-    request<WorkspaceInfo>(`/api/v1/workspaces/${workspaceId}`, {
+    request<WorkspaceInfo>(`/api/v1/workspaces/${enc(workspaceId)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
@@ -513,7 +548,7 @@ export const api = {
     body: { type?: string; address: string; enabled?: boolean },
   ) =>
     request<NotificationChannel>(
-      `/api/v1/workspaces/${workspaceId}/notification-channels`,
+      `/api/v1/workspaces/${enc(workspaceId)}/notification-channels`,
       {
         method: "POST",
         body: JSON.stringify({ type: "email", enabled: true, ...body }),
@@ -521,7 +556,7 @@ export const api = {
     ),
 
   markChangeNoise: (workspaceId: string, changeId: string, isNoise: boolean) =>
-    request<ChangeEvent>(`/api/v1/workspaces/${workspaceId}/changes/${changeId}/noise`, {
+    request<ChangeEvent>(`/api/v1/workspaces/${enc(workspaceId)}/changes/${enc(changeId)}/noise`, {
       method: "POST",
       body: JSON.stringify({ is_noise: isNoise }),
     }),
@@ -532,7 +567,7 @@ export const api = {
     body: { address?: string; enabled?: boolean },
   ) =>
     request<NotificationChannel>(
-      `/api/v1/workspaces/${workspaceId}/notification-channels/${channelId}`,
+      `/api/v1/workspaces/${enc(workspaceId)}/notification-channels/${enc(channelId)}`,
       {
         method: "PATCH",
         body: JSON.stringify(body),
@@ -540,7 +575,7 @@ export const api = {
     ),
 
   deleteNotificationChannel: (workspaceId: string, channelId: string) =>
-    request<void>(`/api/v1/workspaces/${workspaceId}/notification-channels/${channelId}`, {
+    request<void>(`/api/v1/workspaces/${enc(workspaceId)}/notification-channels/${enc(channelId)}`, {
       method: "DELETE",
     }),
 
@@ -550,7 +585,7 @@ export const api = {
     workspaceId: string,
     opts: { csvText?: string; jsonItems?: MonitorCreateInput[] },
   ) =>
-    request<BulkImportResponse>(`/api/v1/workspaces/${workspaceId}/monitors/import`, {
+    request<BulkImportResponse>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/import`, {
       method: "POST",
       body: JSON.stringify({
         ...(opts.csvText !== undefined ? { csv_text: opts.csvText } : {}),
@@ -559,44 +594,44 @@ export const api = {
     }),
 
   listApiKeys: (workspaceId: string) =>
-    request<ApiKeyRow[]>(`/api/v1/workspaces/${workspaceId}/api-keys`),
+    request<ApiKeyRow[]>(`/api/v1/workspaces/${enc(workspaceId)}/api-keys`),
 
   createApiKey: (workspaceId: string, name: string, role: "viewer" | "member" | "admin" = "viewer") =>
-    request<ApiKeyCreated>(`/api/v1/workspaces/${workspaceId}/api-keys`, {
+    request<ApiKeyCreated>(`/api/v1/workspaces/${enc(workspaceId)}/api-keys`, {
       method: "POST",
       body: JSON.stringify({ name, role }),
     }),
 
   deleteApiKey: (workspaceId: string, keyId: string) =>
-    request<void>(`/api/v1/workspaces/${workspaceId}/api-keys/${keyId}`, {
+    request<void>(`/api/v1/workspaces/${enc(workspaceId)}/api-keys/${enc(keyId)}`, {
       method: "DELETE",
     }),
 
   listWebhooks: (workspaceId: string) =>
-    request<WebhookOut[]>(`/api/v1/workspaces/${workspaceId}/webhooks`),
+    request<WebhookOut[]>(`/api/v1/workspaces/${enc(workspaceId)}/webhooks`),
 
   createWebhook: (workspaceId: string, url: string) =>
-    request<WebhookOut>(`/api/v1/workspaces/${workspaceId}/webhooks`, {
+    request<WebhookOut>(`/api/v1/workspaces/${enc(workspaceId)}/webhooks`, {
       method: "POST",
       body: JSON.stringify({ url }),
     }),
 
   deleteWebhook: (workspaceId: string, endpointId: string) =>
-    request<void>(`/api/v1/workspaces/${workspaceId}/webhooks/${endpointId}`, {
+    request<void>(`/api/v1/workspaces/${enc(workspaceId)}/webhooks/${enc(endpointId)}`, {
       method: "DELETE",
     }),
 
   listMembers: (workspaceId: string) =>
-    request<WorkspaceMemberRow[]>(`/api/v1/workspaces/${workspaceId}/members`),
+    request<WorkspaceMemberRow[]>(`/api/v1/workspaces/${enc(workspaceId)}/members`),
 
   updateMemberRole: (workspaceId: string, userId: string, role: string) =>
-    request<WorkspaceMemberRow>(`/api/v1/workspaces/${workspaceId}/members/${userId}`, {
+    request<WorkspaceMemberRow>(`/api/v1/workspaces/${enc(workspaceId)}/members/${enc(userId)}`, {
       method: "PATCH",
       body: JSON.stringify({ role }),
     }),
 
   removeMember: (workspaceId: string, userId: string) =>
-    request<void>(`/api/v1/workspaces/${workspaceId}/members/${userId}`, {
+    request<void>(`/api/v1/workspaces/${enc(workspaceId)}/members/${enc(userId)}`, {
       method: "DELETE",
     }),
 
@@ -605,13 +640,13 @@ export const api = {
     if (opts?.limit) q.set("limit", String(opts.limit));
     const qs = q.toString();
     return request<AuditLogRow[]>(
-      `/api/v1/workspaces/${workspaceId}/audit-logs${qs ? `?${qs}` : ""}`,
+      `/api/v1/workspaces/${enc(workspaceId)}/audit-logs${qs ? `?${qs}` : ""}`,
     );
   },
 
   testNotificationChannel: (workspaceId: string, channelId: string) =>
     request<{ ok: boolean; detail: string }>(
-      `/api/v1/workspaces/${workspaceId}/notification-channels/${channelId}/test`,
+      `/api/v1/workspaces/${enc(workspaceId)}/notification-channels/${enc(channelId)}/test`,
       { method: "POST" },
     ),
 
@@ -623,45 +658,45 @@ export const api = {
     if (opts?.limit) q.set("limit", String(opts.limit));
     const qs = q.toString();
     return request<WebhookDelivery[]>(
-      `/api/v1/workspaces/${workspaceId}/webhook-deliveries${qs ? `?${qs}` : ""}`,
+      `/api/v1/workspaces/${enc(workspaceId)}/webhook-deliveries${qs ? `?${qs}` : ""}`,
     );
   },
 
   retryWebhookDelivery: (workspaceId: string, deliveryId: string) =>
     request<{ id: string; status: string; retried: boolean; message: string }>(
-      `/api/v1/workspaces/${workspaceId}/webhook-deliveries/${deliveryId}/retry`,
+      `/api/v1/workspaces/${enc(workspaceId)}/webhook-deliveries/${enc(deliveryId)}/retry`,
       { method: "POST" },
     ),
 
   // --- webdog.ai parity: brand-aware dashboard ---
   brandInfo: (workspaceId: string, url: string, opts?: { signal?: AbortSignal }) =>
-    request<BrandInfo>(`/api/v1/workspaces/${workspaceId}/monitors/brand-info`, {
+    request<BrandInfo>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/brand-info`, {
       method: "POST",
       body: JSON.stringify({ url }),
       signal: opts?.signal,
     }),
 
   enrichBrand: (workspaceId: string, monitorId: string) =>
-    request<Monitor>(`/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/brand`, {
+    request<Monitor>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/brand`, {
       method: "POST",
     }),
 
   /** Queue a fresh live screenshot of the page; poll the monitor for `brand.preview_at`. */
   refreshLivePreview: (workspaceId: string, monitorId: string) =>
     request<{ queued: boolean }>(
-      `/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/brand/preview`,
+      `/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/brand/preview`,
       { method: "POST" },
     ),
 
   selectorPreview: (workspaceId: string, url: string, jsRequired?: boolean) =>
-    request<SelectorPreview>(`/api/v1/workspaces/${workspaceId}/monitors/selector-preview`, {
+    request<SelectorPreview>(`/api/v1/workspaces/${enc(workspaceId)}/monitors/selector-preview`, {
       method: "POST",
       body: JSON.stringify(jsRequired ? { url, js_required: true } : { url }),
     }),
 
   // --- webdog.ai parity: per-account (bring-your-own) keys ---
   getWorkspaceSettings: (workspaceId: string) =>
-    request<WorkspaceSettings>(`/api/v1/workspaces/${workspaceId}/settings`),
+    request<WorkspaceSettings>(`/api/v1/workspaces/${enc(workspaceId)}/settings`),
 
   getModelCatalog: () => request<ModelCatalog>("/api/v1/model-catalog"),
 
@@ -675,7 +710,7 @@ export const api = {
       email_from?: string;
     },
   ) =>
-    request<WorkspaceInfo>(`/api/v1/workspaces/${workspaceId}`, {
+    request<WorkspaceInfo>(`/api/v1/workspaces/${enc(workspaceId)}`, {
       method: "PATCH",
       body: JSON.stringify(body),
     }),
@@ -683,7 +718,7 @@ export const api = {
   // --- webdog.ai parity: public share links ---
   createShareLink: (workspaceId: string, monitorId: string, expiresDays?: number) =>
     request<ShareLinkCreated>(
-      `/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/share-links`,
+      `/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/share-links`,
       {
         method: "POST",
         body: JSON.stringify({ expires_days: expiresDays ?? null }),
@@ -692,52 +727,52 @@ export const api = {
 
   listShareLinks: (workspaceId: string, monitorId: string) =>
     request<ShareLinkRow[]>(
-      `/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/share-links`,
+      `/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/share-links`,
     ),
 
   revokeShareLink: (workspaceId: string, monitorId: string, linkId: string) =>
     request<void>(
-      `/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/share-links/${linkId}`,
+      `/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/share-links/${enc(linkId)}`,
       { method: "DELETE" },
     ),
 
   getPublicShare: (token: string) =>
-    publicGet<PublicShare>(`/api/v1/public/share/${encodeURIComponent(token)}`),
+    publicGet<PublicShare>(`/api/v1/public/share/${enc(token)}`),
 
   // --- webdog.ai parity: team invite links ---
   createInvite: (
     workspaceId: string,
     body: { role: string; max_uses: number; expires_days: number | null },
   ) =>
-    request<InviteCreated>(`/api/v1/workspaces/${workspaceId}/invites`, {
+    request<InviteCreated>(`/api/v1/workspaces/${enc(workspaceId)}/invites`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
 
   listInvites: (workspaceId: string) =>
-    request<InviteRow[]>(`/api/v1/workspaces/${workspaceId}/invites`),
+    request<InviteRow[]>(`/api/v1/workspaces/${enc(workspaceId)}/invites`),
 
   revokeInvite: (workspaceId: string, inviteId: string) =>
-    request<void>(`/api/v1/workspaces/${workspaceId}/invites/${inviteId}`, {
+    request<void>(`/api/v1/workspaces/${enc(workspaceId)}/invites/${enc(inviteId)}`, {
       method: "DELETE",
     }),
 
   previewInvite: (token: string) =>
-    publicGet<InvitePreview>(`/api/v1/invites/${encodeURIComponent(token)}/preview`),
+    publicGet<InvitePreview>(`/api/v1/invites/${enc(token)}/preview`),
 
   redeemInvite: (token: string) =>
-    request<InviteRedeem>(`/api/v1/invites/${encodeURIComponent(token)}/redeem`, {
+    request<InviteRedeem>(`/api/v1/invites/${enc(token)}/redeem`, {
       method: "POST",
     }),
 
   bulkAction: (workspaceId: string, body: { monitor_ids: string[]; action: string }) =>
     request<{ updated?: number; deleted?: number; missing: string[] }>(
-      `/api/v1/workspaces/${workspaceId}/monitors/bulk`,
+      `/api/v1/workspaces/${enc(workspaceId)}/monitors/bulk`,
       { method: "POST", body: JSON.stringify(body) },
     ),
 
   badgeUrl: (workspaceId: string, monitorId: string) =>
-    `${config.apiBaseUrl}/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/badge.svg`,
+    `${config.apiBaseUrl}/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/badge.svg`,
 
   // SSE via fetch streaming (sends cookies and optional dev X-Internal-Token).
   //
@@ -754,7 +789,7 @@ export const api = {
   ) => {
     const headers = await authHeaders();
     const res = await fetch(
-      `${config.apiBaseUrl}/api/v1/workspaces/${workspaceId}/monitors/${monitorId}/events`,
+      `${config.apiBaseUrl}/api/v1/workspaces/${enc(workspaceId)}/monitors/${enc(monitorId)}/events`,
       {
         headers: { ...headers, Accept: "text/event-stream" },
         credentials: "include",
@@ -762,7 +797,12 @@ export const api = {
         cache: "no-store",
       },
     );
-    if (!res.ok || !res.body) throw new ApiError(res.status, "SSE failed", null);
+    if (!res.ok || !res.body) {
+      if (res.status === 401) {
+        for (const listener of unauthorizedListeners) listener();
+      }
+      throw new ApiError(res.status, "SSE failed", null);
+    }
 
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -793,12 +833,14 @@ export const api = {
       onEvent(event, parsed);
     };
 
+    let finished = false;
     try {
       while (true) {
         const { done, value } = await reader.read();
         if (done) {
           buffer += decoder.decode().replace(/\r/g, "");
           if (buffer.trim() !== "") dispatch(buffer);
+          finished = true;
           break;
         }
         // Drop CR outright: it is only ever a line terminator here (JSON escapes
@@ -812,6 +854,9 @@ export const api = {
         }
       }
     } finally {
+      if (!finished) {
+        await reader.cancel().catch(() => {});
+      }
       reader.releaseLock();
     }
   },

@@ -49,7 +49,14 @@ from app.services.extract import (
     extract_selector_markdown,
 )
 from app.services.fetcher import FetchResult
-from app.services.storage import StorageError, get_bytes, put_bytes, snapshot_object_key
+from app.services.live_events import publish_monitor_event
+from app.services.storage import (
+    StorageError,
+    get_bytes,
+    object_exists,
+    put_bytes,
+    snapshot_object_key,
+)
 from app.services.structured import (
     diff_lists,
     extract_html_list,
@@ -544,11 +551,18 @@ def _extract_and_store_snapshot(
             )
             if ct and "image" in ct:
                 try:
-                    put_bytes(
-                        key=f"screenshots/{monitor.id}/{run.id}.png",
-                        data=result.content,
-                        content_type="image/png",
-                    )
+                    shot_key = f"screenshots/{monitor.id}/{run.id}.png"
+                    if not object_exists(shot_key):
+                        from app.services.visual import encode_bounded_screenshot
+
+                        encoded = encode_bounded_screenshot(result.content)
+                        if encoded is not None:
+                            shot_data, shot_content_type = encoded
+                            put_bytes(
+                                key=shot_key,
+                                data=shot_data,
+                                content_type=shot_content_type,
+                            )
                 except Exception as s_exc:
                     logger.debug("snapshot_screenshot_key_failed error=%s", s_exc)
             add_storage_bytes(db, monitor.workspace_id, nbytes=len(result.content))
@@ -639,7 +653,7 @@ def _detect_change(
             MonitorRun.config_version == monitor.config_version,
             MonitorRun.id != run.id,
         )
-        .order_by(MonitorRun.finished_at.desc())
+        .order_by(MonitorRun.finished_at.desc().nulls_last(), MonitorRun.created_at.desc())
         .limit(1)
     )
 
@@ -715,7 +729,14 @@ def _detect_change(
         return PipelineResult(status=run.status, content_hash=digest, unchanged=True)
 
     # Detect preview truncation: no text_object_key or storage miss, and DB preview indicates truncation
-    preview_truncated = storage_miss and len(prev_text) >= SNAPSHOT_DB_PREVIEW_CHARS
+    preview_truncated = storage_miss and (
+        len(prev_text) >= SNAPSHOT_DB_PREVIEW_CHARS
+        or (
+            prev_snapshot is not None
+            and prev_snapshot.text_object_key is not None
+            and len(prev_text) >= 500
+        )
+    )
     if monitor.mode == "visual":
         from app.config import get_settings
         from app.services.visual import visual_diff_summary
@@ -1285,6 +1306,7 @@ def _commit_terminal_success(db: Session, run: MonitorRun) -> bool:
     caller must roll back and report ``run_reaped``.
     """
     now = datetime.now(UTC)
+    monitor_id = vars(run).get("monitor_id")
     # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
     terminal = db.execute(
         sa_update(MonitorRun)
@@ -1312,6 +1334,8 @@ def _commit_terminal_success(db: Session, run: MonitorRun) -> bool:
         db.rollback()
         return False
     db.commit()
+    if monitor_id is not None:
+        publish_monitor_event(monitor_id)
     # Keep the ORM object consistent with the committed row for the rest of
     # the request (PipelineResult reads run.status after commit expiry) without
     # reopening a transaction on the now-idle session.
@@ -1334,7 +1358,9 @@ def _commit_terminal_success(db: Session, run: MonitorRun) -> bool:
     return True
 
 
-def _enqueue_alert_screenshot(change_id: object, monitor_id: object, monitor_mode: str) -> None:
+def _enqueue_alert_screenshot(
+    change_id: object, monitor_id: object, monitor_mode: str, *, is_noise: bool = False
+) -> None:
     """Hand a screenshot capture to the browser_checks queue (never raises).
 
     Visual monitors are skipped: their check already stored the exact capture
@@ -1342,6 +1368,9 @@ def _enqueue_alert_screenshot(change_id: object, monitor_id: object, monitor_mod
     recapture would overwrite it with a later page state and the Visual diff
     slider would then show a change that never triggered the alert.
     """
+    if is_noise:
+        logger.debug("screenshot_enqueue_skipped noise change_id=%s", change_id)
+        return
     if monitor_mode == "visual":
         logger.info("screenshot_enqueue_skipped mode=visual change_id=%s", change_id)
         return
@@ -1466,6 +1495,7 @@ def apply_fetch_result(
 
     # Read pre-commit values before commit expires ORM attributes.
     change_id = change.id
+    change_is_noise = bool(getattr(change, "is_noise", False))
     diff_text = ctx.diff_text
     monitor_mode = monitor.mode
     monitor_id = monitor.id
@@ -1493,8 +1523,8 @@ def apply_fetch_result(
         db.rollback()
         return _reaped_result(None if async_enrich else _live_run_status(db, run))
 
-    if screenshots_enabled:
-        _enqueue_alert_screenshot(change_id, monitor_id, monitor_mode)
+    if screenshots_enabled and not change_is_noise:
+        _enqueue_alert_screenshot(change_id, monitor_id, monitor_mode, is_noise=change_is_noise)
 
     if async_enrich:
         from app.workers.ai_enrich import enrich_change_event

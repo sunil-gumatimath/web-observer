@@ -96,4 +96,5 @@ def lookup_api_key(db: Session, raw: str) -> tuple[ApiKey, Workspace, User | Non
 
 
 def revoke_api_key(db: Session, key: ApiKey) -> None:
-    key.revoked_at = datetime.now(UTC)
+    if key.revoked_at is None:
+        key.revoked_at = datetime.now(UTC)

@@ -106,7 +106,7 @@ Playwright Chromium is **required** for `js_required` monitors (checks routed to
 
 ## 4. Start the stack: Docker, one container
 
-One image / one container runs the full stack via `docker/supervisord.conf` (API :8002, HTTP+notifications worker, AI enrichment worker, browser worker, scheduler, digest loop, retention loop, frontend :3000, and Redis on `127.0.0.1:6379` inside the container). On startup `docker/entrypoint.sh` validates the backend configuration (`APP_ENV`, `SECRET_KEY`, `INTERNAL_API_TOKEN`, `DATABASE_URL`) and runs `python -m app.migrate` (locked `alembic upgrade head`; set `WEB_OBSERVER_SKIP_MIGRATIONS=true` if migrations run as a separate release step). The image sets `WEB_OBSERVER_CHROMIUM_NO_SANDBOX=true` by default for container runtimes without user namespaces (override to `"false"` where user namespaces are enabled):
+One image / one container runs the full stack via `docker/supervisord.conf` (API :8002, HTTP+notifications worker, AI enrichment worker, browser worker, scheduler, digest loop, retention loop, frontend :3000, and Redis on `127.0.0.1:6379` inside the container). On startup `docker/entrypoint.sh` validates the backend configuration (`APP_ENV`, `SECRET_KEY`, `INTERNAL_API_TOKEN`, `DATABASE_URL`) and runs `python -m app.migrate` (locked `alembic upgrade head`; set `WEB_OBSERVER_SKIP_MIGRATIONS=true` if migrations run as a separate release step). The image sets `WEB_OBSERVER_CHROMIUM_NO_SANDBOX=false` by default (override to `"true"` only on container runtimes without user namespaces):
 
 ```powershell
 ./scripts/docker-up.sh           # build + start (first run takes a few minutes)
@@ -305,7 +305,7 @@ Staging/production are not configured (hosting config removed).
 ## 9. Release basics
 
 - Migrations via Alembic (`alembic upgrade head`), the schema's only source of truth
-  (head revision: `034_drop_stripe_columns`); container startup applies
+  (head revision: `035_brand_jsonb_snapshot_ws_idx`); container startup applies
   pending migrations automatically under a Postgres advisory lock unless
   `WEB_OBSERVER_SKIP_MIGRATIONS=true` is set
 - Several downgrades are **not** restorations. Snapshot the database before
@@ -387,12 +387,7 @@ a defect.
 Per-workspace quota **values** (max monitors, checks/day, browser checks/day,
 response size, storage, deliveries/day, per-domain rate and concurrency, API
 rate limit) are not repeated here. Effective plan limits live in
-`backend/app/services/plans.py` (served at `GET /api/v1/billing/plans`; Stripe checkout and webhook routes are removed); the
-`MAX_*` variables in [`.env.example`](../.env.example) are fallback defaults
-used only when a workspace has no plan row, so they are **not** the enforced
-values for normal workspaces. The exception is `MAX_WORKSPACES_PER_USER`: a
-per-user cap on user-created workspaces enforced on every create regardless of
-plan (`0` disables it).
+`backend/app/services/plans.py` (served at `GET /api/v1/billing/plans`; Stripe checkout and webhook routes are removed). The only workspace/quota cap variable in [`.env.example`](../.env.example) is `MAX_WORKSPACES_PER_USER`: a per-user cap on user-created workspaces enforced on every create regardless of plan (`0` disables it).
 The security rationale behind the limits lives in the
 [threat model](security/threat-model.md).
 

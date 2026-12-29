@@ -28,7 +28,7 @@ _JS_PREVIEW_SEMAPHORE = threading.BoundedSemaphore(2)
 
 # Tags that must never reach the preview renderer. ``style``/``link`` are
 # included: page CSS would leak out of the preview container and restyle the
-# dashboard itself (inline ``style=""`` attributes are safe and are kept).
+# dashboard itself. ``base`` is dropped so only our single injected tag remains.
 _DROP_TAGS = (
     "script",
     "noscript",
@@ -41,6 +41,7 @@ _DROP_TAGS = (
     "embed",
     "template",
     "meta",
+    "base",
 )
 
 
@@ -71,7 +72,7 @@ def _inject_base(html: str, base_url: str) -> str:
     safe = _html_escape(base_url, quote=True)
     tag = f'<base href="{safe}">'
     if re.search(r"<base\b", html, re.IGNORECASE):
-        return re.sub(r"<base\b[^>]*>", lambda _m: tag, html, count=1, flags=re.IGNORECASE)
+        html = re.sub(r"<base\b[^>]*>", "", html, flags=re.IGNORECASE)
     match = re.search(r"<head\b[^>]*>", html, re.IGNORECASE)
     if match:
         pos = match.end()
@@ -108,7 +109,13 @@ def sanitize_preview_html(html: str, base_url: str) -> str:
         if not attrs:
             continue
         # Inline event handlers (onclick, onload, ...) never reach the client.
-        for name in [k for k in attrs if k.lower().startswith("on")]:
+        # Also drop inline style and secondary resource/navigation attrs.
+        for name in [
+            k
+            for k in attrs
+            if k.lower().startswith("on")
+            or k.lower() in ("style", "srcset", "poster", "background", "ping")
+        ]:
             del attrs[name]
         # Neutralize navigation/loading targets with dangerous schemes.
         for name in ("href", "src", "action", "formaction", "xlink:href"):

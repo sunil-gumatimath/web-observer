@@ -353,3 +353,10 @@ def test_migration_026_chain_and_columns() -> None:
     assert mod.down_revision == "025_fk_and_created_at_indexes"
     for col in ("wait_selector", "http_method", "request_headers_ciphertext", "request_body"):
         assert col in Monitor.__table__.columns
+
+
+def test_build_visual_diff_png_skips_oversized_same_size_images(monkeypatch) -> None:
+    png = _make_png(16, 16, (255, 255, 255))
+    monkeypatch.setattr(visual, "_MAX_IMAGE_PIXELS", 200)
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", Image.MAX_IMAGE_PIXELS)
+    assert visual.build_visual_diff_png(png, png) is None

@@ -9,6 +9,7 @@ read-modify-write last-writer-wins.
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import UTC, datetime
 
@@ -19,6 +20,8 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import UsageCounter
+
+logger = logging.getLogger(__name__)
 
 
 def period_start_utc(now: datetime | None = None) -> datetime:
@@ -52,7 +55,10 @@ def get_or_create_counter(
     _ensure_rollback_hook()
     start = period_start_utc(now)
     cache = getattr(db, "info", None)
-    cache_key = ("usage_counter", workspace_id, start)
+    cache_key = (_COUNTER_CACHE_PREFIX, workspace_id, start)
+    in_nested = bool(
+        callable(getattr(db, "in_nested_transaction", None)) and db.in_nested_transaction()
+    )
     if isinstance(cache, dict):
         cached_counter = cache.get(cache_key)
         if cached_counter is not None:
@@ -98,7 +104,9 @@ def get_or_create_counter(
             counter = UsageCounter(workspace_id=workspace_id, period_start=start)
             db.add(counter)
             db.flush()
-        if isinstance(cache, dict):
+            if isinstance(cache, dict) and not in_nested:
+                cache[cache_key] = counter
+        elif isinstance(cache, dict):
             cache[cache_key] = counter
         return counter
     db.flush()
@@ -108,7 +116,7 @@ def get_or_create_counter(
             UsageCounter.period_start == start,
         )
     ).scalar_one()
-    if isinstance(cache, dict):
+    if isinstance(cache, dict) and not in_nested:
         cache[cache_key] = counter
     return counter
 
@@ -116,12 +124,37 @@ def get_or_create_counter(
 def _increment(db: Session, counter: UsageCounter, column: str, n: int) -> UsageCounter:
     # Atomic SQL increment: concurrent transactions can no longer lose
     # updates the way the old read-modify-write (`counter.x += n`) did.
+    # Capture lookup fields before executing so a stale cached row dropped by
+    # a savepoint rollback can be evicted and retried without touching expired state.
+    counter_vars = vars(counter)
+    ws_id = counter_vars.get("workspace_id")
+    pstart = counter_vars.get("period_start")
     # pi-lens-ignore: python-sql-injection - fixed column name, params bound
-    db.execute(
+    res = db.execute(
         sa_update(UsageCounter)
         .where(UsageCounter.id == counter.id)
         .values({column: getattr(UsageCounter, column) + n})
     )
+    if res is not None and getattr(res, "rowcount", 1) == 0:
+        cache = getattr(db, "info", None)
+        if isinstance(cache, dict) and ws_id is not None and pstart is not None:
+            cache.pop((_COUNTER_CACHE_PREFIX, ws_id, pstart), None)
+        if ws_id is not None:
+            fresh = get_or_create_counter(db, ws_id, now=pstart)
+            # pi-lens-ignore: python-sql-injection - fixed column name, params bound
+            retry_res = db.execute(
+                sa_update(UsageCounter)
+                .where(UsageCounter.id == fresh.id)
+                .values({column: getattr(UsageCounter, column) + n})
+            )
+            if retry_res is not None and getattr(retry_res, "rowcount", 1) == 0:
+                logger.warning(
+                    "usage_counter_increment_missed workspace_id=%s column=%s counter_id=%s",
+                    ws_id,
+                    column,
+                    fresh.id,
+                )
+            counter = fresh
     # Expire so the next read reloads the summed value from the DB.
     db.expire(counter)
     return counter

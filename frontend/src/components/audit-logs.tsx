@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, ErrorBox, SectionTitle } from "@/components/ui";
 import { api } from "@/lib/api";
 import { fetchCached, readCache } from "@/lib/query-cache";
@@ -14,9 +14,22 @@ export function AuditLogsPanel({ workspaceId }: { workspaceId: string }) {
   const [logs, setLogs] = useState<AuditLogRow[]>(initialLogs ?? []);
   const [loading, setLoading] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+
+  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
+  if (workspaceId !== prevWorkspaceId) {
+    setPrevWorkspaceId(workspaceId);
+    const nextCached = workspaceId
+      ? readCache<AuditLogRow[]>(cacheKeys.auditLogs(workspaceId))?.data
+      : undefined;
+    setLogs(nextCached ?? []);
+    setErr(null);
+    setLoading(false);
+  }
 
   const load = useCallback(async (force = false) => {
     if (!workspaceId) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setErr(null);
     try {
@@ -25,20 +38,26 @@ export function AuditLogsPanel({ workspaceId }: { workspaceId: string }) {
         () => api.listAuditLogs(workspaceId, { limit: 100 }),
         { force, maxAgeMs: force ? 0 : 5_000 },
       );
-      setLogs(list);
+      if (seq === loadSeqRef.current) setLogs(list);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Failed to load audit logs");
+      if (seq === loadSeqRef.current) {
+        setErr(e instanceof Error ? e.message : "Failed to load audit logs");
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [workspaceId]);
 
   useEffect(() => {
+    const seqRef = loadSeqRef;
     // Start after the current render commits; keeps the effect body free of
     // synchronous state updates while preserving the same fetch behaviour.
     queueMicrotask(() => {
       void load();
     });
+    return () => {
+      seqRef.current += 1;
+    };
   }, [load]);
 
   return (

@@ -41,7 +41,7 @@ from app.models import (
     WorkspaceMember,
 )
 from app.models.entities import OutboxStatus, RunStatus
-from app.routers import enterprise, monitors_history, notifications, sharing
+from app.routers import enterprise, notifications, sharing
 from app.schemas import MonitorCreate, MonitorUpdate
 from app.security.ssrf import (
     MAX_PINNED_CONNECT_IPS,
@@ -187,7 +187,7 @@ def test_browser_fetch_installs_context_route_ws_popup_and_sw_block(monkeypatch)
             # Exercise registered context guards before closing.
             assert self._http_handler is not None
             for req_url, expected in [
-                ("https://example.com/app.js", "continue"),
+                ("https://example.com/app.js", "fulfill"),
                 ("https://example.com:8443/secret", "abort"),
                 ("http://example.com/downgrade", "abort"),
                 ("http://169.254.169.254/latest", "abort"),
@@ -195,6 +195,7 @@ def test_browser_fetch_installs_context_route_ws_popup_and_sw_block(monkeypatch)
                 outcomes: list[str] = []
                 route_obj = SimpleNamespace(
                     continue_=lambda o=outcomes: o.append("continue"),
+                    fulfill=lambda o=outcomes, **_kw: o.append("fulfill"),
                     abort=lambda o=outcomes: o.append("abort"),
                 )
                 self._http_handler(route_obj, SimpleNamespace(url=req_url, resource_type="script"))
@@ -227,8 +228,20 @@ def test_browser_fetch_installs_context_route_ws_popup_and_sw_block(monkeypatch)
         def __exit__(self, *a):
             return False
 
+    from contextlib import contextmanager
+
+    @contextmanager
+    def _fake_stream(url, **_kw):
+        yield SimpleNamespace(
+            status_code=200,
+            headers={"content-type": "application/javascript"},
+            iter_bytes=lambda: iter([b"console.log(1)"]),
+            iter_raw=lambda: iter([b"console.log(1)"]),
+        )
+
     fake_sync = SimpleNamespace(TimeoutError=TimeoutError, sync_playwright=lambda: _FakePW())
     monkeypatch.setitem(sys.modules, "playwright.sync_api", fake_sync)
+    monkeypatch.setattr(bf, "_pinned_stream", _fake_stream)
     monkeypatch.setattr(
         bf,
         "validate_url_for_fetch",
@@ -1438,10 +1451,6 @@ def test_redeem_invite_existing_member_reports_actual_membership_role() -> None:
         engine.dispose()
 
 
-def test_monitors_router_has_no_unused_import_regressions() -> None:
-    assert monitors_history.value_history is not None
-
-
 # ---------------------------------------------------------------------------
 # CodeRabbit review hardening regressions
 # ---------------------------------------------------------------------------
@@ -1615,10 +1624,13 @@ def test_create_api_key_rechecks_membership_under_workspace_lock() -> None:
             )
             ws_obj = db.get(Workspace, ws_id)
             assert ws_obj is not None
+            from fastapi import Response
+
             with pytest.raises(HTTPException) as exc:
                 enterprise.create_key(
                     ws_id,
                     enterprise.ApiKeyCreate(name="after-removal", role="admin"),
+                    Response(),
                     db,
                     admin_principal,
                     ws_obj,
@@ -1628,7 +1640,11 @@ def test_create_api_key_rechecks_membership_under_workspace_lock() -> None:
         engine.dispose()
 
 
-def test_notification_channel_unique_constraint_enforces_409_on_patch_integrity_error() -> None:
+def test_notification_channel_unique_constraint_enforces_409_on_patch_integrity_error(
+    monkeypatch,
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
@@ -1645,18 +1661,33 @@ def test_notification_channel_unique_constraint_enforces_409_on_patch_integrity_
             )
             db.add_all([c1, c2])
             db.commit()
+            ws_id, c2_id = ws.id, c2.id
+            principal = AuthPrincipal(user=admin, is_internal=False, email=admin.email)
 
-            # DB-level unique constraint blocks duplicate insert even bypassing router check.
-            from sqlalchemy.exc import IntegrityError
+            def _raise_integrity() -> None:
+                raise IntegrityError("UPDATE notification_channels", {}, Exception("unique"))
 
-            db.add(
-                NotificationChannel(
-                    workspace_id=ws.id, type="email", address="one@example.com", enabled=True
+            rolled_back = False
+            orig_rollback = db.rollback
+
+            def _spy_rollback() -> None:
+                nonlocal rolled_back
+                rolled_back = True
+                orig_rollback()
+
+            monkeypatch.setattr(db, "commit", _raise_integrity)
+            monkeypatch.setattr(db, "rollback", _spy_rollback)
+            with pytest.raises(HTTPException) as exc:
+                notifications.update_notification_channel(
+                    ws_id,
+                    c2_id,
+                    notifications.NotificationChannelUpdate(address="three@example.com"),
+                    db,
+                    principal,
+                    ws,
                 )
-            )
-            with pytest.raises(IntegrityError):
-                db.commit()
-            db.rollback()
+            assert exc.value.status_code == 409
+            assert rolled_back is True
     finally:
         engine.dispose()
 
@@ -1936,3 +1967,175 @@ def test_verify_browser_navigation_origin_blocks_off_origin_redirects() -> None:
     with pytest.raises(bf.FetchError) as exc2:
         bf.verify_browser_navigation_origin(off_page, None, pinned_url="https://example.com/start")
     assert exc2.value.code == "redirect_blocked"
+
+
+def test_fulfill_pinned_same_origin_route_uses_pinned_stream_and_caps_bytes(
+    monkeypatch,
+) -> None:
+    from contextlib import contextmanager
+
+    calls: list[dict[str, object]] = []
+    consumed_chunks = 0
+    stream_chunks: list[bytes] = [b"hello", b" ", b"world"]
+    resp_spec: list[object] = [
+        200,
+        {"content-type": "text/plain", "set-cookie": "a=1"},
+        stream_chunks,
+    ]
+
+    class _FakeResp:
+        def __init__(self, status_code: int, headers: dict[str, str], chunks: list[bytes]):
+            self.status_code = status_code
+            self.headers = httpx.Headers(headers)
+            self._chunks = chunks
+
+        def iter_bytes(self):
+            nonlocal consumed_chunks
+            for c in self._chunks:
+                consumed_chunks += 1
+                yield c
+
+        def iter_raw(self):
+            return self.iter_bytes()
+
+    @contextmanager
+    def _fake_pinned_stream(url, *, timeout, headers, method="GET", content=None, deadline=None):
+        calls.append({"url": url, "headers": dict(headers), "method": method})
+        status, hdrs, chunks = resp_spec
+        yield _FakeResp(status, hdrs, chunks)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(bf, "_pinned_stream", _fake_pinned_stream)
+    monkeypatch.setattr(
+        bf,
+        "validate_url_for_fetch",
+        lambda url, **k: SimpleNamespace(url=url, resolved_ips=["93.184.216.34"]),
+    )
+
+    events: list[tuple[str, dict[str, object]]] = []
+    fake_route = SimpleNamespace(
+        fetch=lambda **_k: (_ for _ in ()).throw(AssertionError("route.fetch must not be called")),
+        abort=lambda: events.append(("abort", {})),
+        fulfill=lambda **kw: events.append(("fulfill", kw)),
+    )
+    fake_req = SimpleNamespace(
+        url="https://example.com/data",
+        method="GET",
+        resource_type="fetch",
+        headers={"accept-encoding": "gzip, br", "x-test": "1"},
+        is_navigation_request=lambda: False,
+    )
+
+    # 1. Valid response uses _pinned_stream and strips caller Accept-Encoding.
+    bf.fulfill_pinned_same_origin_route(
+        fake_route,
+        fake_req,
+        pinned_url="https://example.com/",
+        max_response_bytes=32,
+        deadline=bf.time.perf_counter() + 5.0,
+        doc_redirects=[0],
+        timeout_seconds=5.0,
+    )
+    assert len(calls) == 1
+    assert calls[0]["headers"]["Accept-Encoding"] == "identity"  # type: ignore[index]
+    assert events[-1][0] == "fulfill"
+    assert events[-1][1]["body"] == b"hello world"
+
+    # 2. Oversized streamed body without Content-Length aborts before reading remaining chunks.
+    consumed_chunks = 0
+    resp_spec[2] = [b"x" * 10, b"y" * 10, b"z" * 10]
+    bf.fulfill_pinned_same_origin_route(
+        fake_route,
+        fake_req,
+        pinned_url="https://example.com/",
+        max_response_bytes=15,
+        deadline=bf.time.perf_counter() + 5.0,
+        doc_redirects=[0],
+        timeout_seconds=5.0,
+    )
+    assert events[-1][0] == "abort"
+    assert consumed_chunks == 2
+
+    # 3. Document redirect returns validated 3xx instead of following silently.
+    nav_req = SimpleNamespace(
+        url="https://example.com/",
+        method="GET",
+        resource_type="document",
+        headers={},
+        is_navigation_request=lambda: True,
+    )
+
+    resp_spec[:] = [302, {"location": "/next"}, []]
+
+    doc_redirects = [0]
+    bf.fulfill_pinned_same_origin_route(
+        fake_route,
+        nav_req,
+        pinned_url="https://example.com/",
+        max_response_bytes=32,
+        deadline=bf.time.perf_counter() + 5.0,
+        doc_redirects=doc_redirects,
+        timeout_seconds=5.0,
+    )
+    assert doc_redirects == [1]
+    assert events[-1][0] == "fulfill"
+    assert events[-1][1]["status"] == 302
+    assert events[-1][1]["headers"]["location"] == "https://example.com/next"  # type: ignore[index]
+
+    # 4. all_headers() forwards Cookie while stripping HTTP/2 pseudo-headers and Host.
+    css_req = SimpleNamespace(
+        url="https://example.com/style.css",
+        method="GET",
+        resource_type="stylesheet",
+        headers={"accept-encoding": "gzip"},
+        all_headers=lambda: {
+            ":authority": "example.com",
+            "host": "example.com",
+            "cookie": "sid=abc",
+            "accept-encoding": "gzip, br",
+        },
+        is_navigation_request=lambda: False,
+        redirected_from=None,
+    )
+    resp_spec[:] = [302, {"location": "/assets/theme/style.css", "set-cookie": "theme=dark"}, []]
+    bf.fulfill_pinned_same_origin_route(
+        fake_route,
+        css_req,
+        pinned_url="https://example.com/",
+        max_response_bytes=32,
+        deadline=bf.time.perf_counter() + 5.0,
+        doc_redirects=[0],
+        timeout_seconds=5.0,
+    )
+    last_headers = calls[-1]["headers"]
+    assert last_headers["cookie"] == "sid=abc"  # type: ignore[index]
+    assert ":authority" not in last_headers  # type: ignore[operator]
+    assert "host" not in last_headers  # type: ignore[operator]
+    assert last_headers["Accept-Encoding"] == "identity"  # type: ignore[index]
+    # Stylesheet redirect is returned to Chromium with Location and Set-Cookie intact.
+    assert events[-1][0] == "fulfill"
+    assert events[-1][1]["status"] == 302
+    assert events[-1][1]["headers"]["location"] == "https://example.com/assets/theme/style.css"  # type: ignore[index]
+    assert events[-1][1]["headers"]["set-cookie"] == "theme=dark"  # type: ignore[index]
+
+    # 5. Subresource redirect chain exceeding _MAX_ROUTE_REDIRECTS aborts.
+    chain = None
+    for _ in range(bf._MAX_ROUTE_REDIRECTS):
+        chain = SimpleNamespace(redirected_from=chain)
+    loop_req = SimpleNamespace(
+        url="https://example.com/style.css",
+        method="GET",
+        resource_type="stylesheet",
+        headers={},
+        is_navigation_request=lambda: False,
+        redirected_from=chain,
+    )
+    bf.fulfill_pinned_same_origin_route(
+        fake_route,
+        loop_req,
+        pinned_url="https://example.com/",
+        max_response_bytes=32,
+        deadline=bf.time.perf_counter() + 5.0,
+        doc_redirects=[0],
+        timeout_seconds=5.0,
+    )
+    assert events[-1][0] == "abort"

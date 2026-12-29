@@ -18,8 +18,6 @@ vi.mock("@/lib/api", () => ({
 
 vi.mock("@/lib/workspace", () => ({
   ensureWorkspace: mocks.ensureWorkspace,
-  getActiveWorkspaceId: vi.fn(() => "ws-1"),
-  setActiveWorkspaceId: vi.fn(),
 }));
 
 describe("Tier 1 frontend controls", () => {

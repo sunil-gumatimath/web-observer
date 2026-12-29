@@ -57,6 +57,7 @@ import {
 	useUnsavedChangesWarning,
 } from "@/lib/use-monitor-brand-lookup";
 import { ensureWorkspace, getCachedMe } from "@/lib/workspace";
+import { keysForMode } from "@/lib/thresholds";
 import { fetchCached, invalidateCachePrefix } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
@@ -168,7 +169,19 @@ export default function NewMonitorPage() {
 	}, []);
 
 	useUnsavedChangesWarning(
-		Boolean(name.trim() || url.trim() || cssSelector?.trim()) && !saving,
+		Boolean(
+			name.trim() ||
+				url.trim() ||
+				cssSelector?.trim() ||
+				mode !== "page_content" ||
+				intervalRaw !== "60" ||
+				jsRequired ||
+				screenshotsEnabled ||
+				tagsRaw.trim() ||
+				watchNote.trim() ||
+				semanticTrigger.trim() ||
+				(alertConfig && Object.keys(alertConfig).length > 0),
+		) && !saving,
 	);
 
 	function applyModeSelection(nextMode: MonitorMode, intervalOverride?: number) {
@@ -176,6 +189,12 @@ export default function NewMonitorPage() {
 			setCssSelector(null);
 		}
 		setMode(nextMode);
+		setAlertConfig((prev) => {
+			if (!prev) return null;
+			const allowed = new Set<string>(keysForMode(nextMode));
+			const entries = Object.entries(prev).filter(([k]) => allowed.has(k));
+			return entries.length > 0 ? Object.fromEntries(entries) : null;
+		});
 		if (intervalOverride !== undefined) {
 			setIntervalRaw(String(Math.max(intervalOverride, minInterval)));
 		} else if (nextMode === "security_scan") {
@@ -184,6 +203,9 @@ export default function NewMonitorPage() {
 		if (nextMode === "visual") {
 			setJsRequired(true);
 			setScreenshotsEnabled(true);
+		} else if (mode === "visual") {
+			setJsRequired(false);
+			setScreenshotsEnabled(false);
 		} else if (intervalOverride !== undefined) {
 			setJsRequired(false);
 		}
@@ -249,7 +271,7 @@ export default function NewMonitorPage() {
 			invalidateCachePrefix(cacheKeys.usage(ws));
 			// run_now is handled server-side in the same POST to avoid a second
 			// round-trip (~0.7s saved). No second await here — navigate immediately.
-			router.push(`/monitors/${monitor.id}?fresh=1`);
+			router.push(runNow ? `/monitors/${monitor.id}?fresh=1` : `/monitors/${monitor.id}`);
 		} catch (err) {
 			setError(err instanceof Error ? err.message : "Failed to create monitor");
 			setSaving(false);

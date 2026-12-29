@@ -256,9 +256,6 @@ def test_async_ai_enqueues_only_after_change_commit(db_session, monkeypatch):
     pending_change = db_session.get(ChangeEvent, result.change_event_id)
     assert pending_change is not None
     assert pending_change.ai_enrichment_pending is True
-    pending_change = db_session.get(ChangeEvent, result.change_event_id)
-    assert pending_change is not None
-    assert pending_change.ai_enrichment_pending is True
 
 
 def test_async_ai_enqueue_and_inline_failure_queues_heuristic_fallback(db_session, monkeypatch):
@@ -420,21 +417,25 @@ def test_retention_deletes_old_snapshots(db_session, monkeypatch):
     monkeypatch.setattr("app.services.retention.delete_object", lambda key: None)
     _ws, mon = _seed_monitor(db_session, with_channel=False)
 
-    run = _make_run(db_session, mon)
-    apply_fetch_result(db_session, monitor=mon, run=run, result=_fetch("old"), store_raw=False)
+    old_run = _make_run(db_session, mon)
+    apply_fetch_result(db_session, monitor=mon, run=old_run, result=_fetch("old"), store_raw=False)
 
-    snap = db_session.scalar(select(Snapshot).limit(1))
-    assert snap is not None
-    # Force old created_at
+    new_run = _make_run(db_session, mon)
+    apply_fetch_result(db_session, monitor=mon, run=new_run, result=_fetch("new"), store_raw=False)
+
+    old_snap = db_session.scalar(select(Snapshot).where(Snapshot.run_id == old_run.id))
+    new_snap = db_session.scalar(select(Snapshot).where(Snapshot.run_id == new_run.id))
+    assert old_snap is not None and new_snap is not None
+    # Force old created_at; new_snap stays as the active baseline.
     from datetime import timedelta
 
-    snap.created_at = datetime.now(UTC) - timedelta(days=60)
+    old_snap.created_at = datetime.now(UTC) - timedelta(days=60)
     db_session.commit()
 
     result = purge_expired_snapshots(db_session, now=datetime.now(UTC))
-    assert result.snapshots_deleted >= 1
+    assert result.snapshots_deleted == 1
     remaining = db_session.scalars(select(Snapshot)).all()
-    assert len(remaining) == 0
+    assert [s.id for s in remaining] == [new_snap.id]
 
 
 def test_quota_blocks_when_exceeded(db_session, monkeypatch):

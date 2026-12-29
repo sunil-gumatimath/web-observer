@@ -7,13 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.config import get_settings
-
-
-def _server_key() -> str | None:
-    """The configured server-managed Resend key (may come from .env)."""
-    return get_settings().resend_api_key or None
-
 
 def _settings(resend_api_key: str | None):
     """Settings stub with a deterministic server-managed Resend key."""

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, Input, Label, SectionTitle, Select } from "@/components/ui";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { api } from "@/lib/api";
@@ -17,37 +17,80 @@ export function TeamInvites({ workspaceId }: { workspaceId: string }) {
     : undefined;
   const [invites, setInvites] = useState<InviteRow[]>(initialInvites ?? []);
   const [role, setRole] = useState<string>("member");
-  const [maxUses, setMaxUses] = useState(5);
-  const [expiresDays, setExpiresDays] = useState(7);
+  const [maxUses, setMaxUses] = useState("5");
+  const [expiresDays, setExpiresDays] = useState("7");
   const [creating, setCreating] = useState(false);
   const [generated, setGenerated] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+
+  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
+  if (workspaceId !== prevWorkspaceId) {
+    setPrevWorkspaceId(workspaceId);
+    const nextCached = workspaceId
+      ? readCache<InviteRow[]>(cacheKeys.invites(workspaceId))?.data
+      : undefined;
+    setInvites(nextCached ?? []);
+    setGenerated(null);
+    setMsg(null);
+    setErr(null);
+    setCreating(false);
+  }
 
   const load = useCallback((force = false) => {
     if (!workspaceId) return;
+    const seq = ++loadSeqRef.current;
     fetchCached(
       cacheKeys.invites(workspaceId),
       () => api.listInvites(workspaceId),
       { force, maxAgeMs: force ? 0 : 5_000 },
     )
-      .then(setInvites)
-      .catch(() => setErr("Could not load invites."));
+      .then((rows) => {
+        if (seq === loadSeqRef.current) setInvites(rows);
+      })
+      .catch(() => {
+        if (seq === loadSeqRef.current) setErr("Could not load invites.");
+      });
   }, [workspaceId]);
 
   useEffect(() => {
+    const seqRef = loadSeqRef;
     load();
+    return () => {
+      seqRef.current += 1;
+    };
   }, [load]);
 
   async function create() {
+    const parsedMaxUses = Number(maxUses);
+    if (
+      maxUses.trim() === "" ||
+      !Number.isInteger(parsedMaxUses) ||
+      parsedMaxUses < 1 ||
+      parsedMaxUses > 100
+    ) {
+      setErr("Max uses must be a whole number between 1 and 100.");
+      return;
+    }
+    const parsedExpiresDays = Number(expiresDays);
+    if (
+      expiresDays.trim() === "" ||
+      !Number.isInteger(parsedExpiresDays) ||
+      parsedExpiresDays < 1 ||
+      parsedExpiresDays > 365
+    ) {
+      setErr("Expiry must be a whole number between 1 and 365 days.");
+      return;
+    }
     setCreating(true);
     setErr(null);
     setMsg(null);
     try {
       const r = await api.createInvite(workspaceId, {
         role,
-        max_uses: maxUses,
-        expires_days: expiresDays,
+        max_uses: parsedMaxUses,
+        expires_days: parsedExpiresDays,
       });
       setGenerated(`${window.location.origin}${r.url}`);
       setMsg("Share the link below. The full token is shown only once.");
@@ -70,6 +113,7 @@ export function TeamInvites({ workspaceId }: { workspaceId: string }) {
       setInvites((rows) => rows.filter((r) => r.id !== id));
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to revoke invite");
+      throw e;
     }
   }
 
@@ -112,7 +156,7 @@ export function TeamInvites({ workspaceId }: { workspaceId: string }) {
             min={1}
             max={100}
             value={maxUses}
-            onChange={(e) => setMaxUses(Number(e.target.value))}
+            onChange={(e) => setMaxUses(e.target.value)}
             className="w-24"
           />
         </div>
@@ -126,7 +170,7 @@ export function TeamInvites({ workspaceId }: { workspaceId: string }) {
             min={1}
             max={365}
             value={expiresDays}
-            onChange={(e) => setExpiresDays(Number(e.target.value))}
+            onChange={(e) => setExpiresDays(e.target.value)}
             className="w-24"
           />
         </div>

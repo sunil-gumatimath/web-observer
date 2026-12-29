@@ -31,10 +31,53 @@ from app.services.domain_guard import (
 )
 from app.services.failure_notify import record_run_outcome
 from app.services.fetcher import FetchError, FetchResult
+from app.services.live_events import publish_monitor_event
 from app.services.pipeline import apply_fetch_result
 from app.workers.notifications import deliver_outbox_message
 
 logger = logging.getLogger(__name__)
+
+# Errors caused by the target page's HTTP/content/policy response or monitor
+# config rather than transport instability. They must not trip the per-domain
+# circuit breaker.
+_NON_TRANSPORT_ERRORS = frozenset(
+    {
+        "extraction_failed",
+        "selector_not_found",
+        "price_not_found",
+        "run_reaped",
+        "blocked_address",
+        "invalid_url",
+        "redirect_blocked",
+        "invalid_request",
+        "http_client_error",
+        "bot_challenge",
+        "js_required_hint",
+        "unsupported_content_type",
+        "response_too_large",
+        "scan_not_configured",
+        "scan_rejected",
+        "no_items",
+        "sitemap_empty",
+        "readme_not_found",
+        "insecure_transport",
+    }
+)
+
+_TERMINAL_SKIP_STATUSES = frozenset(
+    {
+        RunStatus.SUCCEEDED.value,
+        RunStatus.CANCELLED.value,
+        RunStatus.SKIPPED.value,
+    }
+)
+
+
+def _is_transport_error(code: str | None) -> bool:
+    err_code = (code or "").lower()
+    is_4xx = err_code.startswith("http_4") and err_code != "http_429"
+    return err_code not in _NON_TRANSPORT_ERRORS and not is_4xx
+
 
 # Type alias for the fetch callback each actor supplies.
 # Signature: (monitor, db) -> FetchResult
@@ -76,6 +119,8 @@ def fail_run(
     Any pending uncommitted state from the failing path is rolled back first,
     so the fence reads truth and nothing half-applied is flushed alongside.
     """
+    # Read from __dict__ so we never trigger an autoflush on a pending-rollback session.
+    monitor_id = vars(run).get("monitor_id")
     db.rollback()
     now = datetime.now(UTC)
     values: dict = {"error_code": code, "error_message": message, "finished_at": now}
@@ -101,6 +146,10 @@ def fail_run(
             run.id,
         )
         return
+    if monitor_id is None:
+        monitor_id = getattr(run, "monitor_id", None)
+    if monitor_id is not None:
+        publish_monitor_event(monitor_id)
     run.status = RunStatus.FAILED.value
     run.error_code = code
     run.error_message = message
@@ -151,6 +200,9 @@ def requeue_misrouted_run(db: Session, run: MonitorRun, target_actor: object, ru
         if getattr(res, "rowcount", 0) != 1:
             logger.info("misrouted_run_requeue_fenced run_id=%s", run_id)
             return
+        monitor_id = getattr(run, "monitor_id", None)
+        if monitor_id is not None:
+            publish_monitor_event(monitor_id)
         run.status = RunStatus.QUEUED.value
         run.queued_at = now
     else:
@@ -281,18 +333,27 @@ def _record_failure_outcome(
     Also skips failure accounting if the pipeline already committed SUCCEEDED
     and a post-commit step (e.g. record_run_outcome/enqueue_outbox) raised (#99).
     """
-    if _reaper_claimed(db, run):
+    if code == "run_reaped":
+        logger.info(
+            "run_outcome_skipped_reaped run_id=%s code=%s (pipeline returned run_reaped)",
+            run.id,
+            code,
+        )
+        return []
+    live_status, live_error_code = _probe_run_state(db, run)
+    if live_status == RunStatus.FAILED.value and live_error_code == "timeout_reaped":
         logger.info(
             "run_outcome_skipped_reaped run_id=%s code=%s (reaper already FAILED/timeout_reaped)",
             run.id,
             code,
         )
         return []
-    if _run_already_succeeded(db, run):
+    if live_status in _TERMINAL_SKIP_STATUSES:
         logger.info(
-            "run_outcome_skipped_succeeded run_id=%s code=%s (run already committed SUCCEEDED)",
+            "run_outcome_skipped_terminal run_id=%s code=%s status=%s",
             run.id,
             code,
+            live_status,
         )
         return []
     outbox_ids = record_run_outcome(
@@ -319,10 +380,11 @@ def _handle_run_exception(
     record_failure: bool = False,
     check_succeeded_first: bool = False,
 ) -> None:
-    if record_failure and domain and not check_succeeded_first:
+    should_record_domain = record_failure and bool(domain) and _is_transport_error(code)
+    if should_record_domain and domain and not check_succeeded_first:
         record_domain_failure(domain)
     fail_run(db, run, code, message, http_status=http_status)
-    if record_failure and domain and check_succeeded_first:
+    if should_record_domain and domain and check_succeeded_first:
         if not _run_already_succeeded(db, run):
             record_domain_failure(domain)
     if not pipeline_entered:
@@ -411,6 +473,7 @@ def execute_monitored_run(
         if claimed.rowcount != 1:  # type: ignore[attr-defined]
             logger.info("run_not_claimable run_id=%s", run_id)
             return False
+        publish_monitor_event(monitor.id)
 
         slot_acquired = False
         pipeline_entered = False
@@ -432,21 +495,7 @@ def execute_monitored_run(
                 db.commit()
                 succeeded = True
             else:
-                _NON_TRANSPORT_ERRORS = frozenset(
-                    {
-                        "extraction_failed",
-                        "selector_not_found",
-                        "price_not_found",
-                        "run_reaped",
-                        "blocked_address",
-                        "invalid_url",
-                        "redirect_blocked",
-                        "invalid_request",
-                    }
-                )
-                err_code = (pipeline.error_code or "").lower()
-                is_4xx = err_code.startswith("http_4") and err_code != "http_429"
-                if err_code not in _NON_TRANSPORT_ERRORS and not is_4xx:
+                if _is_transport_error(pipeline.error_code):
                     record_domain_failure(domain)
                 outbox_extra = _record_failure_outcome(
                     db,

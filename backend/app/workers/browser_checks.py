@@ -48,6 +48,24 @@ def run_browser_check(run_id: str) -> None:
             requeue_misrouted_run(db, run, run_http_check, run_id)
             return True
 
+        from app.services.pipeline import monitor_uses_custom_request
+
+        if needs_browser(monitor) and monitor_uses_custom_request(monitor):
+            from app.workers.run_guard import fail_run
+
+            fail_run(
+                db,
+                run,
+                "invalid_request",
+                "Custom HTTP method, request body, or request headers are not supported with JavaScript rendering.",
+                from_statuses=(
+                    RunStatus.SCHEDULED.value,
+                    RunStatus.QUEUED.value,
+                    RunStatus.RUNNING.value,
+                ),
+            )
+            return True
+
         wants_screenshot[0] = monitor.mode != "visual" and bool(
             getattr(monitor, "screenshots_enabled", False)
         )
@@ -160,6 +178,7 @@ def run_browser_check(run_id: str) -> None:
                     wait_selector=getattr(monitor, "wait_selector", None),
                     ignore_selectors=getattr(monitor, "ignore_selectors", None),
                     allow_public_assets=True,
+                    max_height_px=12_000,
                 )
             except FetchError as exc:
                 # The clip region the monitor watches no longer exists. Once a
@@ -274,6 +293,27 @@ def run_browser_check(run_id: str) -> None:
             run_succeeded,
         )
         return
+    # Skip hero preview if a non-noise ChangeEvent already enqueued capture_alert_screenshot.
+    try:
+        from uuid import UUID
+
+        from sqlalchemy import select
+
+        run_uuid = UUID(str(run_id))
+        with SessionLocal() as db:
+            alert_change_id = db.scalar(
+                select(ChangeEvent.id)
+                .where(
+                    ChangeEvent.run_id == run_uuid,
+                    ChangeEvent.is_noise.is_(False),
+                )
+                .limit(1)
+            )
+        if alert_change_id is not None:
+            logger.debug("run_screenshot_skipped_alert_exists run_id=%s", run_id)
+            return
+    except Exception as chk_exc:  # noqa: BLE001 - best-effort dedup
+        logger.debug("run_screenshot_dedup_check_failed run_id=%s error=%s", run_id, chk_exc)
     try:
         capture_run_screenshot.send(run_id)
     except Exception as e_exc:  # noqa: BLE001 - hero preview is advisory
@@ -380,6 +420,9 @@ def capture_alert_screenshot(change_event_id: str) -> None:
         if change is None:
             logger.warning("screenshot_change_missing change_id=%s", change_event_id)
             return
+        if getattr(change, "is_noise", False):
+            logger.debug("screenshot_skipped_noise change_id=%s", change_event_id)
+            return
         monitor = db.get(Monitor, change.monitor_id)
         if monitor is None:
             logger.warning("screenshot_monitor_missing change_id=%s", change_event_id)
@@ -387,7 +430,16 @@ def capture_alert_screenshot(change_event_id: str) -> None:
         if change.run_id is None:
             return
         screenshot_path = f"screenshots/{monitor.id}/{change.run_id}.png"
-        if object_exists(screenshot_path):
+        try:
+            already_stored = object_exists(screenshot_path)
+        except Exception as exc:  # noqa: BLE001 - best-effort screenshot check
+            logger.warning(
+                "screenshot_exists_check_failed change_id=%s error=%s",
+                change_event_id,
+                exc,
+            )
+            already_stored = False
+        if already_stored:
             updated = _attach_screenshot_to_pending(db, change, screenshot_path)
             logger.info(
                 "screenshot_reused change_id=%s outbox_updated=%s",
@@ -443,7 +495,12 @@ def capture_run_screenshot(run_id: str) -> None:
         if monitor.mode == "visual" or not monitor.screenshots_enabled:
             return
         screenshot_path = f"screenshots/{monitor.id}/{run.id}.png"
-        if object_exists(screenshot_path):
+        try:
+            already_stored = object_exists(screenshot_path)
+        except Exception as exc:  # noqa: BLE001 - best-effort screenshot check
+            logger.warning("run_screenshot_exists_check_failed run_id=%s error=%s", run_id, exc)
+            return
+        if already_stored:
             return
         from app.services.visual import MAX_SCREENSHOT_HEIGHT_PX
 

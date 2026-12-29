@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Badge, Button, Card, ErrorBox, SectionTitle, Select, SuccessBox } from "@/components/ui";
 import { ConfirmButton } from "@/components/confirm-dialog";
 import { api } from "@/lib/api";
@@ -20,9 +20,25 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
   const [removingId, setRemovingId] = useState<string | null>(null);
   const [msg, setMsg] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const loadSeqRef = useRef(0);
+
+  const [prevWorkspaceId, setPrevWorkspaceId] = useState(workspaceId);
+  if (workspaceId !== prevWorkspaceId) {
+    setPrevWorkspaceId(workspaceId);
+    const nextCached = workspaceId
+      ? readCache<WorkspaceMemberRow[]>(cacheKeys.members(workspaceId))?.data
+      : undefined;
+    setMembers(nextCached ?? []);
+    setLoading(false);
+    setUpdatingId(null);
+    setRemovingId(null);
+    setMsg(null);
+    setErr(null);
+  }
 
   const load = useCallback(async (force = false) => {
     if (!workspaceId) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     try {
       const list = await fetchCached(
@@ -30,20 +46,26 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
         () => api.listMembers(workspaceId),
         { force, maxAgeMs: force ? 0 : 5_000 },
       );
-      setMembers(list);
+      if (seq === loadSeqRef.current) setMembers(list);
     } catch (e) {
-      setErr(e instanceof Error ? e.message : "Failed to load members");
+      if (seq === loadSeqRef.current) {
+        setErr(e instanceof Error ? e.message : "Failed to load members");
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [workspaceId]);
 
   useEffect(() => {
+    const seqRef = loadSeqRef;
     // Start after the current render commits; keeps the effect body free of
     // synchronous state updates while preserving the same fetch behaviour.
     queueMicrotask(() => {
       void load();
     });
+    return () => {
+      seqRef.current += 1;
+    };
   }, [load]);
 
   async function handleRoleChange(userId: string, newRole: string) {
@@ -83,6 +105,7 @@ export function WorkspaceMembers({ workspaceId }: { workspaceId: string }) {
       setMsg("Member removed from workspace.");
     } catch (e) {
       setErr(e instanceof Error ? e.message : "Failed to remove member");
+      throw e;
     } finally {
       setRemovingId(null);
     }

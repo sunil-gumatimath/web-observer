@@ -85,8 +85,10 @@ def verify_csrf_origin(request: Request, settings: Settings) -> None:
     """
     if request.method.upper() in _SAFE_METHODS:
         return
-    origin = _normalize_origin(request.headers.get("origin"))
-    if origin is None:
+    raw_origin = request.headers.get("origin")
+    if raw_origin is not None:
+        origin = _normalize_origin(raw_origin)
+    else:
         origin = _normalize_origin(request.headers.get("referer"))
     allowed = {
         norm
@@ -115,7 +117,7 @@ def _link_email_user(
     by_email = matches[0]
     if len(matches) > 1:
         # Case variants of one email can be different accounts. Never guess.
-        exact = [candidate for candidate in matches if candidate.email == email]
+        exact = [candidate for candidate in matches if candidate.email == normalized]
         if len(exact) != 1:
             raise HTTPException(
                 status_code=409,
@@ -149,11 +151,17 @@ def upsert_github_user(
     Existing user rows are linked by email *only* when GitHub confirms the
     email address is verified, preventing account takeover via unverified emails.
     """
+    normalized_email = email.strip().lower()
     user = db.scalar(select(User).where(User.github_user_id == github_user_id))
     if user is None:
-        by_email = _link_email_user(db, email, github_user_id) if email_verified else None
+        by_email: User | None = None
         try:
             with db.begin_nested():
+                by_email = (
+                    _link_email_user(db, normalized_email, github_user_id)
+                    if email_verified
+                    else None
+                )
                 if by_email is not None:
                     user = by_email
                     if github_login is not None:
@@ -165,16 +173,20 @@ def upsert_github_user(
                         github_user_id=github_user_id,
                         github_login=github_login,
                         avatar_url=avatar_url,
-                        email=email,
+                        email=normalized_email,
                     )
                     db.add(user)
                 db.flush()
         except IntegrityError:
+            if by_email is not None and hasattr(db, "expire"):
+                db.expire(by_email)
             existing = db.scalar(select(User).where(User.github_user_id == github_user_id))
             if existing is not None:
                 return existing
             if email_verified:
-                recovered = _link_email_user(db, email, github_user_id, require_unlinked=True)
+                recovered = _link_email_user(
+                    db, normalized_email, github_user_id, require_unlinked=True
+                )
                 if recovered is not None:
                     if github_login is not None:
                         recovered.github_login = github_login
@@ -189,10 +201,10 @@ def upsert_github_user(
         user.github_login = github_login
     if avatar_url is not None and user.avatar_url != avatar_url:
         user.avatar_url = avatar_url
-    if email_verified and email and user.email != email:
+    if email_verified and normalized_email and user.email != normalized_email:
         try:
             with db.begin_nested():
-                user.email = email
+                user.email = normalized_email
                 db.flush()
         except IntegrityError:
             logger.warning(
@@ -386,10 +398,6 @@ def get_current_principal(
             key_row, ws, user = found
             key_id = key_row.id
             principal = _principal_from_api_key(key_row, ws, user, include_user=True)
-            try:
-                db.rollback()
-            except Exception:  # noqa: BLE001 - rollback is best-effort cleanup
-                pass
             if background_tasks is not None and not getattr(
                 request.state, "_api_key_touched", False
             ):
@@ -560,6 +568,17 @@ def list_user_workspaces(db: Session, principal: AuthPrincipal) -> list[Workspac
     if principal.is_internal:
         return list(db.scalars(select(Workspace).order_by(Workspace.created_at)).all())
     if principal.api_key_workspace_id is not None:
+        if principal.api_key_user_id is not None:
+            ws = db.scalar(
+                select(Workspace)
+                .join(
+                    WorkspaceMember,
+                    (WorkspaceMember.workspace_id == Workspace.id)
+                    & (WorkspaceMember.user_id == principal.api_key_user_id),
+                )
+                .where(Workspace.id == principal.api_key_workspace_id)
+            )
+            return [ws] if ws is not None else []
         ws = db.get(Workspace, principal.api_key_workspace_id)
         return [ws] if ws is not None else []
     if principal.user is None:
@@ -585,7 +604,7 @@ def resolve_principal_for_rate_limit(request: Request) -> AuthPrincipal | None:
     has_bearer, token = _extract_bearer_token(request.headers.get("authorization"))
     if has_bearer:
         if getattr(request.state, "_bearer_auth_rejected", False):
-            raise HTTPException(status_code=401, detail="Invalid authentication credentials")
+            return None
         if not token or not token.startswith("mtw_"):
             request.state._bearer_auth_rejected = True
             return None

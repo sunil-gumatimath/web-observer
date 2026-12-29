@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import update as sa_update
@@ -10,6 +11,7 @@ from sqlalchemy import update as sa_update
 from app.db import SessionLocal
 from app.models import MonitorRun
 from app.models.entities import RunStatus
+from app.services.live_events import publish_monitor_event
 from app.workers.browser_checks import run_browser_check
 from app.workers.checks import run_http_check
 
@@ -22,15 +24,20 @@ def _refresh_queued_at(run_id: str) -> None:
         with SessionLocal() as db:
             # Fenced: only a run still QUEUED gets a fresh attempt clock. A
             # run already RUNNING or terminal keeps its original timestamps.
-            db.execute(
+            res = db.execute(
                 sa_update(MonitorRun)
                 .where(
                     MonitorRun.id == run_id,
                     MonitorRun.status == RunStatus.QUEUED.value,
                 )
                 .values(queued_at=datetime.now(UTC))
+                .returning(MonitorRun.monitor_id)
             )
+            scalar_one_or_none = getattr(res, "scalar_one_or_none", None)
+            monitor_id = scalar_one_or_none() if callable(scalar_one_or_none) else None
             db.commit()
+            if isinstance(monitor_id, (str, uuid.UUID)):
+                publish_monitor_event(monitor_id)
     except Exception as exc:  # noqa: BLE001 - enqueue must never fail on bookkeeping
         logger.warning("enqueue_queued_at_refresh_failed run_id=%s error=%s", run_id, exc)
 

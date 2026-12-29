@@ -112,6 +112,7 @@ def test_discover_no_sitemap_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     assert exc.value.code == "no_sitemap"
 
 
+@pytest.mark.integration
 def test_import_from_sitemap_creates_monitors(db_session) -> None:  # noqa: ANN001
     ws = Workspace(name="sitemap-test", plan="free")
     db_session.add(ws)
@@ -146,6 +147,7 @@ def test_import_from_sitemap_creates_monitors(db_session) -> None:  # noqa: ANN0
         assert m.next_run_at is not None
 
 
+@pytest.mark.integration
 def test_import_from_sitemap_dedupes(db_session) -> None:  # noqa: ANN001
     ws = Workspace(name="sitemap-dedup", plan="free")
     db_session.add(ws)

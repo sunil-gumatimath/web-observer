@@ -4,6 +4,7 @@ import {
   createContext,
   useCallback,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -59,13 +60,26 @@ const toneDot: Record<ToastTone, string> = {
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const idRef = useRef(1);
+  const timersRef = useRef<Map<number, number>>(new Map());
+
+  useEffect(() => {
+    const timers = timersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
 
   const push = useCallback((t: Omit<ToastItem, "id">) => {
     const id = idRef.current++;
     setToasts((prev) => [...prev.slice(-3), { ...t, id }]);
-    window.setTimeout(() => {
+    const timer = window.setTimeout(() => {
+      timersRef.current.delete(id);
       setToasts((prev) => prev.filter((x) => x.id !== id));
     }, AUTO_DISMISS_MS);
+    timersRef.current.set(id, timer);
   }, []);
 
   const value = useMemo<ToastContextValue>(
@@ -79,6 +93,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   );
 
   const dismiss = useCallback((id: number) => {
+    const timer = timersRef.current.get(id);
+    if (timer !== undefined) {
+      window.clearTimeout(timer);
+      timersRef.current.delete(id);
+    }
     setToasts((prev) => prev.filter((x) => x.id !== id));
   }, []);
 

@@ -41,6 +41,24 @@ _GITHUB_HOSTS = {"github.com", "www.github.com"}
 # 7 filenames ≈ 210s could be killed by dramatiq mid-run, leaving the run
 # stuck at RUNNING until the reaper collects it.
 _RAW_PROBE_BUDGET_SECONDS = 60.0
+_TOTAL_README_BUDGET_SECONDS = 100.0
+_API_TIMEOUT_CAP_SECONDS = 30
+
+
+def _validate_repo_parts(
+    owner: str, repo: str, branch: str | None, input_url: str
+) -> tuple[str, str, str | None]:
+    if not owner or not repo or owner in (".", "..") or repo in (".", ".."):
+        raise ExtractionError(
+            "invalid_url",
+            f"Invalid GitHub repository path in '{input_url}'.",
+        )
+    if branch and any(seg in (".", "..", "") for seg in branch.split("/")):
+        raise ExtractionError(
+            "invalid_url",
+            f"Invalid GitHub branch ref in '{input_url}'.",
+        )
+    return owner, repo, branch
 
 
 def parse_github_repo(input_url: str) -> tuple[str, str, str | None]:
@@ -79,7 +97,7 @@ def parse_github_repo(input_url: str) -> tuple[str, str, str | None]:
             blob_match = re.search(r"/blob/([^/\s#?]+)", s, re.IGNORECASE)
             if blob_match:
                 branch = blob_match.group(1).strip()
-        return owner, repo, branch
+        return _validate_repo_parts(owner, repo, branch, input_url)
 
     # Fallback: extract leading path segments from any URL (github.com URLs
     # not caught by the regex above, gitea instances, etc.) or from the
@@ -92,12 +110,14 @@ def parse_github_repo(input_url: str) -> tuple[str, str, str | None]:
             repo = parts[1].split("/")[0]
             if repo.endswith(".git") and len(repo) > 4:
                 repo = repo[:-4]
-            return parts[0], repo, None
+            return _validate_repo_parts(parts[0], repo, None, input_url)
+    except ExtractionError:
+        raise
     except Exception:
         pass
     m2 = _SHORT_RE.match(s.strip().strip("/"))
     if m2:
-        return m2.group("owner"), m2.group("repo"), None
+        return _validate_repo_parts(m2.group("owner"), m2.group("repo"), None, input_url)
 
     raise ExtractionError(
         "invalid_url",
@@ -172,10 +192,14 @@ def _candidate_raw_urls(owner: str, repo: str, branch_hint: str | None) -> list[
         "README.rst",
         "README.txt",
     ]
+    q_owner = quote(owner, safe="")
+    q_repo = quote(repo, safe="")
     urls: list[str] = []
     for branch in uniq_branches:
+        # Preserve "/" in multi-segment branch paths (e.g. feature/x) for GitHub raw URLs.
+        q_branch = quote(branch, safe="/")
         for fname in filenames:
-            urls.append(f"https://raw.githubusercontent.com/{owner}/{repo}/{branch}/{fname}")
+            urls.append(f"https://raw.githubusercontent.com/{q_owner}/{q_repo}/{q_branch}/{fname}")
     return urls
 
 
@@ -198,7 +222,7 @@ def _fetch_github_api_readme(
     (non-rate-limit) responses are treated as "try raw next". A rate-limit
     response raises :class:`GitHubRateLimited`.
     """
-    api_url = f"https://api.github.com/repos/{owner}/{repo}/readme"
+    api_url = f"https://api.github.com/repos/{quote(owner, safe='')}/{quote(repo, safe='')}/readme"
     if branch_hint:
         # Branch names may contain "/" or dots; quote() keeps them resolvable
         # in the query string (alphanumerics and `_.-~` are left as-is).
@@ -260,11 +284,13 @@ def fetch_readme_text(
     # 1) GitHub API first: one request, pinned to the requested branch when a
     # branch hint was parsed. Fall back to raw probes only if it fails.
     rate_limited = False
+    api_started = time.monotonic()
+    api_timeout = max(1, min(timeout_seconds, _API_TIMEOUT_CAP_SECONDS))
     try:
         api_hit = _fetch_github_api_readme(
             owner,
             repo,
-            timeout_seconds=timeout_seconds,
+            timeout_seconds=api_timeout,
             max_response_bytes=max_response_bytes,
             branch_hint=branch_hint,
         )
@@ -282,14 +308,19 @@ def fetch_readme_text(
 
     # 2) Fallback: raw URLs with a capped per-probe timeout so a missing repo
     #     (or a dead CDN PoP) cannot stack 21 x 10s hangs past the worker
-    #     time_limit (120s). A wall-clock budget bounds the whole fan-out:
-    #     #branches(≤3) × #filenames(7) × 10s ≈ 210s worst case without it.
+    #     time_limit (120s). A wall-clock budget bounds the whole fan-out so
+    #     API + raw probes stay comfortably under 110s.
     probe_timeout = max(5, min(timeout_seconds, 10))
-    deadline = time.monotonic() + _RAW_PROBE_BUDGET_SECONDS
+    api_elapsed = time.monotonic() - api_started
+    raw_budget = min(
+        _RAW_PROBE_BUDGET_SECONDS, max(1.0, _TOTAL_README_BUDGET_SECONDS - api_elapsed)
+    )
+    deadline = time.monotonic() + raw_budget
     budget_exhausted = False
     last_exc: Exception | None = None
     for raw_url in _candidate_raw_urls(owner, repo, branch_hint):
-        if time.monotonic() >= deadline:
+        remaining = deadline - time.monotonic()
+        if remaining < 1:
             budget_exhausted = True
             logger.warning(
                 "readme_probe_budget_exhausted owner=%s repo=%s url=%s",
@@ -301,7 +332,7 @@ def fetch_readme_text(
         try:
             result = fetch_url(
                 raw_url,
-                timeout_seconds=probe_timeout,
+                timeout_seconds=min(probe_timeout, int(remaining)),
                 max_response_bytes=max_response_bytes,
             )
             if result.status_code == 404:

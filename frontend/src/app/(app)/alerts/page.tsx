@@ -327,12 +327,18 @@ export default function AlertsPage() {
 		if (!workspaceId) return;
 		await serializeAlertOp(alert.id, async () => {
 			const current = alertsRef.current.find((a) => a.id === alert.id) ?? alert;
-			const prev = alertsRef.current;
-			const prevSummary = summary;
-			const delta = current.is_read === isRead ? 0 : isRead ? -1 : 1;
+			const prevIsRead = current.is_read;
+			const prevIsNoise = current.is_noise;
+			const delta = prevIsRead === isRead ? 0 : isRead ? -1 : 1;
+			let unreadApplied = 0;
 			setAlertsSync((list) => list.map((a) => (a.id === alert.id ? { ...a, is_read: isRead } : a)));
-			if (delta !== 0 && !current.is_noise) {
-				setSummary((s) => (s ? { ...s, unread: Math.max(0, s.unread + delta) } : s));
+			if (delta !== 0 && !prevIsNoise) {
+				setSummary((s) => {
+					if (!s) return s;
+					const nextUnread = Math.max(0, s.unread + delta);
+					unreadApplied = nextUnread - s.unread;
+					return { ...s, unread: nextUnread };
+				});
 			}
 			setError(null);
 			try {
@@ -341,8 +347,14 @@ export default function AlertsPage() {
 				invalidateCachePrefix(`alertsSummary:${workspaceId}`);
 				toast.success(isRead ? "Marked as read" : "Marked as unread", alert.monitor_name);
 			} catch (e) {
-				setAlertsSync(prev);
-				setSummary(prevSummary);
+				if (activeWsRef.current !== workspaceId) return;
+				setAlertsSync((list) =>
+					list.map((a) => (a.id === alert.id ? { ...a, is_read: prevIsRead } : a)),
+				);
+				alertStateRef.current.set(alert.id, { is_read: prevIsRead, is_noise: prevIsNoise });
+				if (unreadApplied !== 0) {
+					setSummary((s) => (s ? { ...s, unread: Math.max(0, s.unread - unreadApplied) } : s));
+				}
 				const msg = e instanceof Error ? e.message : "Failed to update read state";
 				setError(msg);
 				toast.error("Could not update alert", msg);
@@ -384,8 +396,9 @@ export default function AlertsPage() {
 		if (!workspaceId) return;
 		await serializeAlertOp(alert.id, async () => {
 			const current = alertsRef.current.find((a) => a.id === alert.id) ?? alert;
-			const prev = alertsRef.current;
-			const nextNoise = !current.is_noise;
+			const prevIsNoise = current.is_noise;
+			const prevIsRead = current.is_read;
+			const nextNoise = !prevIsNoise;
 			let mutated = false;
 			setAlertsSync((list) =>
 				list.map((a) => (a.id === alert.id ? { ...a, is_noise: nextNoise } : a)),
@@ -400,8 +413,12 @@ export default function AlertsPage() {
 				invalidateCachePrefix(`activity:${workspaceId}:`);
 				await load(workspaceId, filter, limit, true);
 			} catch (e) {
+				if (activeWsRef.current !== workspaceId) return;
 				if (!mutated) {
-					setAlertsSync(prev);
+					setAlertsSync((list) =>
+						list.map((a) => (a.id === alert.id ? { ...a, is_noise: prevIsNoise } : a)),
+					);
+					alertStateRef.current.set(alert.id, { is_read: prevIsRead, is_noise: prevIsNoise });
 				}
 				const msg = e instanceof Error ? e.message : "Failed to update noise";
 				setError(msg);
@@ -450,6 +467,7 @@ export default function AlertsPage() {
 						invalidateCachePrefix(`alerts:${workspaceId}:`);
 						invalidateCachePrefix(cacheKeys.alertsSummary(workspaceId));
 					} catch {
+						if (activeWsRef.current !== workspaceId) return;
 						setAlertsSync((list) =>
 							list.map((a) => (a.id === alert.id ? { ...a, is_read: false } : a)),
 						);
@@ -461,9 +479,13 @@ export default function AlertsPage() {
 				}
 			});
 		} catch (e) {
-			setError(e instanceof Error ? e.message : "Failed to load diff");
+			if (activeWsRef.current === workspaceId) {
+				setError(e instanceof Error ? e.message : "Failed to load diff");
+			}
 		} finally {
-			setLoadingDiffs((prev) => ({ ...prev, [alert.id]: false }));
+			if (activeWsRef.current === workspaceId) {
+				setLoadingDiffs((prev) => ({ ...prev, [alert.id]: false }));
+			}
 		}
 	}
 

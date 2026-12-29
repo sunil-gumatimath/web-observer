@@ -756,7 +756,7 @@ def test_store_brand_assets_deletes_superseded_extension_keys(monkeypatch):
     assert brand["logo_path"].startswith(f"brand-assets/{monitor_id}/logo-")
     assert brand["hero_path"].startswith(f"brand-assets/{monitor_id}/hero-")
     # Uploads use per-write keys so a concurrent writer cannot be deleted.
-    assert brand["logo_path"] != f"brand-assets/{monitor_id}/logo.pdf"
+    assert brand["logo_path"] != f"brand-assets/{monitor_id}/logo.svg"
     # store_brand_assets must not delete old objects before commit/merge.
     assert deleted == []
     # The live preview belongs to the monitor, not this refresh.
@@ -1019,3 +1019,59 @@ def test_capture_brand_preview_deletes_upload_when_monitor_url_changed(monkeypat
 
     assert reads == 1
     assert deletes == [preview_key]
+
+
+def test_is_unsafe_svg_edge_cases():
+    # Legitimate text must not trigger false positives.
+    assert (
+        branding.is_unsafe_svg(b"<svg><title>Metadata: Logo &#169;</title><rect/></svg>") is False
+    )
+    # UTF-16 BOM, external CSS url() in attributes, nested style tail, and CSS escapes are blocked.
+    assert branding.is_unsafe_svg(b"\xff\xfe<\x00s\x00v\x00g\x00/\x00>\x00") is True
+    assert branding.is_unsafe_svg(b'<svg><rect fill="url(https://evil/x)"/></svg>') is True
+    assert (
+        branding.is_unsafe_svg(b"<svg><style><g/>.a{background:url(https://evil/x)}</style></svg>")
+        is True
+    )
+    assert (
+        branding.is_unsafe_svg(b"<svg><style>.a{background:\\75rl(https://evil)}</style></svg>")
+        is True
+    )
+
+
+def test_enrich_monitor_brand_uses_populate_existing_on_for_update(monkeypatch):
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    import pytest
+    from fastapi import HTTPException
+    from starlette.requests import Request
+
+    from app.routers import monitors as monitors_router
+
+    ws_id = uuid4()
+    mon_id = uuid4()
+    monitor = SimpleNamespace(id=mon_id, workspace_id=ws_id, url="https://example.com", brand={})
+    seen_opts: list[dict[str, object]] = []
+
+    class _FakeDB:
+        def scalar(self, stmt):
+            seen_opts.append(dict(stmt.get_execution_options()))
+            return None
+
+    monkeypatch.setattr(monitors_router, "_get_monitor", lambda *_a: monitor)
+    monkeypatch.setattr(monitors_router, "fetch_brand_info", lambda *_a, **_k: branding.BrandMeta())
+    monkeypatch.setattr(monitors_router, "store_brand_assets", lambda *_a: {})
+    monkeypatch.setattr(monitors_router, "delete_superseded_brand_assets", lambda *_a: None)
+
+    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
+    with pytest.raises(HTTPException) as exc:
+        monitors_router.enrich_monitor_brand(
+            req,
+            ws_id,
+            mon_id,
+            _FakeDB(),
+            SimpleNamespace(),  # type: ignore[arg-type]
+        )
+    assert exc.value.status_code == 404
+    assert seen_opts and seen_opts[0].get("populate_existing") is True

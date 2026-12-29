@@ -250,7 +250,7 @@ def test_enrich_change_subq_signal_with_llm_summary(monkeypatch: pytest.MonkeyPa
     assert enrichment.provider == "llm"
     assert enrichment.category == "pricing"
     assert enrichment.impact == "high"
-    assert enrichment.confidence == 0.95  # SubQ calibrated confidence
+    assert enrichment.confidence == 0.92  # Valid LLM confidence takes precedence over SubQ default
     assert enrichment.title == "Price increase on Pro tier"
     assert "Pro plan increased from $20 to $29" in enrichment.summary
     assert enrichment.tokens_used == 105  # SubQ (60) + LLM (45)

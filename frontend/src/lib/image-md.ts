@@ -48,16 +48,18 @@ export function readmeAssetBase(repoUrl?: string | null): string | null {
 /**
  * Resolve an asset URL referenced by markdown against a base URL.
  *
- * Absolute http(s) and `data:image/` URLs are kept as-is; relative paths are
- * resolved against *baseUrl*. Unsafe schemes (javascript:, blob:, file:) are
- * rejected.
+ * Absolute http(s) and allowlisted raster `data:image/` URLs are kept as-is;
+ * relative paths are resolved against *baseUrl*. Unsafe schemes (javascript:,
+ * blob:, file:) and SVG/non-raster data URIs are rejected.
  */
 export function resolveMarkdownAssetUrl(src: string, baseUrl?: string | null): string | null {
   const raw = (src || "").trim();
   if (!raw) return null;
   if (/^data:image\//i.test(raw)) {
-    if (/^data:image\/svg\+xml/i.test(raw)) return null;
-    return raw;
+    if (/^data:image\/(?:png|jpeg|jpg|gif|webp|avif|ico)(?:[;,])/i.test(raw)) {
+      return raw;
+    }
+    return null;
   }
   if (/^https?:\/\//i.test(raw)) return raw;
   if (!baseUrl) return null;

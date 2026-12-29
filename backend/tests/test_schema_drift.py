@@ -18,7 +18,7 @@ from app.models.entities import NotificationChannel
 # or changed mismatch fails CI.
 _LEGACY_TYPE_DRIFT: dict[tuple[str, str], tuple[type, type, int | None]] = {
     # (table, column): (expected_db_type, expected_orm_type, expected_orm_length)
-    ("monitors", "brand"): (postgresql.JSON, postgresql.JSONB, None),
+    # monitors.brand was reconciled to JSONB in migration 035.
 }
 _LEGACY_INDEX_DRIFT = frozenset(
     {
@@ -27,7 +27,6 @@ _LEGACY_INDEX_DRIFT = frozenset(
         "ix_monitor_runs_workspace_id",
         "ix_notification_channels_workspace_id",
         "ix_snapshots_monitor_id",
-        "ix_snapshots_workspace_id",
     }
 )
 _LEGACY_NULLABLE_DRIFT = frozenset(
@@ -105,17 +104,9 @@ def test_notification_channel_address_matches_migration_type() -> None:
 
 
 def test_schema_drift_policy_blocks_non_legacy_changes() -> None:
-    # Exact legacy monitors.brand mismatch is tolerated;
-    # any other type pair or length on the same column must be flagged.
-    legacy_brand = (
-        "modify_type",
-        None,
-        "monitors",
-        "brand",
-        {},
-        postgresql.JSON(),
-        postgresql.JSONB(),
-    )
+    # Migration 035 reconciled monitors.brand to JSONB, so no type drift is
+    # tolerated anymore; legacy index/nullable entries remain frozen.
+    legacy_idx = ("add_index", sa.Index("ix_snapshots_monitor_id", sa.Column("monitor_id")))
     wrong_type = (
         "modify_type",
         None,
@@ -128,10 +119,8 @@ def test_schema_drift_policy_blocks_non_legacy_changes() -> None:
     removed_idx = ("remove_index", sa.Index("ix_snapshots_monitor_id", sa.Column("monitor_id")))
     new_nullable = ("modify_nullable", None, "monitors", "name", {}, True, False)
 
-    unexpected, matched = _classify_diffs(
-        [[legacy_brand], [wrong_type], removed_idx, [new_nullable]]
-    )
-    assert matched == {("type", ("monitors", "brand"))}
+    unexpected, matched = _classify_diffs([[legacy_idx], [wrong_type], removed_idx, [new_nullable]])
+    assert matched == {("index", "ix_snapshots_monitor_id")}
     assert unexpected == [wrong_type, removed_idx, new_nullable]
 
 

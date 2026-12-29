@@ -40,6 +40,15 @@ def record_run_outcome(
         monitor.consecutive_failures = 0
         return outbox_ids
 
+    get_bind = getattr(db, "get_bind", None)
+    if (
+        callable(get_bind)
+        and getattr(getattr(get_bind(), "dialect", None), "name", None) == "postgresql"
+    ):
+        locked = db.scalar(select(Monitor).where(Monitor.id == monitor.id).with_for_update())
+        if locked is not None:
+            monitor = locked
+
     monitor.consecutive_failures = int(monitor.consecutive_failures or 0) + 1
     threshold = settings.consecutive_failure_notify_threshold
     if monitor.consecutive_failures < threshold:

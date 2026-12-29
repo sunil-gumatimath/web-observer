@@ -26,7 +26,9 @@ def get_ssl_context() -> ssl.SSLContext:
                     if enc != "x509_asn":
                         continue
                     # Skip certs explicitly untrusted or restricted away from serverAuth.
-                    if isinstance(trust, set) and trust and "1.3.6.1.5.5.7.3.1" not in trust:
+                    if isinstance(trust, (set, frozenset)) and (
+                        not trust or "1.3.6.1.5.5.7.3.1" not in trust
+                    ):
                         continue
                     try:
                         ctx.load_verify_locations(cadata=ssl.DER_cert_to_PEM_cert(cert))

@@ -73,7 +73,8 @@ def run_migrations(*, settings: Settings | None = None) -> bool:
 
 
 def _redact_url_credentials(message: str) -> str:
-    return re.sub(r"://[^/@\s]+@", "://***@", message)
+    redacted = re.sub(r"://[^/@\s]+@", "://***@", message)
+    return re.sub(r"(?i)\b(password\s*=\s*)(?:'[^']*'|\"[^\"]*\"|\S+)", r"\1***", redacted)
 
 
 def main() -> int:

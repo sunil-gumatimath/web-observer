@@ -8,16 +8,21 @@ const LEGACY_STORAGE_KEY = "mtw_workspace_id";
 
 function migrateWorkspaceKey() {
   if (typeof window === "undefined") return;
-  const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
-  if (legacy && !localStorage.getItem(STORAGE_KEY)) {
-    localStorage.setItem(STORAGE_KEY, legacy);
-  }
+  try {
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+    if (legacy && !localStorage.getItem(STORAGE_KEY)) {
+      localStorage.setItem(STORAGE_KEY, legacy);
+    }
+  } catch {}
 }
 
 export function getStoredWorkspaceId(): string | null {
   if (typeof window === "undefined") return null;
   migrateWorkspaceKey();
-  const stored = localStorage.getItem(STORAGE_KEY);
+  let stored: string | null = null;
+  try {
+    stored = localStorage.getItem(STORAGE_KEY);
+  } catch {}
   if (stored) return stored;
   if (config.devModeEnabled && config.devWorkspaceId) {
     return config.devWorkspaceId;
@@ -26,8 +31,11 @@ export function getStoredWorkspaceId(): string | null {
 }
 
 export function setStoredWorkspaceId(id: string) {
-  localStorage.setItem(STORAGE_KEY, id);
-  localStorage.removeItem(LEGACY_STORAGE_KEY);
+  if (typeof window === "undefined") return;
+  try {
+    localStorage.setItem(STORAGE_KEY, id);
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+  } catch {}
 }
 
 /**
@@ -92,8 +100,6 @@ if (typeof window !== "undefined") {
     const current = readCache<string>("activeWorkspaceId")?.data ?? null;
     if (e.newValue !== current) {
       _resetInMemoryWorkspace();
-      writeCache("activeWorkspaceId", e.newValue);
-      workspacePromise = Promise.resolve(e.newValue);
     }
   });
 }
@@ -109,7 +115,6 @@ export async function ensureWorkspace(): Promise<string> {
   const uid = getCurrentUserId();
   if (workspacePromise && workspacePromiseUid !== uid) {
     invalidateWorkspace();
-    if (typeof window !== "undefined") localStorage.removeItem(STORAGE_KEY);
   }
 
   if (workspacePromise) return workspacePromise;
@@ -120,22 +125,29 @@ export async function ensureWorkspace(): Promise<string> {
   workspacePromiseUid = requestUid;
 
   let currentPromise: Promise<string> | null = null;
+  const adoptNewerOrThrow = (): Promise<string> => {
+    if (workspacePromise && workspacePromise !== currentPromise) {
+      return workspacePromise;
+    }
+    throw new Error("Workspace resolution stale or unavailable");
+  };
+
   currentPromise = (async () => {
     const useSessionAuth = !config.devModeEnabled || (await isGithubOAuthEnabled());
 
     if (useSessionAuth) {
       const me = await getCachedMe();
-      if (!isCurrent()) {
-        if (workspacePromise && workspacePromise !== currentPromise) {
-          return workspacePromise;
-        }
-        throw new Error("Workspace resolution stale or unavailable");
-      }
+      if (!isCurrent()) return adoptNewerOrThrow();
       const identity = me.github_user_id ?? me.id ?? null;
       setCurrentUserId(identity);
       workspacePromiseUid = identity;
       if (me.workspaces.length > 0) {
-        const preferred = localStorage.getItem(STORAGE_KEY);
+        let preferred: string | null = null;
+        if (typeof window !== "undefined") {
+          try {
+            preferred = localStorage.getItem(STORAGE_KEY);
+          } catch {}
+        }
         const match = preferred
           ? me.workspaces.find((w) => w.id === preferred)
           : undefined;
@@ -146,7 +158,7 @@ export async function ensureWorkspace(): Promise<string> {
         return id;
       }
       const created = await api.createWorkspace("My workspace");
-      if (!isCurrent()) return created.id;
+      if (!isCurrent()) return adoptNewerOrThrow();
       setStoredWorkspaceId(created.id);
       writeCache("activeWorkspaceId", created.id);
       writeCache("activeWorkspaceUid", identity);
@@ -157,7 +169,7 @@ export async function ensureWorkspace(): Promise<string> {
     if (existing) {
       try {
         await api.getUsage(existing);
-        if (!isCurrent()) return existing;
+        if (!isCurrent()) return adoptNewerOrThrow();
         writeCache("activeWorkspaceId", existing);
         writeCache("activeWorkspaceUid", null);
         return existing;
@@ -167,7 +179,7 @@ export async function ensureWorkspace(): Promise<string> {
     }
 
     const seed = await api.seed();
-    if (!isCurrent()) return seed.workspace_id;
+    if (!isCurrent()) return adoptNewerOrThrow();
     setStoredWorkspaceId(seed.workspace_id);
     writeCache("activeWorkspaceId", seed.workspace_id);
     writeCache("activeWorkspaceUid", null);

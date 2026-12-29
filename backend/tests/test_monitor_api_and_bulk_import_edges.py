@@ -278,7 +278,7 @@ def test_bulk_import_defaults_zero_guard_extra_fields_and_empty_csv_cells(
     assert len(res.created) == 1
     assert len(res.errors) == 1
     assert res.errors[0]["row"] == "1"
-    assert "interval must be >= 15" in res.errors[0]["error"]
+    assert "between 1 and 525600" in res.errors[0]["error"]
 
     from app.models import Monitor
 

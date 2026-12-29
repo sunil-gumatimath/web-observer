@@ -104,6 +104,10 @@ export function isValidRegex(pattern: string): boolean {
 
 /** Minimum accepted numeric values — mirrors backend/app/schemas.py. */
 const NUMERIC_FIELD_MIN: Partial<Record<ThresholdKey, number>> = {
+	price_below: 0,
+	price_above: 0,
+	value_below: 0,
+	value_above: 0,
 	percent_change: 0,
 	list_min_added: 0,
 	list_min_removed: 0,
@@ -159,7 +163,13 @@ export function applyPatternDraft(
 	current: ThresholdConfig | null,
 	validateRegex = true,
 ): ThresholdConfig | null {
-	const isBlank = validateRegex ? raw === "" : raw.trim() === "";
+	const isKeywordList =
+		key === "keyword_must_include" || key === "keyword_must_exclude";
+	const isBlank = validateRegex
+		? raw === ""
+		: isKeywordList
+			? raw.split(",").every((token) => token.trim() === "")
+			: raw.trim() === "";
 	if (isBlank) {
 		if (current && key in current) {
 			const next = { ...current };

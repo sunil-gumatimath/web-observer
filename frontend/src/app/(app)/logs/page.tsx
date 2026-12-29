@@ -67,7 +67,8 @@ export default function LogsPage() {
 	useEffect(() => {
 		const params = new URLSearchParams(window.location.search);
 		const rawOutcome = params.get("outcome");
-		const parsedLimit = Number(params.get("limit"));
+		const rawLimit = params.get("limit")?.trim() ?? "";
+		const parsedLimit = /^-?\d+$/.test(rawLimit) ? Number.parseInt(rawLimit, 10) : NaN;
 		queueMicrotask(() => {
 			if (
 				rawOutcome === "success" ||
@@ -83,8 +84,8 @@ export default function LogsPage() {
 			if (from) setDateFrom(from);
 			const to = params.get("to");
 			if (to) setDateTo(to);
-			if (Number.isFinite(parsedLimit) && parsedLimit >= PAGE_SIZE) {
-				setLimit(parsedLimit);
+			if (Number.isFinite(parsedLimit)) {
+				setLimit(Math.min(200, Math.max(1, parsedLimit)));
 			}
 			setUrlHydrated(true);
 		});
@@ -102,6 +103,7 @@ export default function LogsPage() {
 		window.history.replaceState(null, "", `${window.location.pathname}${qs ? `?${qs}` : ""}`);
 	}, [urlHydrated, outcome, monitorFilter, dateFrom, dateTo, limit]);
 	const [loading, setLoading] = useState(!initialLogs);
+	const [fetching, setFetching] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 	const [refreshTick, setRefreshTick] = useState(0);
 	const [exporting, setExporting] = useState<ExportFormat | null>(null);
@@ -148,7 +150,10 @@ export default function LogsPage() {
 				if (!cancelled)
 					setError(e instanceof Error ? e.message : "Failed to load run logs");
 			} finally {
-				if (!cancelled) setLoading(false);
+				if (!cancelled) {
+					setLoading(false);
+					setFetching(false);
+				}
 			}
 		})();
 		return () => {
@@ -267,7 +272,7 @@ export default function LogsPage() {
 							} else {
 								setRows([]);
 								setTotal(0);
-								setLoading(true);
+								setFetching(true);
 							}
 						}
 					}}
@@ -328,7 +333,11 @@ export default function LogsPage() {
 				tabIndex={0}
 			>
 			{/* Run table */}
-			{rows.length === 0 ? (
+			{fetching && rows.length === 0 ? (
+				<div className="flex justify-center py-12">
+					<Spinner />
+				</div>
+			) : rows.length === 0 ? (
 				error ? null : hasFilters ? (
 					<EmptyState
 						title="No matching runs"
@@ -351,7 +360,7 @@ export default function LogsPage() {
 					/>
 				)
 			) : (
-				<div className="surface mb-4 overflow-hidden">
+				<div className={`surface mb-4 overflow-hidden transition-opacity ${fetching ? "opacity-60" : ""}`}>
 					<div className="overflow-x-auto">
 						<table className="w-full text-left text-sm">
 							<thead>

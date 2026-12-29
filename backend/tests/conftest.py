@@ -87,14 +87,17 @@ def _reset_rate_limits() -> Generator[None, None, None]:
     """
     from limits.storage import MemoryStorage
 
-    from app.rate_limit import limiter
+    from app.config import get_settings
+    from app.rate_limit import _pre_auth_memory_storage, limiter
 
     yield
+    get_settings.cache_clear()
     # Only reset process-local memory stores (primary or slowapi's fallback
     # when Redis is unreachable); never flush a shared Redis instance.
     storages = [
         getattr(limiter, "_storage", None),
         getattr(getattr(limiter, "_fallback_limiter", None), "storage", None),
+        _pre_auth_memory_storage,
     ]
     for storage in storages:
         if isinstance(storage, MemoryStorage):

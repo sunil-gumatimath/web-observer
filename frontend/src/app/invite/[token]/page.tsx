@@ -91,6 +91,9 @@ function InvitePageInner({ token }: { token: string }) {
 
   const devBypass = config.devModeEnabled && !githubOAuthEnabled;
   const canAccept = isSignedIn || devBypass;
+  const effectiveError = !token
+    ? "This invite link is invalid, expired, or has already been used."
+    : error;
 
   return (
     <main id="main-content" className="mx-auto mt-16 max-w-md px-4">
@@ -108,10 +111,10 @@ function InvitePageInner({ token }: { token: string }) {
       ) : (
         <Card className="mt-6 space-y-4">
           <h1 className="text-lg font-semibold text-balance text-[var(--ink)]">
-            {error ? "Invite unavailable" : `Join ${preview?.workspace_name ?? "this workspace"}?`}
+            {effectiveError ? "Invite unavailable" : `Join ${preview?.workspace_name ?? "this workspace"}?`}
           </h1>
-          {error ? (
-            <p className="text-sm text-rose-600 dark:text-rose-400" aria-live="polite">{error}</p>
+          {effectiveError ? (
+            <p className="text-sm text-rose-600 dark:text-rose-400" aria-live="polite">{effectiveError}</p>
           ) : !preview ? (
             <p className="text-sm text-[var(--ink-subtle)]" aria-live="polite">Loading…</p>
           ) : (

@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+import uuid
 from urllib.parse import urlparse
 
 import redis
@@ -14,28 +15,35 @@ from app.config import get_settings
 logger = logging.getLogger(__name__)
 
 _client: redis.Redis | None = None
+_client_url: str | None = None
 _client_lock = threading.Lock()
+_slot_tokens = threading.local()
 
 
 def _redis() -> redis.Redis:
-    global _client
-    if _client is not None:
+    global _client, _client_url
+    url = get_settings().redis_url
+    if _client is not None and _client_url == url:
         return _client
     with _client_lock:
-        if _client is None:
-            settings = get_settings()
+        url = get_settings().redis_url
+        if _client is None or _client_url != url:
             _client = redis.Redis.from_url(
-                settings.redis_url,
+                url,
                 decode_responses=True,
                 socket_connect_timeout=2,
                 socket_timeout=2,
                 health_check_interval=30,
             )
+            _client_url = url
     return _client
 
 
 def domain_from_url(url: str) -> str:
-    host = urlparse(url).hostname
+    try:
+        host = urlparse(url).hostname
+    except ValueError:
+        host = None
     if not host:
         host = "unknown"
     return host.lower().rstrip(".")
@@ -99,29 +107,71 @@ def assert_domain_allowed(url: str) -> str:
     return domain
 
 
-def acquire_domain_slot(domain: str, *, ttl_seconds: int = 240) -> None:
-    """Increment concurrency counter and check limit.
+def _push_slot_token(domain: str, token: str) -> None:
+    stacks: dict[str, list[str]] = getattr(_slot_tokens, "by_domain", {})
+    stacks.setdefault(domain, []).append(token)
+    _slot_tokens.by_domain = stacks
 
-    Uses a Lua script for atomic incr+expire+check to avoid race over-allocation.
+
+def _pop_slot_token(domain: str, explicit: str | None = None) -> str | None:
+    stacks: dict[str, list[str]] | None = getattr(_slot_tokens, "by_domain", None)
+    if explicit is not None:
+        if stacks and domain in stacks and explicit in stacks[domain]:
+            stacks[domain].remove(explicit)
+            if not stacks[domain]:
+                del stacks[domain]
+        return explicit
+    if not stacks:
+        return None
+    stack = stacks.get(domain)
+    if not stack:
+        stacks.pop(domain, None)
+        return None
+    token = stack.pop()
+    if not stack:
+        del stacks[domain]
+    return token
+
+
+def acquire_domain_slot(domain: str, *, ttl_seconds: int = 240) -> str | None:
+    """Acquire a leased concurrency slot for *domain* and return its token.
+
+    Uses a Redis sorted set + Lua script so expired leases are pruned and a
+    delayed release after TTL cannot decrement another worker's active slot.
+    Falls back to incr/decr when Redis lacks Lua (e.g. minimal unit test fakes).
     Raises DomainBlocked if the domain is at capacity; fails open on Redis outages.
     """
     settings = get_settings()
     key = f"conc:{domain}"
     limit = _to_int(settings.per_domain_concurrency)
-    # Atomic Lua: incr, set expire if first or missing TTL, check limit, rollback if over
+    token = uuid.uuid4().hex
+    now = time.time()
+    expires_at = now + ttl_seconds
     lua = """
-    local cur = redis.call('INCR', KEYS[1])
-    if cur == 1 or redis.call('TTL', KEYS[1]) < 0 then redis.call('EXPIRE', KEYS[1], ARGV[1]) end
-    if cur > tonumber(ARGV[2]) then
-        redis.call('DECR', KEYS[1])
-        return cur
+    redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', tonumber(ARGV[1]))
+    local cur = redis.call('ZCARD', KEYS[1])
+    if cur >= tonumber(ARGV[2]) then
+        return 0
     end
-    return cur
+    redis.call('ZADD', KEYS[1], tonumber(ARGV[3]), ARGV[4])
+    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[5]))
+    return 1
     """
     try:
         r = _redis()
         try:
-            current = _to_int(r.eval(lua, 1, key, str(ttl_seconds), str(limit)))
+            acquired = _to_int(
+                r.eval(
+                    lua,
+                    1,
+                    key,
+                    str(now),
+                    str(limit),
+                    str(expires_at),
+                    token,
+                    str(ttl_seconds),
+                )
+            )
         except (redis.ResponseError, AttributeError):
             # Fallback for fakeredis / non-Lua envs (tests)
             current = _to_int(r.incr(key))
@@ -130,28 +180,38 @@ def acquire_domain_slot(domain: str, *, ttl_seconds: int = 240) -> None:
             if current > limit:
                 r.decr(key)
                 raise DomainBlocked(domain, "domain concurrency limit") from None
-            return
+            _push_slot_token(domain, "__counter__")
+            return "__counter__"
     except redis.RedisError as exc:
         logger.warning("domain_slot_acquire_failed domain=%s error=%s", domain, exc)
-        return
-    if _to_int(current) > limit:
+        return None
+    if not acquired:
         raise DomainBlocked(domain, "domain concurrency limit") from None
+    _push_slot_token(domain, token)
+    return token
 
 
-def release_domain_slot(domain: str) -> None:
+def release_domain_slot(domain: str, *, token: str | None = None) -> None:
     key = f"conc:{domain}"
+    lease = _pop_slot_token(domain, token)
     release_lua = """
-    local cur = redis.call('DECR', KEYS[1])
-    if cur <= 0 then
+    local removed = redis.call('ZREM', KEYS[1], ARGV[1])
+    if redis.call('ZCARD', KEYS[1]) == 0 then
         redis.call('DEL', KEYS[1])
-        return 0
     end
-    return cur
+    return removed
     """
     try:
         r = _redis()
+        if lease == "__counter__" or (lease is None and not callable(getattr(r, "eval", None))):
+            val = r.decr(key)
+            if val is None or _to_int(val) <= 0:
+                r.delete(key)
+            return
+        if lease is None:
+            return
         try:
-            r.eval(release_lua, 1, key)
+            r.eval(release_lua, 1, key, lease)
         except (redis.ResponseError, AttributeError):
             val = r.decr(key)
             if val is None or _to_int(val) <= 0:

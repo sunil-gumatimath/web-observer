@@ -116,6 +116,10 @@ def assert_can_create_monitor(db: Session, workspace: Workspace) -> None:
 
 
 def assert_can_add_member(db: Session, workspace: Workspace) -> None:
+    # Lock the workspace row so concurrent seat additions serialize the count check.
+    ws_id = getattr(workspace, "id", None)
+    if ws_id is not None and isinstance(db, Session):
+        db.scalar(select(Workspace.id).where(Workspace.id == ws_id).with_for_update())
     limits = get_plan(workspace)
     count = db.scalar(
         select(func.count())

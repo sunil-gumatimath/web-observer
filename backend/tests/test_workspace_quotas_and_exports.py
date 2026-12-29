@@ -135,9 +135,19 @@ def test_notification_channel_test_checks_and_increments_quota(
     class _DB:
         def __init__(self) -> None:
             self.committed = 0
+            self.added = []
 
         def scalar(self, stmt):
             return channel
+
+        def add(self, obj):
+            self.added.append(obj)
+
+        def flush(self):
+            return None
+
+        def rollback(self):
+            return None
 
         def commit(self):
             self.committed += 1
@@ -175,6 +185,8 @@ def test_notification_channel_test_checks_and_increments_quota(
 
 
 def test_webhook_retry_rejects_processing_and_preserves_attempts() -> None:
+    from starlette.requests import Request
+
     from app.routers.enterprise import retry_webhook_delivery
 
     ws_id = uuid.uuid4()
@@ -188,7 +200,9 @@ def test_webhook_retry_rejects_processing_and_preserves_attempts() -> None:
         def execute(self, stmt):
             raise AssertionError("Should not update non-failed delivery")
 
+    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     res = retry_webhook_delivery(
+        req,
         ws_id,
         del_id,
         _DB(),
@@ -205,15 +219,20 @@ def test_webhook_retry_failed_compiles_and_preserves_attempts(
     from sqlalchemy import create_engine, select
     from sqlalchemy.dialects import postgresql
     from sqlalchemy.orm import Session
+    from starlette.requests import Request
 
-    from app.models.entities import WebhookDelivery
+    from app.models.entities import WebhookDelivery, WebhookEndpoint
     from app.routers import enterprise
     from app.workers import webhooks as webhook_workers
 
+    req = Request({"type": "http", "method": "POST", "path": "/", "headers": []})
     ws_id = uuid.uuid4()
     ep_id = uuid.uuid4()
     del_id = uuid.uuid4()
-    exhausted = SimpleNamespace(id=del_id, workspace_id=ws_id, status="failed", attempts=5)
+    endpoint = SimpleNamespace(id=ep_id, workspace_id=ws_id, enabled=True)
+    exhausted = SimpleNamespace(
+        id=del_id, workspace_id=ws_id, endpoint_id=ep_id, status="failed", attempts=5
+    )
 
     class _ExhaustedDB:
         def scalar(self, stmt):
@@ -223,6 +242,7 @@ def test_webhook_retry_failed_compiles_and_preserves_attempts(
             raise AssertionError("Should not re-enqueue delivery at attempt cap")
 
     exhausted_res = enterprise.retry_webhook_delivery(
+        req,
         ws_id,
         del_id,
         _ExhaustedDB(),
@@ -232,13 +252,15 @@ def test_webhook_retry_failed_compiles_and_preserves_attempts(
     assert exhausted_res["retried"] is False
     assert exhausted_res["status"] == "failed"
 
-    failed = SimpleNamespace(id=del_id, workspace_id=ws_id, status="failed", attempts=4)
+    failed = SimpleNamespace(
+        id=del_id, workspace_id=ws_id, endpoint_id=ep_id, status="failed", attempts=4
+    )
     executed_stmts = []
     sent_ids: list[str] = []
 
     class _DB:
         def scalar(self, stmt):
-            return failed
+            return endpoint if "webhook_endpoints" in str(stmt) else failed
 
         def execute(self, stmt):
             # Compile against Postgres dialect to catch nonexistent columns (e.g. next_attempt_at).
@@ -253,6 +275,7 @@ def test_webhook_retry_failed_compiles_and_preserves_attempts(
     monkeypatch.setattr(webhook_workers.deliver_webhook_message, "send", sent_ids.append)
 
     res = enterprise.retry_webhook_delivery(
+        req,
         ws_id,
         del_id,
         _DB(),
@@ -268,8 +291,18 @@ def test_webhook_retry_failed_compiles_and_preserves_attempts(
 
     # Also verify end-to-end against an in-memory SQLite table for WebhookDelivery
     eng = create_engine("sqlite:///:memory:")
+    WebhookEndpoint.__table__.create(bind=eng)
     WebhookDelivery.__table__.create(bind=eng)
     with Session(eng) as s:
+        s.add(
+            WebhookEndpoint(
+                id=ep_id,
+                workspace_id=ws_id,
+                url="https://example.com/hook",
+                secret="secret-value",
+                enabled=True,
+            )
+        )
         row = WebhookDelivery(
             id=del_id,
             endpoint_id=ep_id,
@@ -285,6 +318,7 @@ def test_webhook_retry_failed_compiles_and_preserves_attempts(
         s.commit()
 
         res2 = enterprise.retry_webhook_delivery(
+            req,
             ws_id,
             del_id,
             s,

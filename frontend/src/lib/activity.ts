@@ -99,7 +99,7 @@ export function activityFromServer(res: ChangeActivity, windowDays?: number): Ac
 /** Total of the window immediately before the trailing `windowDays` in a 2N response. */
 export function previousWindowTotal(res: ChangeActivity, windowDays: number): number | null {
 	if (res.days < windowDays * 2) return null;
-	return res.counts.slice(0, windowDays).reduce((a, b) => a + b, 0);
+	return res.counts.slice(-windowDays * 2, -windowDays).reduce((a, b) => a + b, 0);
 }
 
 /** Percent change of current vs previous total. Null when previous is 0/unknown. */

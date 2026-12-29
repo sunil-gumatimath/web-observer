@@ -35,6 +35,10 @@ export default function ChangeDetailPage() {
 	usePageTitle("Change detail");
 
 	const params = useParams<{ id: string }>();
+	return <ChangeDetailInner key={params.id} changeId={params.id} />;
+}
+
+function ChangeDetailInner({ changeId }: { changeId: string }) {
 	const [workspaceId, setWorkspaceId] = useState<string | null>(null);
 	const [change, setChange] = useState<ChangeEventDetail | null>(null);
 	const [error, setError] = useState<string | null>(null);
@@ -57,11 +61,13 @@ export default function ChangeDetailPage() {
 			setNewSnap(null);
 			setRun(null);
 			setMonitor(null);
+			setAiSummariesEnabled(false);
+			setAssistantError(null);
 			try {
 				const ws = await ensureWorkspace();
 				let settingsError: string | null = null;
 				const [c, settings] = await Promise.all([
-					api.getChange(ws, params.id),
+					api.getChange(ws, changeId),
 					api.getWorkspaceSettings(ws).catch(() => {
 						settingsError = "AI availability could not be checked.";
 						return null;
@@ -102,7 +108,7 @@ export default function ChangeDetailPage() {
 		return () => {
 			cancelled = true;
 		};
-	}, [params.id, reloadNonce]);
+	}, [changeId, reloadNonce]);
 
 	async function toggleNoise() {
 		if (!workspaceId || !change) return;
@@ -138,8 +144,8 @@ export default function ChangeDetailPage() {
 					<Button type="button" variant="secondary" size="sm" onClick={() => setReloadNonce((n) => n + 1)}>
 						Retry
 					</Button>
-					<Link href="/changes" className={buttonClass({ variant: "ghost", size: "sm" })}>
-						Back to changes
+					<Link href="/alerts" className={buttonClass({ variant: "ghost", size: "sm" })}>
+						Back to alerts
 					</Link>
 				</div>
 			</div>
@@ -149,8 +155,8 @@ export default function ChangeDetailPage() {
 		return (
 			<div className="space-y-3">
 				<ErrorBox message="Change not found" />
-				<Link href="/changes" className={buttonClass({ variant: "ghost", size: "sm" })}>
-					Back to changes
+				<Link href="/alerts" className={buttonClass({ variant: "ghost", size: "sm" })}>
+					Back to alerts
 				</Link>
 			</div>
 		);
@@ -326,7 +332,7 @@ export default function ChangeDetailPage() {
 						useBrandAssetFallback
 					/>
 				</div>
-			) : (change.previous_text || change.new_text) ? (
+			) : (change.previous_text || change.new_text || change.diff) ? (
 				<div className="mb-6">
 					<SectionTitle>Before / After</SectionTitle>
 					<ChangeDiffViewer

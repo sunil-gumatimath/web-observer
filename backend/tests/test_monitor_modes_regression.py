@@ -302,7 +302,7 @@ def test_visual_min_diff_chars_uses_ahash_distance() -> None:
         _visual_text("0000000000000001"),
     )
     assert ok is False
-    assert "chars" in (reason or "")
+    assert "bits" in (reason or "")
 
     # A large perceptual change must alert.
     ok, _reason = should_alert(

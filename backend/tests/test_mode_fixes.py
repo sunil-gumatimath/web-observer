@@ -112,10 +112,62 @@ def test_update_rejects_site_links_with_js_required() -> None:
         MonitorUpdate(mode="site_links", js_required=True)
 
 
-def test_update_rejects_js_only_flip_on_existing_site_links() -> None:
+def test_update_rejects_js_only_flip_on_existing_site_links(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """PATCHing only js_required=true must also fail when mode=site_links."""
-    with pytest.raises(ValidationError, match="site_links"):
-        MonitorUpdate(mode="site_links", js_required=True)
+    from types import SimpleNamespace
+    from uuid import uuid4
+
+    from fastapi import HTTPException
+
+    from app.routers import monitors
+
+    ws_id = uuid4()
+    mon = SimpleNamespace(
+        id=uuid4(),
+        workspace_id=ws_id,
+        name="Sitemap",
+        url="https://example.com",
+        mode="site_links",
+        css_selector=None,
+        wait_selector=None,
+        schedule_interval_minutes=60,
+        timezone="UTC",
+        timeout_seconds=30,
+        max_response_bytes=2_000_000,
+        enabled=True,
+        js_required=False,
+        screenshots_enabled=False,
+        config_version=1,
+        http_method="GET",
+        request_body=None,
+        alert_config=None,
+        brand=None,
+    )
+    monkeypatch.setattr(monitors, "_get_monitor", lambda *a, **k: mon)
+    rollbacks = 0
+
+    class _DB:
+        def rollback(self) -> None:
+            nonlocal rollbacks
+            rollbacks += 1
+
+        def commit(self) -> None:
+            raise AssertionError("commit must not run on rejected js_required flip")
+
+    with pytest.raises(HTTPException) as exc:
+        monitors.update_monitor(
+            ws_id,
+            mon.id,
+            MonitorUpdate(js_required=True),
+            _DB(),  # type: ignore[arg-type]
+            SimpleNamespace(user_id=uuid4(), email="u@example.com"),  # type: ignore[arg-type]
+            SimpleNamespace(id=ws_id, plan="free"),  # type: ignore[arg-type]
+        )
+    assert exc.value.status_code == 400
+    assert "site_links" in str(exc.value.detail)
+    assert rollbacks == 1
 
 
 def test_site_links_without_js_is_accepted() -> None:

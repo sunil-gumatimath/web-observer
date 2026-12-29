@@ -127,8 +127,8 @@ function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 	const [revokingLinkId, setRevokingLinkId] = useState<string | null>(null);
 	const [shareMsg, setShareMsg] = useState<string | null>(null);
 	const [shareNowMs, setShareNowMs] = useState<number>(() => Date.now());
-	const [canRevokeShareLinks, setCanRevokeShareLinks] = useState<boolean>(true);
-	const [canCreateShareLinks, setCanCreateShareLinks] = useState<boolean>(true);
+	const [canRevokeShareLinks, setCanRevokeShareLinks] = useState<boolean>(false);
+	const [canCreateShareLinks, setCanCreateShareLinks] = useState<boolean>(false);
 	const [currentUserId, setCurrentUserId] = useState<string | null>(null);
 
 	const [pollSlow, setPollSlow] = useState(false);
@@ -235,14 +235,14 @@ function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 					const wsRole = Array.isArray(members)
 						? members.find((m) => m.user_id === me?.id)?.role
 						: undefined;
-					if (wsRole) {
-						const isAdmin = wsRole === "owner" || wsRole === "admin";
-						setCanRevokeShareLinks(isAdmin);
-						setCanCreateShareLinks(isAdmin);
-					}
+					const isAdmin = wsRole === "owner" || wsRole === "admin";
+					setCanRevokeShareLinks(isAdmin);
+					setCanCreateShareLinks(isAdmin);
 				})
 				.catch(() => {
-					// Ignore; backend still enforces AdminWs on POST/DELETE.
+					if (cancelled) return;
+					setCanRevokeShareLinks(false);
+					setCanCreateShareLinks(false);
 				});
 		}
 		return () => {
@@ -554,6 +554,7 @@ function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 						lastSseAt.current = Date.now();
 						if (event === "connected") {
 							sseLiveRef.current = true;
+							backoff = SSE_RETRY_MS;
 							setSseConnected(true);
 							return;
 						}
@@ -736,7 +737,11 @@ function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 			setShareOpen(true);
 			await loadShareLinks(workspaceId, monitor.id);
 		} catch (e) {
-			setShareError(e instanceof Error ? e.message : "Failed to create share link");
+			if (e instanceof ApiError && e.status === 403) {
+				setShareError("Only workspace admins or owners can create share links.");
+			} else {
+				setShareError(e instanceof Error ? e.message : "Failed to create share link");
+			}
 		} finally {
 			setShareBusy(false);
 		}
@@ -825,6 +830,8 @@ function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 		!!pageShot && !screenshotFailed && (!showBrandImage || !heroSrc);
 	const activeCoverSrc = showScreenshot ? pageShot : heroSrc;
 	const hostname = brandHostname(monitor.url);
+	const trimmedMonitorUrl = monitor.url.trim();
+	const safeMonitorUrl = /^https?:\/\//i.test(trimmedMonitorUrl) ? trimmedMonitorUrl : null;
 	const unreadCount = changes.filter((c) => !c.is_read && !c.is_noise).length;
 	const changesCapped = changes.length >= 50;
 	const statusLabel =
@@ -938,14 +945,16 @@ function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 							<BrandLogo brand={monitor.brand} name={monitor.name} domain={monitor.url} size={64} />
 						</div>
 						<div className="flex flex-wrap items-center gap-2">
-							<a
-								href={/^https?:\/\//i.test(monitor.url) ? monitor.url : undefined}
-								target="_blank"
-								rel="noreferrer"
-								className={buttonClass({ variant: "secondary", size: "sm" })}
-							>
-								Visit site ↗
-							</a>
+							{safeMonitorUrl ? (
+								<a
+									href={safeMonitorUrl}
+									target="_blank"
+									rel="noreferrer"
+									className={buttonClass({ variant: "secondary", size: "sm" })}
+								>
+									Visit site ↗
+								</a>
+							) : null}
 							<Link
 								href={`/monitors/${monitor.id}/edit`}
 								className={buttonClass({ variant: "secondary", size: "sm" })}
@@ -955,15 +964,7 @@ function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 							<Button
 								size="sm"
 								disabled={busy}
-								onClick={() =>
-									withAction(async () => {
-										try {
-											await api.runMonitor(workspaceId!, monitor.id);
-										} catch (e) {
-											if (!(e instanceof ApiError && e.status === 409)) throw e;
-										}
-									})
-								}
+								onClick={() => void retryCheck()}
 							>
 								Run now
 							</Button>
@@ -1040,14 +1041,20 @@ function MonitorDetailInner({ monitorId }: { monitorId: string }) {
 							) : null}
 							{sseConnected ? <span role="status" aria-label="Live updates connected" className="h-2 w-2 rounded-full bg-[var(--semantic-success)] animate-pulse" title="Live updates connected" /> : null}
 						</div>
-						<a
-							href={/^https?:\/\//i.test(monitor.url) ? monitor.url : undefined}
-							target="_blank"
-							rel="noreferrer"
-							className="mt-1 inline-block truncate font-mono text-xs text-[var(--ink-subtle)] hover:text-[var(--primary)]"
-						>
-							{monitor.url}
-						</a>
+						{safeMonitorUrl ? (
+							<a
+								href={safeMonitorUrl}
+								target="_blank"
+								rel="noreferrer"
+								className="mt-1 inline-block truncate font-mono text-xs text-[var(--ink-subtle)] hover:text-[var(--primary)]"
+							>
+								{monitor.url}
+							</a>
+						) : (
+							<span className="mt-1 inline-block truncate font-mono text-xs text-[var(--ink-subtle)]">
+								{monitor.url}
+							</span>
+						)}
 						{monitor.brand?.description ? (
 							<ExpandableDescription
 								text={monitor.brand.description}

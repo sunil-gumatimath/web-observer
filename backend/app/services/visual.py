@@ -8,6 +8,7 @@ import logging
 import math
 import operator
 import tempfile
+import time
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -19,6 +20,7 @@ from app.security.ssrf import (
 from app.services.browser_fetch import (
     _DEFAULT_BROWSER_UA,
     close_browser_quietly,
+    fulfill_pinned_same_origin_route,
     install_browser_context_guards,
     launch_pinned_chromium,
     open_stealth_browser_page,
@@ -31,6 +33,7 @@ from app.services.fetcher import FetchError, FetchResult, detect_bot_challenge
 logger = logging.getLogger(__name__)
 
 _MAX_IMAGE_PIXELS = 25_000_000
+_MAX_VISUAL_SAME_ORIGIN_BYTES = 5 * 1024 * 1024
 
 
 def _open_bounded_image(image_bytes: bytes):
@@ -223,6 +226,8 @@ def _launch_chromium(p, validated):  # type: ignore[no-untyped-def]
 
 _PUBLIC_ASSET_TYPES = {"stylesheet", "image", "font", "script", "xhr", "fetch"}
 _MAX_PUBLIC_ASSETS_PER_CAPTURE = 60
+_MAX_TOTAL_ASSET_BYTES = 20_000_000
+_ASSET_FETCH_DEADLINE_SECONDS = 20.0
 _IGNORED_TRACKER_HOSTS = {
     "www.googletagmanager.com",
     "www.google-analytics.com",
@@ -303,11 +308,14 @@ def build_visual_diff_png(prev_png: bytes, new_png: bytes) -> bytes | None:
         return None
 
     with _open_bounded_image(prev_png) as im1_raw, _open_bounded_image(new_png) as im2_raw:
+        w = max(im1_raw.width, im2_raw.width)
+        h = max(im1_raw.height, im2_raw.height)
+        if w * h > _MAX_IMAGE_PIXELS:
+            logger.warning("visual_diff_skipped_too_large width=%d height=%d", w, h)
+            return None
         im1 = im1_raw.convert("RGB")
         im2 = im2_raw.convert("RGB")
         if im1.size != im2.size:
-            w = max(im1.width, im2.width)
-            h = max(im1.height, im2.height)
             bg = (245, 245, 245)
             p1 = Image.new("RGB", (w, h), bg)
             p1.paste(im1, (0, 0))
@@ -367,6 +375,10 @@ def _capture_screenshot_inline(
                 )
                 asset_cache: dict[str, tuple[int, bytes, str]] = {}
                 asset_count = [0]
+                asset_bytes = [0]
+                asset_deadline = time.monotonic() + _ASSET_FETCH_DEADLINE_SECONDS
+                route_deadline = time.perf_counter() + max(10.0, float(timeout_seconds))
+                doc_redirects = [0]
 
                 def _route_handler(route, request):  # type: ignore[no-untyped-def]
                     req_url = request.url
@@ -386,12 +398,24 @@ def _capture_screenshot_inline(
                                 status, body, ctype = cached
                                 return route.fulfill(status=status, body=body, content_type=ctype)
                         if is_same_browser_origin(req_url, validated.url):
-                            validate_url_for_fetch(req_url, resolve_dns=True)
-                            return route.continue_()
+                            return fulfill_pinned_same_origin_route(
+                                route,
+                                request,
+                                pinned_url=validated.url,
+                                max_response_bytes=_MAX_VISUAL_SAME_ORIGIN_BYTES,
+                                deadline=route_deadline,
+                                doc_redirects=doc_redirects,
+                                timeout_seconds=timeout_seconds,
+                            )
                         if is_public_get:
                             if not _is_standard_web_asset_port(req_url):
                                 return route.abort()
-                            if asset_count[0] >= _MAX_PUBLIC_ASSETS_PER_CAPTURE:
+                            remaining_asset_s = asset_deadline - time.monotonic()
+                            if (
+                                asset_count[0] >= _MAX_PUBLIC_ASSETS_PER_CAPTURE
+                                or asset_bytes[0] >= _MAX_TOTAL_ASSET_BYTES
+                                or remaining_asset_s <= 0
+                            ):
                                 return route.abort()
                             asset_count[0] += 1
                             from app.services.fetcher import fetch_binary
@@ -401,10 +425,14 @@ def _capture_screenshot_inline(
 
                             res = fetch_binary(
                                 req_url,
-                                timeout_seconds=4,
+                                timeout_seconds=max(1, min(4, math.ceil(remaining_asset_s))),
                                 max_response_bytes=2_000_000,
                                 redirect_validator=_hop_allowed,
                             )
+                            body_len = len(res.content or b"")
+                            if asset_bytes[0] + body_len > _MAX_TOTAL_ASSET_BYTES:
+                                return route.abort()
+                            asset_bytes[0] += body_len
                             ctype = res.content_type or "application/octet-stream"
                             final_res_url = res.final_url or req_url
                             if not _is_allowed_public_asset_url(final_res_url, validated.url):
@@ -448,6 +476,7 @@ def _capture_screenshot_inline(
 
                 # Sites with long-lived connections never reach networkidle.
                 page.wait_for_timeout(1500)
+                verify_browser_navigation_origin(page, response, pinned_url=validated.url)
 
                 if wait_selector:
                     page.wait_for_selector(

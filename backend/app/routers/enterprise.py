@@ -7,8 +7,9 @@ import io
 import json
 import logging
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any
+from urllib.parse import urlparse
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
@@ -208,6 +209,8 @@ def export_monitors(
     workspace: Workspace = Depends(require_workspace_member),
     format: str = Query(default="json"),
 ) -> Response:
+    if format not in ("csv", "json"):
+        raise HTTPException(status_code=400, detail="format must be 'csv' or 'json'")
     monitors = db.scalars(
         select(Monitor)
         .where(Monitor.workspace_id == workspace_id)
@@ -319,7 +322,7 @@ def _csv_cell(value: object) -> object:
     if value is None:
         return ""
     if isinstance(value, str) and value:
-        stripped = value.lstrip(" ")
+        stripped = value.lstrip()
         if value[0] in ("=", "+", "-", "@", "|", "\t", "\r", "\n") or (
             stripped and stripped[0] in ("=", "+", "-", "@", "|")
         ):
@@ -340,6 +343,8 @@ def export_runs(
     date_to: str | None = Query(default=None),
 ) -> Response:
     """Check-history export (CSV/JSON) honouring the same filters as the Logs tab."""
+    if format not in ("csv", "json"):
+        raise HTTPException(status_code=400, detail="format must be 'csv' or 'json'")
     try:
         rows = fetch_run_log_rows(
             db,
@@ -447,10 +452,12 @@ def list_api_keys(
 def create_key(
     workspace_id: UUID,
     body: ApiKeyCreate,
+    response: Response,
     db: Db,
     principal: AuthPrincipal = Depends(require_human_principal),
     workspace: Workspace = Depends(require_role("admin")),
 ) -> ApiKeyCreated:
+    response.headers["Cache-Control"] = "private, no-store"
     plan = get_plan(workspace)
     if not plan.api_keys:
         raise HTTPException(status_code=403, detail=f"Plan {plan.name} does not include API keys")
@@ -500,6 +507,8 @@ def delete_key(
     key = db.scalar(select(ApiKey).where(ApiKey.id == key_id, ApiKey.workspace_id == workspace_id))
     if key is None:
         raise HTTPException(status_code=404, detail="API key not found")
+    if key.revoked_at is not None:
+        return
     revoke_api_key(db, key)
     write_audit(
         db,
@@ -531,10 +540,12 @@ def list_webhooks(
 def create_webhook(
     workspace_id: UUID,
     body: WebhookCreate,
+    response: Response,
     db: Db,
     principal: Principal,
     workspace: Workspace = Depends(require_role("admin")),
 ) -> WebhookOut:
+    response.headers["Cache-Control"] = "private, no-store"
     plan = get_plan(workspace)
     if not plan.webhooks:
         raise HTTPException(status_code=403, detail=f"Plan {plan.name} does not include webhooks")
@@ -549,14 +560,18 @@ def create_webhook(
     secret = new_webhook_secret()
     row = WebhookEndpoint(workspace_id=workspace_id, url=body.url, secret=secret, enabled=True)
     db.add(row)
+    db.flush()
+    parsed_url = urlparse(body.url)
+    safe_host = parsed_url.netloc.rsplit("@", 1)[-1]
+    redacted_url = f"{parsed_url.scheme}://{safe_host}" if safe_host else ""
     write_audit(
         db,
         workspace_id=workspace_id,
         principal=principal,
         action="webhook.created",
         resource_type="webhook",
-        resource_id=None,
-        meta={"url": body.url},
+        resource_id=str(row.id),
+        meta={"url": redacted_url},
     )
     db.commit()
     db.refresh(row)
@@ -621,7 +636,9 @@ def list_webhook_deliveries(
 
 
 @router.post("/workspaces/{workspace_id}/webhook-deliveries/{delivery_id}/retry")
+@limiter.limit("10/minute")
 def retry_webhook_delivery(
+    request: Request,
     workspace_id: UUID,
     delivery_id: UUID,
     db: Db,
@@ -664,6 +681,31 @@ def retry_webhook_delivery(
             "retried": False,
             "message": "Maximum delivery attempts (5) reached",
         }
+    endpoint = db.scalar(
+        select(WebhookEndpoint).where(
+            WebhookEndpoint.id == delivery.endpoint_id,
+            WebhookEndpoint.workspace_id == workspace_id,
+        )
+    )
+    if endpoint is None or not endpoint.enabled:
+        return {
+            "id": str(delivery.id),
+            "status": delivery.status,
+            "retried": False,
+            "message": "Webhook endpoint is disabled or missing",
+        }
+    if delivery.status == "pending":
+        updated_at = getattr(delivery, "updated_at", None) or getattr(delivery, "created_at", None)
+        if updated_at is not None:
+            if updated_at.tzinfo is None:
+                updated_at = updated_at.replace(tzinfo=UTC)
+            if datetime.now(UTC) - updated_at < timedelta(seconds=60):
+                return {
+                    "id": str(delivery.id),
+                    "status": delivery.status,
+                    "retried": False,
+                    "message": "Delivery was recently queued; wait 60s before retrying",
+                }
 
     claimed = db.execute(
         sa_update(WebhookDelivery)
@@ -683,7 +725,7 @@ def retry_webhook_delivery(
             "retried": False,
             "message": "Delivery is no longer retryable",
         }
-    db.commit()
+    # write_audit flushes internally so status update and audit commit together.
     write_audit(
         db,
         workspace_id=workspace_id,

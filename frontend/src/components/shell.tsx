@@ -193,10 +193,14 @@ function WorkspaceSwitcher({ className }: { className?: string }) {
 		getCachedMe()
 			.then((me) => {
 				setWorkspaces(me.workspaces);
-				const preferred =
-					typeof window !== "undefined"
-						? localStorage.getItem("web_observer_workspace_id")
-						: null;
+				let preferred: string | null = null;
+				if (typeof window !== "undefined") {
+					try {
+						preferred = localStorage.getItem("web_observer_workspace_id");
+					} catch {
+						preferred = null;
+					}
+				}
 				const first = me.workspaces[0]?.id ?? "";
 				setCurrent(me.workspaces.some((w) => w.id === preferred) ? String(preferred) : first);
 			})
@@ -251,8 +255,15 @@ export function AppShell({ children }: { children: ReactNode }) {
 					if (!cancelled) setCanViewActivity(true);
 					return;
 				}
-				const workspaceId = getStoredWorkspaceId() ?? me.workspaces[0]?.id;
-				if (!workspaceId || !me.id) return;
+				const stored = getStoredWorkspaceId();
+				const workspaceId =
+					stored && me.workspaces.some((w) => w.id === stored)
+						? stored
+						: me.workspaces[0]?.id;
+				if (!workspaceId || !me.id) {
+					if (!cancelled) setCanViewActivity(false);
+					return;
+				}
 				const members = await fetchCached(
 					cacheKeys.members(workspaceId),
 					() => api.listMembers(workspaceId),
@@ -265,10 +276,17 @@ export function AppShell({ children }: { children: ReactNode }) {
 			}
 		}
 		void checkActivityAccess();
+		const onStorage = (e: StorageEvent) => {
+			if (e.key === "web_observer_workspace_id" || e.key === null) {
+				void checkActivityAccess();
+			}
+		};
+		window.addEventListener("storage", onStorage);
 		return () => {
 			cancelled = true;
+			window.removeEventListener("storage", onStorage);
 		};
-	}, [isLoaded, isSignedIn]);
+	}, [isLoaded, isSignedIn, pathname]);
 
 	const visibleNav = nav.filter(
 		(item) => item.href !== "/activity" || (isSignedIn && canViewActivity),

@@ -53,14 +53,25 @@ def _record_error(result: ImportResult, idx: int, error: str) -> None:
         result.errors.append({"row": str(idx), "error": error})
 
 
+_MIN_INTERVAL_MINUTES = 1
+_MAX_INTERVAL_MINUTES = 525_600
+
+
 def _safe_int(value: Any, default: int) -> int:
-    """Best-effort int coercion for spreadsheet-provided values."""
+    """Parse and range-check spreadsheet-provided interval values."""
     if value is None:
         return default
+    if isinstance(value, bool):
+        raise ValueError("schedule_interval_minutes must be an integer")
     try:
-        return int(value)
-    except (TypeError, ValueError):
-        return default
+        interval = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("schedule_interval_minutes must be an integer") from exc
+    if not (_MIN_INTERVAL_MINUTES <= interval <= _MAX_INTERVAL_MINUTES):
+        raise ValueError(
+            f"schedule_interval_minutes must be between {_MIN_INTERVAL_MINUTES} and {_MAX_INTERVAL_MINUTES}"
+        )
+    return interval
 
 
 def _parse_bool(value: Any) -> bool:
@@ -140,7 +151,14 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
         else raw_method
     )
     raw_body = out.get("request_body")
-    req_body = None if raw_body is None or raw_body == "" else str(raw_body)
+    if raw_body is None or raw_body == "":
+        req_body: str | None = None
+    elif isinstance(raw_body, str):
+        req_body = raw_body
+    elif isinstance(raw_body, (dict, list)):
+        req_body = json.dumps(raw_body)
+    else:
+        raise ValueError("request_body must be a string, object, or array")
 
     return {
         "name": str(out.get("name") or out.get("title") or "").strip(),
@@ -169,12 +187,22 @@ def _normalize_row(row: dict[str, Any]) -> dict[str, Any]:
 
 def parse_csv(text: str, *, max_rows: int = MAX_IMPORT_ROWS) -> list[dict[str, Any]]:
     reader = csv.DictReader(io.StringIO(text))
-    if reader.fieldnames and len(reader.fieldnames) > MAX_CSV_COLUMNS:
+    fieldnames = reader.fieldnames or []
+    if len(fieldnames) > MAX_CSV_COLUMNS:
         raise ValueError(f"CSV import exceeds maximum of {MAX_CSV_COLUMNS} columns")
-    rows = [dict(r) for r in itertools.islice(reader, max_rows + 1)]
+    try:
+        rows = [dict(r) for r in itertools.islice(reader, max_rows + 1)]
+    except csv.Error as exc:
+        raise ValueError(f"Invalid CSV format: {exc}") from exc
     if len(rows) > max_rows:
         raise ValueError(f"CSV import exceeds maximum of {max_rows} rows")
     for r in rows:
+        extra = r.get(None)
+        if isinstance(extra, list):
+            if len(fieldnames) + len(extra) > MAX_CSV_COLUMNS:
+                raise ValueError(f"CSV import exceeds maximum of {MAX_CSV_COLUMNS} columns")
+            if any(isinstance(item, str) and len(item) > MAX_CSV_CELL_CHARS for item in extra):
+                raise ValueError(f"CSV cell exceeds maximum of {MAX_CSV_CELL_CHARS} characters")
         for key, val in list(r.items()):
             if isinstance(val, str) and len(val) > MAX_CSV_CELL_CHARS:
                 raise ValueError(f"CSV cell exceeds maximum of {MAX_CSV_CELL_CHARS} characters")
@@ -211,8 +239,11 @@ def import_monitors(
     candidate_urls: list[str] = []
     seen_candidates: set[str] = set()
     for raw in rows:
-        raw_url = str(raw.get("url") or "").strip()
-        raw_mode = str(raw.get("mode") or "page_content").strip().lower()
+        if not isinstance(raw, dict):
+            continue
+        norm_keys = {str(k).strip().lower(): v for k, v in raw.items() if k is not None}
+        raw_url = str(norm_keys.get("url") or norm_keys.get("link") or "").strip()
+        raw_mode = str(norm_keys.get("mode") or "page_content").strip().lower()
         if (
             raw_url
             and len(raw_url) <= MAX_URL_LEN

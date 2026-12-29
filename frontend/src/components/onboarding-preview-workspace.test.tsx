@@ -1,8 +1,13 @@
 // @vitest-environment jsdom
-import { render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { OnboardingChecklist, ONBOARDING_DISMISSED_KEY } from "./onboarding-checklist";
 import { CapturedContentPreview } from "./captured-content-preview";
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 describe("OnboardingChecklist hydration safety (#44)", () => {
   it("hides after mount when dismissed in localStorage", async () => {
@@ -41,7 +46,8 @@ describe("CapturedContentPreview screenshot error reset (#48)", () => {
     );
 
     const img1 = screen.getByRole("img");
-    img1.dispatchEvent(new Event("error"));
+    fireEvent.error(img1);
+    expect(screen.getByText("Screenshot captured & hashed")).toBeTruthy();
 
     rerender(
       <CapturedContentPreview

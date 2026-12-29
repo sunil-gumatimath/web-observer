@@ -73,6 +73,7 @@ def _request(
                 content_length = response.headers.get("content-length")
                 if (
                     content_length
+                    and content_length.isascii()
                     and content_length.isdigit()
                     and int(content_length) > _MAX_RESPONSE_BYTES
                 ):
@@ -152,12 +153,17 @@ def scrape_product_price(
     product = data.get("product") if isinstance(data, dict) else None
     price = product.get("price") if isinstance(product, dict) else None
     currency = product.get("currency") if isinstance(product, dict) else None
-    if price is None or currency is None:
+    if (
+        isinstance(price, bool)
+        or not isinstance(price, (int, float, str))
+        or not isinstance(currency, str)
+        or not currency.strip()
+    ):
         raise ContextDevError("Context.dev found no structured price on this page")
     amount = _normalize_amount(str(price))
     if not amount:
         raise ContextDevError("Context.dev returned an unreadable price")
-    return f"{str(currency).upper()} {amount}"
+    return f"{currency.strip().upper()} {amount}"
 
 
 def map_urls(
@@ -170,7 +176,10 @@ def map_urls(
     """Discover public HTTP(S) URLs on a domain without needing a sitemap."""
     from urllib.parse import urlparse
 
-    domain = urlparse(url).hostname
+    try:
+        domain = (urlparse(url).hostname or "").lower().rstrip(".")
+    except ValueError as exc:
+        raise ContextDevError("Cannot map URLs: invalid monitor URL") from exc
     if not domain:
         raise ContextDevError("Cannot map URLs: monitor URL has no hostname")
     payload = _request(
@@ -190,7 +199,13 @@ def map_urls(
         if not isinstance(candidate, str):
             continue
         candidate = candidate.strip()
-        if urlparse(candidate).scheme not in ("http", "https"):
+        try:
+            parsed_candidate = urlparse(candidate)
+        except ValueError:
+            continue
+        if parsed_candidate.scheme not in ("http", "https"):
+            continue
+        if (parsed_candidate.hostname or "").lower().rstrip(".") != domain:
             continue
         if candidate in seen:
             continue
@@ -233,6 +248,6 @@ def scrape_screenshot_png(
         raw = base64.b64decode(data.split(",", 1)[1], validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ContextDevError("Context.dev returned an unreadable screenshot") from exc
-    if not raw.startswith(b"\x89PNG"):
+    if not raw.startswith(b"\x89PNG\r\n\x1a\n"):
         raise ContextDevError("Context.dev screenshot is not a PNG")
     return raw

@@ -286,7 +286,9 @@ def test_fetch_error_skips_outcome_when_reaper_claimed(monkeypatch) -> None:
     monkeypatch.setattr(run_guard, "acquire_domain_slot", lambda d: None)
     monkeypatch.setattr(run_guard, "release_domain_slot", lambda d: None)
     monkeypatch.setattr(run_guard, "record_domain_failure", lambda d: None)
-    monkeypatch.setattr(run_guard, "_reaper_claimed", lambda db, r: True)
+    monkeypatch.setattr(
+        run_guard, "_probe_run_state", lambda db, r: (RunStatus.FAILED.value, "timeout_reaped")
+    )
     calls = []
     monkeypatch.setattr(
         run_guard,
@@ -310,7 +312,9 @@ def test_pipeline_failure_skips_outcome_when_reaper_claimed(monkeypatch) -> None
     monkeypatch.setattr(run_guard, "acquire_domain_slot", lambda d: None)
     monkeypatch.setattr(run_guard, "release_domain_slot", lambda d: None)
     monkeypatch.setattr(run_guard, "record_domain_failure", lambda d: None)
-    monkeypatch.setattr(run_guard, "_reaper_claimed", lambda db, r: True)
+    monkeypatch.setattr(
+        run_guard, "_probe_run_state", lambda db, r: (RunStatus.FAILED.value, "timeout_reaped")
+    )
     monkeypatch.setattr(
         run_guard,
         "apply_fetch_result",

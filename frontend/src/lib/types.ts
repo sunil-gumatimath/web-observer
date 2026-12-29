@@ -133,7 +133,7 @@ export type ChangeEvent = {
   id: string;
   workspace_id: string;
   monitor_id: string;
-  run_id: string;
+  run_id: string | null;
   previous_snapshot_id: string | null;
   new_snapshot_id: string;
   previous_hash: string | null;
@@ -238,6 +238,7 @@ export type MonitorCreateInput = MonitorMutableFields & {
   url: string;
   mode: MonitorMode;
   schedule_interval_minutes: number;
+  timeout_seconds?: number;
   notification_email?: string;
   run_now?: boolean;
 };

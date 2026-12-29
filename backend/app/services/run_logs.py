@@ -80,13 +80,18 @@ def change_ids_for_runs(db, workspace_id: UUID, run_ids: list) -> dict:
     """Map run_id -> change_id for the runs that produced a change event."""
     if not run_ids:
         return {}
-    rows = db.execute(
-        select(ChangeEvent.run_id, ChangeEvent.id).where(
-            ChangeEvent.workspace_id == workspace_id,
-            ChangeEvent.run_id.in_(run_ids),
-        )
-    ).all()
-    return {run_id: change_id for run_id, change_id in rows}
+    result: dict = {}
+    for i in range(0, len(run_ids), 500):
+        chunk = run_ids[i : i + 500]
+        rows = db.execute(
+            select(ChangeEvent.run_id, ChangeEvent.id).where(
+                ChangeEvent.workspace_id == workspace_id,
+                ChangeEvent.run_id.in_(chunk),
+            )
+        ).all()
+        for run_id, change_id in rows:
+            result[run_id] = change_id
+    return result
 
 
 def run_log_out(run: MonitorRun, monitor: Monitor | None, *, change_id, changed: bool):

@@ -37,19 +37,9 @@ _SUBMIT_TIMEOUT_SECONDS = 20.0
 # plus one in-flight result GET (20s), so cap polling well below 120s.
 _MAX_POLL_SECONDS = 75.0
 _MAX_SCAN_JSON_BYTES = 10_000_000
-
-
-def _read_bounded_json(response: httpx.Response, *, max_bytes: int, context: str) -> Any:
-    if isinstance(response, httpx.Response):
-        cl = response.headers.get("content-length")
-        if cl and cl.isdigit() and int(cl) > max_bytes:
-            raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
-        if len(response.content) > max_bytes:
-            raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
-    try:
-        return response.json()
-    except Exception as exc:  # noqa: BLE001
-        raise UrlScannerError("scan_error", f"URL Scanner {context} returned invalid JSON") from exc
+_FINISHED_SCAN_STATUSES = frozenset(
+    {"", "finished", "complete", "completed", "done", "succeeded", "success"}
+)
 
 
 def _sort_key(value: str) -> str:
@@ -134,21 +124,40 @@ def _scan_headers(token: str) -> dict[str, str]:
     return {
         "Authorization": f"Bearer {token}",
         "Content-Type": "application/json",
+        "Accept-Encoding": "identity",
     }
 
 
 def _read_stream_bounded(response: httpx.Response, *, max_bytes: int, context: str) -> bytes:
     cl = response.headers.get("content-length")
-    if cl and cl.isdigit() and int(cl) > max_bytes:
+    if cl and cl.strip().isascii() and cl.strip().isdigit() and int(cl.strip()) > max_bytes:
         raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
+    content_encoding = (response.headers.get("content-encoding") or "").strip().lower()
+    use_raw = content_encoding not in ("", "identity")
     chunks: list[bytes] = []
     total = 0
-    for chunk in response.iter_bytes():
+    iterator = response.iter_raw() if use_raw else response.iter_bytes()
+    for chunk in iterator:
         total += len(chunk)
         if total > max_bytes:
             raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
         chunks.append(chunk)
-    return b"".join(chunks)
+    raw = b"".join(chunks)
+    if use_raw:
+        from app.services.fetcher import _decompress_bounded
+
+        try:
+            return _decompress_bounded(
+                raw,
+                content_encoding,
+                max_response_bytes=max_bytes,
+                status_code=response.status_code,
+            )
+        except FetchError as exc:
+            raise UrlScannerError(
+                "scan_error", f"URL Scanner {context} response failed to decode: {exc.message}"
+            ) from exc
+    return raw
 
 
 def _request_bounded(
@@ -174,7 +183,7 @@ def _request_bounded(
     if status_code == 404:
         return status_code, b""
     cl = response.headers.get("content-length")
-    if isinstance(cl, str) and cl.isdigit() and int(cl) > max_bytes:
+    if isinstance(cl, str) and cl.isascii() and cl.isdigit() and int(cl) > max_bytes:
         raise UrlScannerError("scan_error", f"URL Scanner {context} response exceeded size cap")
     raw = response.content
     if not isinstance(raw, (bytes, bytearray)):
@@ -285,11 +294,12 @@ def _poll_result(
                     "URL Scanner reported an unsuccessful scan"
                     + (f": {reasons}" if reasons else ""),
                 )
-            if status not in ("queued", "inprogress", "in_progress", "pending"):
+            if status in _FINISHED_SCAN_STATUSES:
                 return result
-        if time.perf_counter() - started > deadline_seconds:
+        remaining = deadline_seconds - (time.perf_counter() - started)
+        if remaining <= 0:
             raise UrlScannerError("read_timeout", "URL Scanner result did not finish in time")
-        time.sleep(_POLL_INTERVAL_SECONDS)
+        time.sleep(min(_POLL_INTERVAL_SECONDS, remaining))
 
 
 def scanner_ok() -> tuple[str, str] | None:

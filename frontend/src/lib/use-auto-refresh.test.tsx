@@ -17,6 +17,11 @@ function Harness({
 }
 
 describe("useAutoRefresh", () => {
+  const originalVisibilityState = Object.getOwnPropertyDescriptor(
+    document,
+    "visibilityState",
+  );
+
   beforeEach(() => {
     vi.useFakeTimers();
     Object.defineProperty(document, "visibilityState", {
@@ -28,6 +33,11 @@ describe("useAutoRefresh", () => {
   afterEach(() => {
     cleanup();
     vi.useRealTimers();
+    if (originalVisibilityState) {
+      Object.defineProperty(document, "visibilityState", originalVisibilityState);
+    } else {
+      delete (document as { visibilityState?: DocumentVisibilityState }).visibilityState;
+    }
   });
 
   it("coalesces back-to-back visibilitychange and focus events within minRefreshGapMs", () => {

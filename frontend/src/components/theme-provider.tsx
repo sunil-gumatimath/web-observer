@@ -6,7 +6,7 @@ import type { ReactNode } from "react";
 /**
  * Class-based light/dark theme provider.
  * Applies `class="dark"` on <html>; respects OS preference by default,
- * persisted in localStorage under the `theme` key. No app logic changes.
+ * persisted in localStorage under the `web-observer-theme` key. No app logic changes.
  */
 export function ThemeProvider({ children }: { children: ReactNode }) {
   return (
@@ -16,7 +16,6 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       enableSystem
       disableTransitionOnChange
       storageKey="web-observer-theme"
-      scriptProps={{ async: true }}
     >
       {children}
     </NextThemesProvider>

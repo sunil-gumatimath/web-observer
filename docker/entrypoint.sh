@@ -14,4 +14,4 @@ done
 
 (cd /app/backend && python -m app.migrate)
 
-exec /usr/bin/supervisord -n -c /etc/supervisor/supervisord.conf
+exec /usr/bin/supervisord -n -c /etc/supervisor/web-observer.conf

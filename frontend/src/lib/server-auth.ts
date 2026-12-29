@@ -54,6 +54,7 @@ export async function getServerSession(): Promise<MeResponse | null> {
         Cookie: `${config.sessionCookieName}=${sessionCookie}`,
       },
       cache: "no-store",
+      signal: AbortSignal.timeout(10_000),
     });
   } catch {
     if (config.devModeEnabled) return null;
@@ -69,10 +70,23 @@ export async function getServerSession(): Promise<MeResponse | null> {
   }
 
   try {
-    return (await res.json()) as MeResponse;
+    const data: unknown = await res.json();
+    if (
+      data &&
+      typeof data === "object" &&
+      !Array.isArray(data) &&
+      Array.isArray((data as { workspaces?: unknown }).workspaces)
+    ) {
+      return data as MeResponse;
+    }
   } catch {
-    return null;
+    // Fall through to invalid-session handling below.
   }
+  if (config.devModeEnabled) {
+    const githubEnabled = await fetchBackendAuthStatus();
+    if (!githubEnabled) return null;
+  }
+  redirect("/sign-in");
 }
 
 export async function requireSession(): Promise<void> {

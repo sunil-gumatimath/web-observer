@@ -7,14 +7,13 @@ import { cn } from "@/components/ui";
 /**
  * Three-state theme toggle: light → dark → system (cycles).
  * Presentation only — no app logic. `next-themes` persists the chosen
- * value to localStorage under the `theme` key and re-applies it before
+ * value to localStorage under the `web-observer-theme` key and re-applies it before
  * React hydrates, so the selection survives reloads.
  *
- * - `theme` is the *stored* value ("light" | "dark" | "system").
- * - `resolvedTheme` is the *effective* value after system resolution
- *   ("light" | "dark"), used to pick the icon.
+ * - `theme` is the *stored* value ("light" | "dark" | "system"), used to pick
+ *   the icon and advance the cycle.
  *
- * All output is gated behind `mounted` so the server and the client's
+ * Icon and title are gated behind `mounted` so the server and the client's
  * first render produce identical markup (no hydration mismatch).
  */
 export function ThemeToggle({ className }: { className?: string }) {
@@ -28,7 +27,7 @@ export function ThemeToggle({ className }: { className?: string }) {
   // The currently stored choice (before mount we don't know it yet).
   const current = mounted ? (theme ?? "system") : "system";
 
-  // Icon reflects the effective appearance; clicking advances the cycle.
+  // Icon reflects the stored choice; clicking advances the cycle.
   const icon =
     current === "system" ? (
       // Monitor / system icon — explicit "follow OS" choice

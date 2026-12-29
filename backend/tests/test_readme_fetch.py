@@ -181,3 +181,25 @@ class TestRawProbeBudget:
         with pytest.raises(readme_mod.ExtractionError) as exc_info:
             readme_mod.fetch_readme_text("owner/repo")
         assert "rate limit" in str(exc_info.value).lower()
+
+    def test_raw_probe_preserves_slash_in_branch_name(self, monkeypatch):
+        urls = []
+
+        def fake_fetch(url, **kwargs):
+            urls.append(url)
+            if "api.github.com" in url:
+                raise FetchError("http_error", "HTTP 404")
+            return FetchResult(
+                final_url=url,
+                status_code=200,
+                content=b"# Feature README\n",
+                text="# Feature README\n",
+                content_type="text/plain",
+                latency_ms=5,
+            )
+
+        monkeypatch.setattr(readme_mod, "fetch_url", fake_fetch)
+        text, final_url = readme_mod.fetch_readme_text("https://github.com/o/r/tree/feature/x")
+        assert text.startswith("# Feature README")
+        assert "https://raw.githubusercontent.com/o/r/feature/x/README.md" in final_url
+        assert any("/feature/x/" in u for u in urls)

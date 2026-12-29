@@ -12,7 +12,7 @@ export function normalizeBrandLookupUrl(
     if (/^[\w.\-]+\/[\w.\-]+$/.test(trimmed)) {
       return `https://github.com/${trimmed}`;
     }
-    if (/^github\.com\/[\w.\-]+\/[\w.\-]+/i.test(trimmed)) {
+    if (/^(www\.)?github\.com\/[\w.\-]+\/[\w.\-]+/i.test(trimmed)) {
       return `https://${trimmed}`;
     }
     if (/^https?:\/\/(www\.)?github\.com\/[\w.\-]+\/[\w.\-]+/i.test(trimmed)) {
@@ -63,7 +63,7 @@ export function livePreviewUrl(
   if (brand?.preview_at) params.set("v", brand.preview_at);
   if (shareToken) params.set("share_token", shareToken);
   const qs = params.toString();
-  return qs ? `${url}?${qs}` : url;
+  return qs ? `${url}${url.includes("?") ? "&" : "?"}${qs}` : url;
 }
 
 /** The site's own social/brand image (og:image) — the best brand preview. */
@@ -88,7 +88,7 @@ export function hasBrandData(brand: MonitorBrand | null | undefined): boolean {
         brand.logo_path ||
         sanitizeExternalBrandUrl(brand.logo_url) ||
         brand.hero_path ||
-        brand.hero_url ||
+        sanitizeExternalBrandUrl(brand.hero_url) ||
         brand.preview_path),
   );
 }

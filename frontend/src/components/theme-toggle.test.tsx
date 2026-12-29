@@ -53,6 +53,9 @@ describe("ThemeToggle", () => {
 		themeState.theme = undefined;
 		render(<ThemeToggle />);
 
-		expect(screen.getByRole("button", { name: "Toggle color theme" })).toBeTruthy();
+		const button = screen.getByRole("button", { name: "Toggle color theme" });
+		expect(button.getAttribute("title")).toBe("Following system theme — click for light");
+		fireEvent.click(button);
+		expect(themeState.setTheme).toHaveBeenCalledWith("light");
 	});
 });

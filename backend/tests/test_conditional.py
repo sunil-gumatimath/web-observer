@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import pytest
+
 from app.services.conditional import check_rate_limits, parse_monitor_value, should_alert
 
 
@@ -147,8 +149,12 @@ def test_rate_limits_invalid_config_fails_open():
     assert (ok, reason) == (True, None)
 
 
+@pytest.mark.integration
 def test_rate_limits_cooldown_suppresses(db_session):
-    from app.models import Monitor, Workspace
+    import uuid
+
+    from app.models import Monitor, NotificationChannel, NotificationOutbox, Workspace
+    from app.models.entities import OutboxStatus
 
     ws = Workspace(name="ws")
     db_session.add(ws)
@@ -161,20 +167,105 @@ def test_rate_limits_cooldown_suppresses(db_session):
         next_run_at=datetime.now(UTC),
         alert_config={"cooldown_minutes": 180},
     )
-    db_session.add(monitor)
+    channel = NotificationChannel(
+        workspace_id=ws.id,
+        type="email",
+        address="alerts@example.com",
+        enabled=True,
+    )
+    db_session.add_all([monitor, channel])
     db_session.flush()
 
     # No prior signal alert -> allowed.
     ok, _ = check_rate_limits(db_session, monitor)
     assert ok is True
 
-    # A recent signal alert -> suppressed.
-    _seed_signal_change(db_session, ws, monitor, minutes_ago=10)
+    # A recent signal alert with a non-failed outbound notification -> suppressed.
+    change = _seed_signal_change(db_session, ws, monitor, minutes_ago=10)
+    db_session.add(
+        NotificationOutbox(
+            workspace_id=ws.id,
+            change_event_id=change.id,
+            channel_id=channel.id,
+            payload={"kind": "change"},
+            status=OutboxStatus.SENT.value,
+            idempotency_key=f"cooldown-test:{uuid.uuid4()}",
+            created_at=datetime.now(UTC) - timedelta(minutes=10),
+        )
+    )
+    db_session.flush()
     ok, reason = check_rate_limits(db_session, monitor)
     assert ok is False
     assert "cooldown" in (reason or "")
 
 
+@pytest.mark.integration
+def test_rate_limits_cooldown_honors_webhook_deliveries(db_session):
+    import uuid
+
+    from app.models import Monitor, WebhookDelivery, WebhookEndpoint, Workspace
+
+    ws = Workspace(name="ws-wh")
+    db_session.add(ws)
+    db_session.flush()
+    monitor = Monitor(
+        workspace_id=ws.id,
+        name="m",
+        url="https://example.com",
+        mode="page_content",
+        next_run_at=datetime.now(UTC),
+        alert_config={"cooldown_minutes": 180},
+    )
+    ep = WebhookEndpoint(
+        workspace_id=ws.id,
+        url="https://hooks.example.com/receive",
+        secret="secret",
+        enabled=True,
+    )
+    db_session.add_all([monitor, ep])
+    db_session.flush()
+
+    # A failed webhook delivery does not activate cooldown.
+    db_session.add(
+        WebhookDelivery(
+            endpoint_id=ep.id,
+            workspace_id=ws.id,
+            event_type="change.detected",
+            payload={"monitor_id": str(monitor.id), "change_id": str(uuid.uuid4())},
+            status="failed",
+            idempotency_key=f"wh-failed:{uuid.uuid4()}",
+            created_at=datetime.now(UTC) - timedelta(minutes=5),
+        )
+    )
+    db_session.flush()
+    ok, _ = check_rate_limits(db_session, monitor)
+    assert ok is True
+
+    # A non-failed product webhook delivery activates cooldown even without NotificationOutbox rows.
+    prior_change_id = str(uuid.uuid4())
+    db_session.add(
+        WebhookDelivery(
+            endpoint_id=ep.id,
+            workspace_id=ws.id,
+            event_type="change.detected",
+            payload={"monitor_id": str(monitor.id), "change_id": prior_change_id},
+            status="sent",
+            idempotency_key=f"wh-sent:{uuid.uuid4()}",
+            created_at=datetime.now(UTC) - timedelta(minutes=5),
+        )
+    )
+    db_session.flush()
+    ok, reason = check_rate_limits(db_session, monitor)
+    assert ok is False
+    assert "cooldown" in (reason or "")
+    # Excluding the delivery's own change_id does not suppress itself.
+    ok_self, _ = check_rate_limits(
+        db_session, monitor, exclude_change_id=uuid.UUID(prior_change_id)
+    )
+    assert ok_self is True
+
+
+@pytest.mark.integration
 def test_rate_limits_flap_suppresses(db_session):
     from app.models import Monitor, Workspace
 

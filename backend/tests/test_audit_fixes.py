@@ -208,10 +208,6 @@ def test_api_key_creation_requires_human_principal() -> None:
     assert require_human_principal in dep_calls
 
 
-def test_dummy_uuid_import_clean() -> None:
-    assert isinstance(uuid.uuid4(), uuid.UUID)
-
-
 def test_branding_feed_xml_rejects_doctype_and_entity() -> None:
     from app.services.branding import _parse_feed_brand_meta
 

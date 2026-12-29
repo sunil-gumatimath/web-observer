@@ -9,12 +9,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import delete as sa_delete
-from sqlalchemy import or_, select
+from sqlalchemy import func, or_, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import ChangeEvent, MonitorRun, Snapshot, UserSession
+from app.models import ChangeEvent, Monitor, MonitorRun, Snapshot, UserSession
 from app.services import storage as _storage
 from app.services.storage import delete_object, object_exists
 
@@ -114,6 +114,42 @@ def _delete_snapshots_orm(db: Any, batch_snaps: list[Snapshot]) -> None:
         db.delete(snap)
 
 
+def _safe_object_exists(key: str) -> bool | None:
+    """Return True/False when known, or None when object_exists raises."""
+    try:
+        return bool(object_exists(key))
+    except Exception as exc:  # noqa: BLE001 - treat unknown state conservatively
+        logger.warning("retention_object_exists_failed key=%s error=%s", key, exc)
+        return None
+
+
+def _latest_succeeded_runs_subquery(workspace_id: uuid.UUID | None):
+    ranked = (
+        select(
+            MonitorRun.id.label("run_id"),
+            MonitorRun.snapshot_id.label("snapshot_id"),
+            func.row_number()
+            .over(
+                partition_by=(MonitorRun.monitor_id, MonitorRun.config_version),
+                order_by=(
+                    func.coalesce(MonitorRun.finished_at, MonitorRun.created_at).desc(),
+                    MonitorRun.id.desc(),
+                ),
+            )
+            .label("rn"),
+        )
+        .join(
+            Monitor,
+            (Monitor.id == MonitorRun.monitor_id)
+            & (Monitor.config_version == MonitorRun.config_version),
+        )
+        .where(MonitorRun.status == "succeeded")
+    )
+    if workspace_id is not None:
+        ranked = ranked.where(MonitorRun.workspace_id == workspace_id)
+    return ranked.subquery()
+
+
 def _delete_runs_orm(
     db: Any,
     *,
@@ -133,18 +169,28 @@ def _delete_runs_orm(
         run_q = run_q.where(MonitorRun.workspace_id == workspace_id)
     old_runs_orm = list(db.scalars(run_q).all())
     screenshot_keys: list[str] = []
+    deletable_runs: list[Any] = []
     for run in old_runs_orm:
         run_id = getattr(run, "id", None)
         monitor_id = getattr(run, "monitor_id", None)
+        unknown_obj = False
+        run_keys: list[str] = []
         if run_id is not None and monitor_id is not None:
             for suffix in (".png", ".diff.png"):
                 screenshot_key = f"screenshots/{monitor_id}/{run_id}{suffix}"
-                if object_exists(screenshot_key):
-                    screenshot_keys.append(screenshot_key)
+                exists = _safe_object_exists(screenshot_key)
+                if exists is None:
+                    unknown_obj = True
+                elif exists:
+                    run_keys.append(screenshot_key)
+        if unknown_obj:
+            continue
+        screenshot_keys.extend(run_keys)
+        deletable_runs.append(run)
     deleted_ok = _delete_objects_batch(screenshot_keys)
-    for run in old_runs_orm:
+    for run in deletable_runs:
         db.delete(run)
-    return len(old_runs_orm), sum(1 for k in screenshot_keys if k in deleted_ok)
+    return len(deletable_runs), sum(1 for k in screenshot_keys if k in deleted_ok)
 
 
 def purge_expired_snapshots(
@@ -210,7 +256,7 @@ def purge_expired_snapshots(
                     .execution_options(synchronize_session=False)
                 )
                 events_deleted += int(getattr(deleted, "rowcount", 0) or 0)
-                db.flush()
+                db.commit()
                 if len(ev_ids) < _RETENTION_BATCH_SIZE:
                     break
         else:
@@ -230,6 +276,7 @@ def purge_expired_snapshots(
     # referenced snapshots that remain in the table never stall progress.
     last_created_at: datetime | None = None
     last_id: uuid.UUID | None = None
+    latest_snap_subq = _latest_succeeded_runs_subquery(workspace_id) if use_bulk else None
     while True:
         snap_q = (
             select(Snapshot)
@@ -237,6 +284,15 @@ def purge_expired_snapshots(
             .order_by(Snapshot.created_at.asc(), Snapshot.id.asc())
             .limit(_RETENTION_BATCH_SIZE)
         )
+        if latest_snap_subq is not None:
+            snap_q = snap_q.where(
+                Snapshot.id.not_in(
+                    select(latest_snap_subq.c.snapshot_id).where(
+                        latest_snap_subq.c.rn == 1,
+                        latest_snap_subq.c.snapshot_id.is_not(None),
+                    )
+                )
+            )
         if workspace_id is not None:
             snap_q = snap_q.where(Snapshot.workspace_id == workspace_id)
         if last_created_at is not None and last_id is not None:
@@ -271,6 +327,7 @@ def purge_expired_snapshots(
         referenced_cleared = False
         candidate_keys: list[str] = []
         snap_keys: list[tuple[Snapshot, str | None, str | None, list[str], bool]] = []
+        failed_snap_ids: set[Any] = set()
         for snap in batch_snaps:
             is_ref = snap.id in referenced
             if is_ref:
@@ -288,18 +345,24 @@ def purge_expired_snapshots(
             raw_key = snap.raw_object_key or None
             text_key = snap.text_object_key or None
             shot_keys: list[str] = []
+            head_failed = False
             if snap.run_id:
                 for suffix in (".png", ".diff.png"):
                     cand_shot = f"screenshots/{snap.monitor_id}/{snap.run_id}{suffix}"
-                    if object_exists(cand_shot):
+                    exists = _safe_object_exists(cand_shot)
+                    if exists is None:
+                        head_failed = True
+                    elif exists:
                         shot_keys.append(cand_shot)
+            if head_failed:
+                failed_snap_ids.add(snap.id)
+                continue
             for k in (raw_key, text_key, *shot_keys):
                 if k:
                     candidate_keys.append(k)
             snap_keys.append((snap, raw_key, text_key, shot_keys, is_ref))
 
         deleted_ok = _delete_objects_batch(candidate_keys)
-        failed_snap_ids: set[Any] = set()
         for snap, raw_key, text_key, shot_keys, clear_keys in snap_keys:
             if raw_key and raw_key in deleted_ok:
                 objects_deleted += 1
@@ -364,12 +427,16 @@ def purge_expired_snapshots(
     if use_bulk:
         last_run_created_at: datetime | None = None
         last_run_id: uuid.UUID | None = None
+        latest_run_subq = _latest_succeeded_runs_subquery(workspace_id)
         while True:
             run_q = (
                 select(MonitorRun.id, MonitorRun.monitor_id, MonitorRun.created_at)
                 .where(
                     MonitorRun.created_at < run_cutoff,
                     MonitorRun.status.in_(["succeeded", "failed", "cancelled", "skipped"]),
+                    MonitorRun.id.not_in(
+                        select(latest_run_subq.c.run_id).where(latest_run_subq.c.rn == 1)
+                    ),
                 )
                 .order_by(MonitorRun.created_at.asc(), MonitorRun.id.asc())
                 .limit(_RETENTION_BATCH_SIZE)
@@ -397,12 +464,18 @@ def purge_expired_snapshots(
                 if run_id is None:
                     continue
                 keys_for_run: list[str] = []
+                head_failed = False
                 if monitor_id is not None:
                     for suffix in (".png", ".diff.png"):
                         screenshot_key = f"screenshots/{monitor_id}/{run_id}{suffix}"
-                        if object_exists(screenshot_key):
-                            run_screenshot_keys.append(screenshot_key)
+                        exists = _safe_object_exists(screenshot_key)
+                        if exists is None:
+                            head_failed = True
+                        elif exists:
                             keys_for_run.append(screenshot_key)
+                if head_failed:
+                    continue
+                run_screenshot_keys.extend(keys_for_run)
                 run_key_map[run_id] = keys_for_run
                 old_run_ids.append(run_id)
 
@@ -517,7 +590,7 @@ def purge_expired_delivery_logs(
     days = (
         int(retention_days)
         if retention_days is not None
-        else max(int(getattr(settings, "retention_days", 90)), 1)
+        else max(int(getattr(settings, "run_retention_days", 90)), 1)
     )
     cutoff = (now or datetime.now(UTC)) - timedelta(days=days)
     deleted = 0

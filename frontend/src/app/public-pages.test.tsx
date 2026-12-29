@@ -167,7 +167,7 @@ describe("Public pages & shell regressions (#114, #116, #126)", () => {
   it("does not render non-http(s) monitor.url as an anchor on share page (#135)", async () => {
     apiMocks.getPublicShare.mockResolvedValueOnce({
       monitor: {
-        id: "m-1",
+        monitor_id: "m-1",
         name: "Unsafe Link",
         url: "javascript:alert(1)",
         mode: "page_content",

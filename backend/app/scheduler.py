@@ -199,6 +199,9 @@ def claim_due_monitors(limit: int) -> list[tuple[uuid.UUID, bool]]:
                 )
 
         claimed: list[tuple[uuid.UUID, bool]] = []
+        # Deterministic workspace order avoids usage_counters deadlocks when
+        # concurrent schedulers claim interleaved monitors across workspaces.
+        due = sorted(due, key=lambda m: (str(m.workspace_id), m.id))
         for monitor in due:
             # Skip if an active run already exists
             if use_batch:
@@ -364,7 +367,7 @@ def _cancel_failed_enqueue(run_id: uuid.UUID, exc: Exception) -> None:
                 run.quota_reserved = False
             monitor = db.get(Monitor, run.monitor_id)
             if monitor is not None:
-                monitor.next_run_at = now
+                monitor.next_run_at = now + timedelta(seconds=30)
                 monitor.lease_owner = None
                 monitor.lease_expires_at = None
             db.commit()
@@ -387,18 +390,31 @@ def run_once() -> int:
     """Single pass: release leases, reap stuck, claim due, enqueue. Returns jobs claimed."""
     release_expired_logic()
     with SessionLocal() as db:
-        reaped = reap_stuck_runs(db)
-        if reaped:
-            logger.warning("reaped_stuck_runs count=%d", reaped)
-        reaped_outbox = reap_stuck_outbox_messages(db)
-        if reaped_outbox:
-            logger.warning("reaped_stuck_outbox count=%d", reaped_outbox)
-        reaped_webhooks = reap_stuck_webhook_deliveries(db)
-        if reaped_webhooks:
-            logger.warning("reaped_stuck_webhooks count=%d", reaped_webhooks)
-        recovered_ai = recover_stale_ai_enrichments(db)
-        if recovered_ai:
-            logger.warning("recovered_stale_ai_enrichments count=%d", recovered_ai)
+        for name, fn, msg in (
+            ("reap_stuck_runs", reap_stuck_runs, "reaped_stuck_runs count=%d"),
+            (
+                "reap_stuck_outbox_messages",
+                reap_stuck_outbox_messages,
+                "reaped_stuck_outbox count=%d",
+            ),
+            (
+                "reap_stuck_webhook_deliveries",
+                reap_stuck_webhook_deliveries,
+                "reaped_stuck_webhooks count=%d",
+            ),
+            (
+                "recover_stale_ai_enrichments",
+                recover_stale_ai_enrichments,
+                "recovered_stale_ai_enrichments count=%d",
+            ),
+        ):
+            try:
+                count = fn(db)
+                if count:
+                    logger.warning(msg, count)
+            except Exception:  # noqa: BLE001
+                db.rollback()
+                logger.exception("scheduler_reaper_failed reaper=%s", name)
     jobs = claim_due_monitors(settings.scheduler_batch_size)
     _enqueue_batch(jobs)
     return len(jobs)
