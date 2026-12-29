@@ -201,7 +201,7 @@ def _recover_pending_enrichment(
     from app.services.pipeline import _ChangeContext, _queue_notifications
 
     ctx = _ChangeContext(
-        summary=change.diff_summary or fallback_summary,
+        summary=fallback_summary,
         diff_text=diff_text,
         enrichment=fallback,
     )

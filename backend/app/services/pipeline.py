@@ -1306,6 +1306,7 @@ def _commit_terminal_success(db: Session, run: MonitorRun) -> bool:
     caller must roll back and report ``run_reaped``.
     """
     now = datetime.now(UTC)
+    monitor_id = vars(run).get("monitor_id")
     # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
     terminal = db.execute(
         sa_update(MonitorRun)
@@ -1333,7 +1334,6 @@ def _commit_terminal_success(db: Session, run: MonitorRun) -> bool:
         db.rollback()
         return False
     db.commit()
-    monitor_id = getattr(run, "monitor_id", None)
     if monitor_id is not None:
         publish_monitor_event(monitor_id)
     # Keep the ORM object consistent with the committed row for the rest of
