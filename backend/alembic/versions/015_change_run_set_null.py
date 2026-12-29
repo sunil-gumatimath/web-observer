@@ -130,4 +130,5 @@ def downgrade() -> None:
         "monitor_runs",
         ["run_id"],
         ["id"],
+        ondelete="CASCADE",
     )

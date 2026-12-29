@@ -1,10 +1,11 @@
 import hmac
 import logging
+import math
 import os
 import secrets
 from functools import lru_cache
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import urlparse, urlsplit
 
 from dotenv import dotenv_values
 from pydantic import Field
@@ -215,13 +216,26 @@ class Settings(BaseSettings):
         import re
 
         raw = (self.cors_origins or "").strip()
-        frontend = (self.frontend_url or "").strip()
+        frontend = (self.frontend_url or "").strip().rstrip("/")
         if "cors_origins" not in self.model_fields_set and not self.is_development and frontend:
             return [frontend]
-        origins = [o.strip() for o in re.split(r"[,\s]+", raw) if o.strip()] if raw else []
+        origins = (
+            [norm for o in re.split(r"[,\s]+", raw) if (norm := o.strip().rstrip("/"))]
+            if raw
+            else []
+        )
         if frontend and frontend not in origins:
             origins.append(frontend)
         return origins or ["http://localhost:3000", "http://127.0.0.1:3000"]
+
+    @property
+    def resolved_env(self) -> str:
+        """Effective runtime environment name, failing closed to ``production``."""
+        if self.is_development:
+            return "development"
+        if "app_env" in self.model_fields_set and self.app_env.strip():
+            return self.app_env.strip().lower()
+        return "production"
 
     @property
     def is_development(self) -> bool:
@@ -316,6 +330,16 @@ def get_settings() -> Settings:
     _warn_env_overrides()
     settings = Settings()
     _assert_browser_token_is_not_internal(settings)
+    if settings.scheduler_jitter_seconds < 0:
+        raise RuntimeError("SCHEDULER_JITTER_SECONDS must be >= 0")
+    if settings.scheduler_batch_size < 1:
+        raise RuntimeError("SCHEDULER_BATCH_SIZE must be >= 1")
+    if not (math.isfinite(settings.scheduler_poll_seconds) and settings.scheduler_poll_seconds > 0):
+        raise RuntimeError("SCHEDULER_POLL_SECONDS must be a finite number > 0")
+    if not (math.isfinite(settings.digest_poll_seconds) and settings.digest_poll_seconds > 0):
+        raise RuntimeError("DIGEST_POLL_SECONDS must be a finite number > 0")
+    if not (math.isfinite(settings.retention_poll_seconds) and settings.retention_poll_seconds > 0):
+        raise RuntimeError("RETENTION_POLL_SECONDS must be a finite number > 0")
 
     if "app_env" not in settings.model_fields_set:
         # Not fatal on its own - every guard below still applies - but this is
@@ -372,7 +396,7 @@ def get_settings() -> Settings:
         raise RuntimeError(
             "CORS_ORIGINS must not contain '*' when credentials are allowed outside development"
         )
-    backend = (settings.storage_backend or "local").lower()
+    backend = (settings.storage_backend or "local").strip().lower()
     # Match storage._use_local(): any non-"local" backend routes to S3 when an
     # endpoint is configured (or unconditionally when backend == "s3").
     uses_s3 = backend != "local" and (backend == "s3" or bool(settings.s3_endpoint_url))
@@ -393,11 +417,8 @@ def get_settings() -> Settings:
             "the browser UI has no other sign-in path."
         )
     frontend = settings.resolved_frontend_url
-    if not frontend.startswith("https://"):
-        raise RuntimeError(
-            f"FRONTEND_URL must be an https:// URL outside development (got {frontend!r})"
-        )
     try:
+        parsed_frontend = urlparse(frontend)
         frontend_parts = urlsplit(frontend)
         explicit_redirect = (settings.github_redirect_uri or "").strip()
         redirect_parts = urlsplit(explicit_redirect) if explicit_redirect else None
@@ -406,6 +427,10 @@ def get_settings() -> Settings:
             f"FRONTEND_URL or GITHUB_REDIRECT_URI is not a valid URL ({exc}). "
             "Check for an unclosed IPv6 bracket or a missing host."
         ) from exc
+    if parsed_frontend.scheme.lower() != "https" or not parsed_frontend.netloc:
+        raise RuntimeError(
+            f"FRONTEND_URL must be an https:// URL outside development (got {frontend!r})"
+        )
     if settings.session_cookie_secure is False:
         raise RuntimeError("SESSION_COOKIE_SECURE=false is not allowed outside development")
     if not 1 <= settings.session_ttl_days <= 90:

@@ -39,7 +39,7 @@ async def lifespan(_app: FastAPI):
     # This prevents silent drift where a new model field appears via create_all without a migration.
     if settings.is_development or settings.app_env in ("test", "testing"):
         Base.metadata.create_all(bind=engine)
-    logger.info("web-observer api starting version=%s env=%s", __version__, settings.app_env)
+    logger.info("web-observer api starting version=%s env=%s", __version__, settings.resolved_env)
     yield
 
 
@@ -107,6 +107,10 @@ async def _rate_limit_principal_middleware(request: Request, call_next):
                 return JSONResponse(
                     status_code=429,
                     content={"detail": "Rate limit exceeded: too many authentication attempts"},
+                    headers={
+                        "Retry-After": "60",
+                        "X-Content-Type-Options": "nosniff",
+                    },
                 )
 
         principal = await run_in_threadpool(resolve_principal_for_rate_limit, request)
@@ -171,6 +175,13 @@ class _UnhandledExceptionMiddleware:
         except Exception as exc:
             if response_started:
                 raise
+            if settings.sentry_dsn:
+                try:
+                    import sentry_sdk
+
+                    sentry_sdk.capture_exception(exc)
+                except Exception:  # noqa: BLE001
+                    pass
             request = Request(scope, receive=receive)
             response = await unhandled_exception_handler(request, exc)
             await response(scope, receive, send)
@@ -208,28 +219,24 @@ class _MaxRequestBodyMiddleware:
             return
 
         limit_bytes = self._limit_for_scope(scope)
+        nosniff_headers = {"X-Content-Type-Options": "nosniff"}
         for key, value in scope.get("headers") or ():
             if key.lower() == b"content-length":
-                try:
-                    content_length = int(value.decode("ascii"))
-                except ValueError:
+                raw_cl = value.decode("latin-1").strip()
+                if not (raw_cl.isascii() and raw_cl.isdigit()):
                     resp = JSONResponse(
                         status_code=400,
                         content={"detail": "Invalid Content-Length header"},
+                        headers=nosniff_headers,
                     )
                     await resp(scope, receive, send)
                     return
-                if content_length < 0:
-                    resp = JSONResponse(
-                        status_code=400,
-                        content={"detail": "Invalid Content-Length header"},
-                    )
-                    await resp(scope, receive, send)
-                    return
+                content_length = int(raw_cl)
                 if content_length > limit_bytes:
                     resp = JSONResponse(
                         status_code=413,
                         content={"detail": "Request body too large"},
+                        headers=nosniff_headers,
                     )
                     await resp(scope, receive, send)
                     return
@@ -263,14 +270,17 @@ class _MaxRequestBodyMiddleware:
         try:
             await self.app(scope, _bounded_receive, _send)
         except _BodyTooLarge:
-            if not too_large:
+            if not too_large or response_started:
                 raise
-            if response_started:
+        except BaseExceptionGroup as eg:
+            matched, rest = eg.split(_BodyTooLarge)
+            if matched is None or rest is not None or not too_large or response_started:
                 raise
         if too_large and not response_started:
             resp = JSONResponse(
                 status_code=413,
                 content={"detail": "Request body too large"},
+                headers=nosniff_headers,
             )
             await resp(scope, receive, send)
 
@@ -355,7 +365,14 @@ def ready(db: Db) -> HealthResponse:
     ``SELECT 1`` ping in dev/test, plus an O(1) ``alembic_version`` head check
     outside dev/test so an unmigrated or stale database returns 503 while an
     ahead revision from a newer rolling-deploy replica stays ready."""
-    db.execute(select(1))
+    try:
+        db.execute(select(1))
+    except Exception as exc:  # noqa: BLE001
+        db.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail="Database unavailable",
+        ) from exc
     if not settings.is_development and settings.app_env not in ("test", "testing"):
         try:
             current = db.execute(
@@ -402,65 +419,63 @@ def metrics(request: Request, db: Db):
         if cached is not None and time.monotonic() - cached[0] < _METRICS_TTL_SECONDS:
             return PlainTextResponse(cached[1], media_type="text/plain; version=0.0.4")
 
-        from sqlalchemy import func as _func
+    # Run DB aggregate queries outside _metrics_lock so slow scrapes never
+    # block cache hits or serialize concurrent callers on the mutex.
+    from sqlalchemy import func as _func
 
-        from app.models import ChangeEvent as _CE
-        from app.models import Monitor as _Mon
-        from app.models import MonitorRun as _Run
-        from app.models import NotificationOutbox as _Outbox
-        from app.models import WebhookDelivery as _WD
+    from app.models import ChangeEvent as _CE
+    from app.models import Monitor as _Mon
+    from app.models import MonitorRun as _Run
+    from app.models import NotificationOutbox as _Outbox
+    from app.models import WebhookDelivery as _WD
 
-        metrics_ok = True
-        try:
-            from datetime import UTC as _UTC
-            from datetime import datetime as _dt
-            from datetime import timedelta as _td
+    metrics_ok = True
+    try:
+        from datetime import UTC as _UTC
+        from datetime import datetime as _dt
+        from datetime import timedelta as _td
 
-            monitors_total = db.scalar(select(_func.count()).select_from(_Mon)) or 0
-            since = _dt.now(_UTC) - _td(hours=24)
-            runs_24h = (
-                db.scalar(select(_func.count()).select_from(_Run).where(_Run.created_at >= since))
-                or 0
-            )
-            changes_24h = (
-                db.scalar(select(_func.count()).select_from(_CE).where(_CE.created_at >= since))
-                or 0
-            )
-            pending_outbox = (
-                db.scalar(
-                    select(_func.count()).select_from(_Outbox).where(_Outbox.status == "pending")
-                )
-                or 0
-            )
-            pending_webhooks = (
-                db.scalar(select(_func.count()).select_from(_WD).where(_WD.status == "pending"))
-                or 0
-            )
-        except Exception as exc:
-            logger.warning("metrics_failed error=%s", exc)
-            metrics_ok = False
-            monitors_total = runs_24h = changes_24h = pending_outbox = pending_webhooks = 0
+        monitors_total = db.scalar(select(_func.count()).select_from(_Mon)) or 0
+        since = _dt.now(_UTC) - _td(hours=24)
+        runs_24h = (
+            db.scalar(select(_func.count()).select_from(_Run).where(_Run.created_at >= since)) or 0
+        )
+        changes_24h = (
+            db.scalar(select(_func.count()).select_from(_CE).where(_CE.created_at >= since)) or 0
+        )
+        pending_outbox = (
+            db.scalar(select(_func.count()).select_from(_Outbox).where(_Outbox.status == "pending"))
+            or 0
+        )
+        pending_webhooks = (
+            db.scalar(select(_func.count()).select_from(_WD).where(_WD.status == "pending")) or 0
+        )
+    except Exception as exc:
+        logger.warning("metrics_failed error=%s", exc)
+        metrics_ok = False
+        monitors_total = runs_24h = changes_24h = pending_outbox = pending_webhooks = 0
 
-        lines = [
-            "# HELP webobserver_monitors_total Total monitors",
-            "# TYPE webobserver_monitors_total gauge",
-            f"webobserver_monitors_total {monitors_total}",
-            "# HELP webobserver_runs_24h Runs in last 24h",
-            "# TYPE webobserver_runs_24h gauge",
-            f"webobserver_runs_24h {runs_24h}",
-            "# HELP webobserver_changes_24h Changes in last 24h",
-            "# TYPE webobserver_changes_24h gauge",
-            f"webobserver_changes_24h {changes_24h}",
-            "# HELP webobserver_outbox_pending Pending notifications",
-            "# TYPE webobserver_outbox_pending gauge",
-            f"webobserver_outbox_pending {pending_outbox}",
-            "# HELP webobserver_webhooks_pending Pending webhooks",
-            "# TYPE webobserver_webhooks_pending gauge",
-            f"webobserver_webhooks_pending {pending_webhooks}",
-        ]
-        body = "\n".join(lines) + "\n"
-        if metrics_ok:
-            # Never cache the all-zero fallback: a transient DB error must not
-            # report an empty system for the next TTL.
+    lines = [
+        "# HELP webobserver_monitors_total Total monitors",
+        "# TYPE webobserver_monitors_total gauge",
+        f"webobserver_monitors_total {monitors_total}",
+        "# HELP webobserver_runs_24h Runs in last 24h",
+        "# TYPE webobserver_runs_24h gauge",
+        f"webobserver_runs_24h {runs_24h}",
+        "# HELP webobserver_changes_24h Changes in last 24h",
+        "# TYPE webobserver_changes_24h gauge",
+        f"webobserver_changes_24h {changes_24h}",
+        "# HELP webobserver_outbox_pending Pending notifications",
+        "# TYPE webobserver_outbox_pending gauge",
+        f"webobserver_outbox_pending {pending_outbox}",
+        "# HELP webobserver_webhooks_pending Pending webhooks",
+        "# TYPE webobserver_webhooks_pending gauge",
+        f"webobserver_webhooks_pending {pending_webhooks}",
+    ]
+    body = "\n".join(lines) + "\n"
+    if metrics_ok:
+        # Never cache the all-zero fallback: a transient DB error must not
+        # report an empty system for the next TTL.
+        with _metrics_lock:
             _metrics_cache = (time.monotonic(), body)
-        return PlainTextResponse(body, media_type="text/plain; version=0.0.4")
+    return PlainTextResponse(body, media_type="text/plain; version=0.0.4")

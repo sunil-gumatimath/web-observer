@@ -14,6 +14,7 @@ import threading
 
 from app.config import get_settings
 from app.db import SessionLocal
+from app.models import Workspace
 from app.services.digest import due_digest_workspaces, enqueue_workspace_digest
 from app.workers.broker import redis_broker  # noqa: F401
 from app.workers.notifications import deliver_outbox_message
@@ -26,10 +27,15 @@ logger = logging.getLogger("digest_job")
 def run_once() -> int:
     sent = 0
     with SessionLocal() as db:
-        due = due_digest_workspaces(db)
-        for ws, period_key, since in due:
-            ws_id = ws.id
+        # Extract plain tuples before per-workspace commits/rollbacks expire ORM instances.
+        due_items = [
+            (ws.id, period_key, since) for ws, period_key, since in due_digest_workspaces(db)
+        ]
+        for ws_id, period_key, since in due_items:
             try:
+                ws = db.get(Workspace, ws_id)
+                if ws is None:
+                    continue
                 ids = enqueue_workspace_digest(db, ws, since=since, period_key=period_key)
                 db.commit()
             except Exception:  # noqa: BLE001

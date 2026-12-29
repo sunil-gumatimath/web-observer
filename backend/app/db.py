@@ -29,17 +29,19 @@ def _connect_args(database_url: str) -> dict:
         return {}
     args: dict = {"connect_timeout": 10, "prepare_threshold": 0}
     host = ""
+    has_sslmode = False
     try:
         from sqlalchemy.engine import make_url
 
         parsed = make_url(database_url or "")
         host = (parsed.host or "").lower().strip("[]")
+        has_sslmode = "sslmode" in parsed.query
     except Exception:  # noqa: BLE001
         host = ""
     local_hosts = ("localhost", "127.0.0.1", "::1")
 
     if host not in local_hosts:
-        if "sslmode=" not in lowered:
+        if not has_sslmode:
             args["sslmode"] = "require"
         if lowered.startswith("postgresql"):
             args["keepalives"] = 1

@@ -93,7 +93,7 @@ def normalize_tags(v: list[str] | None) -> list[str] | None:
 def _validate_monitor_url_scheme(v: str) -> str:
     """Allow http(s) URLs for all modes, plus GitHub shorthands for readme."""
     s = v.strip()
-    if s.startswith("http://") or s.startswith("https://"):
+    if s.lower().startswith(("http://", "https://")):
         return v
     if re.match(r"^[\w.\-]+/[\w.\-]+$", s):
         return v
@@ -260,11 +260,26 @@ _INT_ALERT_KEYS = (
     "list_min_removed",
     "flap_max_alerts",
 )
+_NUMERIC_ALERT_MAX: dict[str, float] = {
+    "price_below": 1e15,
+    "price_above": 1e15,
+    "value_below": 1e15,
+    "value_above": 1e15,
+    "percent_change": 10_000,
+    "cooldown_minutes": 525_600,
+    "flap_window_minutes": 525_600,
+}
 _INT_ALERT_MIN = {
     "min_diff_chars": 0,
     "list_min_added": 0,
     "list_min_removed": 0,
     "flap_max_alerts": 1,
+}
+_INT_ALERT_MAX = {
+    "min_diff_chars": 1_000_000,
+    "list_min_added": 1_000_000,
+    "list_min_removed": 1_000_000,
+    "flap_max_alerts": 10_000,
 }
 _ALLOWED_ALERT_KEYS = frozenset(
     _REGEX_ALERT_KEYS
@@ -430,6 +445,7 @@ def _validate_alert_config(cfg: dict | None) -> dict | None:
                     f"alert_config.{key} longer than {_MAX_REGEX_PATTERN_LEN} characters"
                 )
             _validate_regex_patterns([pat])
+    cfg = dict(cfg)
     for key in _NUMERIC_ALERT_KEYS + _INT_ALERT_KEYS:
         if key not in cfg:
             continue
@@ -441,10 +457,16 @@ def _validate_alert_config(cfg: dict | None) -> dict | None:
         if key in _INT_ALERT_KEYS:
             if int(value) != value:
                 raise ValueError(f"alert_config.{key} must be an integer")
-            if value < _INT_ALERT_MIN[key]:
+            coerced = int(value)
+            if coerced < _INT_ALERT_MIN[key]:
                 raise ValueError(f"alert_config.{key} must be >= {_INT_ALERT_MIN[key]}")
+            if coerced > _INT_ALERT_MAX[key]:
+                raise ValueError(f"alert_config.{key} must be <= {_INT_ALERT_MAX[key]}")
+            cfg[key] = coerced
         elif value < 0:
             raise ValueError(f"alert_config.{key} must be >= 0")
+        elif value > _NUMERIC_ALERT_MAX[key]:
+            raise ValueError(f"alert_config.{key} must be <= {_NUMERIC_ALERT_MAX[key]}")
     for key in _KEYWORD_ALERT_KEYS:
         if key in cfg:
             raw_kw = cfg[key]
@@ -500,8 +522,17 @@ class WorkspaceUpdate(BaseModel):
             return ""
         if any(ch in cleaned for ch in ("\r", "\n", "\x00")):
             raise ValueError("email_from must not contain control characters")
-        if "@" not in cleaned or " " in cleaned.strip("<>"):
-            raise ValueError("email_from must be a valid email address")
+        if "<" in cleaned or ">" in cleaned:
+            match = re.fullmatch(r"[^<>]*<([^<>]+)>", cleaned)
+            if not match:
+                raise ValueError("email_from must be a valid email address")
+            addr = match.group(1).strip()
+        else:
+            addr = cleaned
+        try:
+            validate_email_address(addr)
+        except ValidationError as exc:
+            raise ValueError("email_from must be a valid email address") from exc
         return cleaned
 
     @field_validator("digest_cadence")
@@ -659,7 +690,7 @@ class MonitorCreate(_MonitorValidationMixin, BaseModel):
             _assert_readme_url(self.url)
         else:
             s = self.url.strip()
-            if not (s.startswith("http://") or s.startswith("https://")):
+            if not s.lower().startswith(("http://", "https://")):
                 raise ValueError("url must start with http:// or https://")
         return self
 
@@ -749,7 +780,7 @@ class MonitorUpdate(_MonitorValidationMixin, BaseModel):
             _assert_readme_url(self.url)
             return self
         s = self.url.strip()
-        if s.startswith("http://") or s.startswith("https://"):
+        if s.lower().startswith(("http://", "https://")):
             return self
         if self.mode is not None:
             raise ValueError("url must start with http:// or https://")
@@ -986,7 +1017,7 @@ class NotificationChannelCreate(BaseModel):
             except ValidationError as exc:
                 raise ValueError("valid email address required") from exc
         elif t in ("slack", "discord"):
-            if not v.startswith("https://"):
+            if not v.lower().startswith("https://"):
                 raise ValueError(f"{t} channel requires an https webhook URL")
         return v
 
@@ -1085,7 +1116,7 @@ class WorkspaceInviteRedeemOut(BaseModel):
 
 
 class BrandInfoRequest(BaseModel):
-    url: str
+    url: str = Field(max_length=MAX_URL_LEN)
 
 
 class BrandInfoOut(BaseModel):

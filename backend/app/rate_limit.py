@@ -141,10 +141,19 @@ def record_failed_bearer_attempt(request: Request) -> None:
 # 500 — including /health. Guard against that by falling back to in-memory
 # counters (per-process, still rate-limited, auto-recovers when Redis
 # returns) and swallowing any residual limiter errors as final safety net.
+_storage_uri_value = _storage_uri()
+_storage_options: dict[str, float] = (
+    {"socket_connect_timeout": 0.5, "socket_timeout": 0.5}
+    if _storage_uri_value
+    and _storage_uri_value.lower().startswith(("redis://", "rediss://", "redis+unix://"))
+    else {}
+)
 limiter = Limiter(
     key_func=_key_func,
     default_limits=["60/minute"],
-    storage_uri=_storage_uri(),
+    storage_uri=_storage_uri_value,
+    # slowapi's type stub annotates storage_options as Dict[str, str], though limits accepts float timeouts.
+    storage_options=_storage_options,  # type: ignore[arg-type]
     in_memory_fallback_enabled=True,
     swallow_errors=True,
 )
@@ -153,10 +162,11 @@ limiter = Limiter(
 def rate_limit_exceeded_handler(_request: Request, exc: Exception) -> Response:
     """Return a JSON 429 response when rate limit is hit.
 
-    slowapi funnels ANY exception raised during the limiting check here; a
-    non-``RateLimitExceeded`` exception means the limiter itself failed
-    (e.g. backend outage), so fail closed with a 500 JSON response instead of
-    crashing the handler (``AttributeError: no attribute 'detail'``).
+    ``limiter`` enables ``in_memory_fallback_enabled=True`` and
+    ``swallow_errors=True``, so backend storage errors normally fall back to
+    in-memory counters or are swallowed before reaching this handler. The
+    non-``RateLimitExceeded`` guard stays as a defensive fallback that emits a
+    JSON 500 rather than crashing with ``AttributeError``.
     """
     if not isinstance(exc, RateLimitExceeded):
         logger.error("rate_limit_internal_error ip=%s exc=%r", get_remote_address(_request), exc)

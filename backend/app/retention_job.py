@@ -32,16 +32,35 @@ def _handle_signal(signum: int, _frame: object) -> None:
 
 
 def run_once() -> None:
+    snapshots_deleted = runs_deleted = objects_deleted = events_deleted = 0
+    sessions_deleted = 0
+    delivery_deleted = 0
     with SessionLocal() as db:
-        result = purge_expired_snapshots(db)
-        sessions_deleted = purge_expired_sessions(db)
-        delivery_deleted = purge_expired_delivery_logs(db)
+        try:
+            result = purge_expired_snapshots(db)
+            snapshots_deleted = result.snapshots_deleted
+            runs_deleted = result.runs_deleted
+            objects_deleted = result.objects_deleted
+            events_deleted = result.events_deleted
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logger.exception("retention_step_failed step=purge_expired_snapshots")
+        try:
+            sessions_deleted = purge_expired_sessions(db)
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logger.exception("retention_step_failed step=purge_expired_sessions")
+        try:
+            delivery_deleted = purge_expired_delivery_logs(db)
+        except Exception:  # noqa: BLE001
+            db.rollback()
+            logger.exception("retention_step_failed step=purge_expired_delivery_logs")
     logger.info(
         "done snapshots_deleted=%s runs_deleted=%s objects_deleted=%s events_deleted=%s sessions_deleted=%s delivery_logs_deleted=%s",
-        result.snapshots_deleted,
-        result.runs_deleted,
-        result.objects_deleted,
-        result.events_deleted,
+        snapshots_deleted,
+        runs_deleted,
+        objects_deleted,
+        events_deleted,
         sessions_deleted,
         delivery_deleted,
     )
