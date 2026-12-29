@@ -262,3 +262,23 @@ def test_failover_respects_overall_attempt_budget(monkeypatch: pytest.MonkeyPatc
             deadline_seconds=10,
         )
     assert calls == 3
+
+
+def test_parse_llm_content_single_line_fence_and_reason_order() -> None:
+    from app.services.ai_summary import _parse_llm_content
+
+    cat, summary, is_noise, noise_reason, *_ = _parse_llm_content(
+        '```json {"category":"pricing","summary":"Price changed","is_noise":false} ```',
+        "general",
+    )
+    assert cat == "pricing"
+    assert summary == "Price changed"
+    assert is_noise is False
+
+    _, _, is_noise2, noise_reason2, *_ = _parse_llm_content(
+        "SUMMARY: Minor wording tweak\nTRIGGER_REASON: no price change\nSHOULD_ALERT: false\nNOISE: false",
+        "general",
+    )
+    assert is_noise2 is True
+    assert noise_reason2 == "Semantic condition not met: no price change"
+    assert noise_reason is None

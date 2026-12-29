@@ -218,7 +218,8 @@ def test_purge_batches_snapshots_and_runs_with_referenced_keyset_pagination(monk
             event.remove(engine, "before_cursor_execute", _track_sql)
 
         assert result.snapshots_deleted == 4
-        assert result.runs_deleted == 7
+        # Retention preserves the latest SUCCEEDED baseline run per (monitor, config_version).
+        assert result.runs_deleted == 6
         assert result.objects_deleted == 7
         assert len(deleted_keys) == 7
 
@@ -228,9 +229,7 @@ def test_purge_batches_snapshots_and_runs_with_referenced_keyset_pagination(monk
             if s.lstrip().upper().startswith("SELECT") and "FROM snapshots" in s
         ]
         run_selects = [
-            s
-            for s in executed_sql
-            if s.lstrip().upper().startswith("SELECT") and "FROM monitor_runs" in s
+            s for s in executed_sql if s.lstrip().upper().startswith("SELECT MONITOR_RUNS.")
         ]
         # 7 rows with batch size 3 -> 3 queries (3 + 3 + 1), no infinite loop on referenced rows.
         assert len(snap_selects) == 3

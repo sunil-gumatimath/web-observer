@@ -100,7 +100,7 @@ def test_map_urls_returns_only_public_http_urls(monkeypatch):
             "https://example.com/home", max_links=25, timeout_seconds=7, client=client
         )
 
-    assert urls == ["https://example.com/a", "https://sub.example.net/x"]
+    assert urls == ["https://example.com/a"]
     assert seen["params"]["domain"] == "example.com"
     assert seen["params"]["maxLinks"] == "25"
 

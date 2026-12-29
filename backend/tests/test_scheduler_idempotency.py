@@ -100,13 +100,14 @@ def test_double_claim_same_slot_creates_one_run(monkeypatch):
     monkeypatch.setattr(scheduler, "SessionLocal", lambda: _SessionCtx(db))
     monkeypatch.setattr(scheduler, "try_reserve_check_slot", lambda *a, **k: True)
 
+    fixed_now = datetime.now(UTC)
+
     # Pre-compute the deterministic key for this slot and make the fake's
     # idempotency lookup answer from the stored runs.
     def fake_scalar(stmt):
         s = str(stmt)
         if "idempotency_key" in s:
-            now = datetime.now(UTC)
-            slot = scheduler._claim_slot(now, monitor.schedule_interval_minutes)
+            slot = scheduler._claim_slot(fixed_now, monitor.schedule_interval_minutes)
             key = f"{monitor.id}:{int(slot.timestamp())}"
             for run in db.runs:
                 if run.idempotency_key == key:
@@ -117,6 +118,12 @@ def test_double_claim_same_slot_creates_one_run(monkeypatch):
                 return run.id
         return None
 
+    class _FixedDatetime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now if tz is None else fixed_now.astimezone(tz)
+
+    monkeypatch.setattr(scheduler, "datetime", _FixedDatetime)
     db.scalar = fake_scalar  # type: ignore[method-assign]
 
     first = scheduler.claim_due_monitors(10)
@@ -124,7 +131,7 @@ def test_double_claim_same_slot_creates_one_run(monkeypatch):
     assert len(db.runs) == 1
     key = db.runs[0].idempotency_key
     # Deterministic: no random suffix, stable per (monitor, slot).
-    assert key == f"{monitor.id}:{int(scheduler._claim_slot(datetime.now(UTC), 60).timestamp())}"
+    assert key == f"{monitor.id}:{int(scheduler._claim_slot(fixed_now, 60).timestamp())}"
 
     # The first run finishes (or the claim message is redelivered after the
     # active-run window): the active-run guard no longer sees it, but the

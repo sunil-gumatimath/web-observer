@@ -256,9 +256,6 @@ def test_async_ai_enqueues_only_after_change_commit(db_session, monkeypatch):
     pending_change = db_session.get(ChangeEvent, result.change_event_id)
     assert pending_change is not None
     assert pending_change.ai_enrichment_pending is True
-    pending_change = db_session.get(ChangeEvent, result.change_event_id)
-    assert pending_change is not None
-    assert pending_change.ai_enrichment_pending is True
 
 
 def test_async_ai_enqueue_and_inline_failure_queues_heuristic_fallback(db_session, monkeypatch):

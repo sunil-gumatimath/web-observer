@@ -756,7 +756,7 @@ def test_store_brand_assets_deletes_superseded_extension_keys(monkeypatch):
     assert brand["logo_path"].startswith(f"brand-assets/{monitor_id}/logo-")
     assert brand["hero_path"].startswith(f"brand-assets/{monitor_id}/hero-")
     # Uploads use per-write keys so a concurrent writer cannot be deleted.
-    assert brand["logo_path"] != f"brand-assets/{monitor_id}/logo.pdf"
+    assert brand["logo_path"] != f"brand-assets/{monitor_id}/logo.svg"
     # store_brand_assets must not delete old objects before commit/merge.
     assert deleted == []
     # The live preview belongs to the monitor, not this refresh.
@@ -1019,3 +1019,21 @@ def test_capture_brand_preview_deletes_upload_when_monitor_url_changed(monkeypat
 
     assert reads == 1
     assert deletes == [preview_key]
+
+
+def test_is_unsafe_svg_edge_cases():
+    # Legitimate text must not trigger false positives.
+    assert (
+        branding.is_unsafe_svg(b"<svg><title>Metadata: Logo &#169;</title><rect/></svg>") is False
+    )
+    # UTF-16 BOM, external CSS url() in attributes, nested style tail, and CSS escapes are blocked.
+    assert branding.is_unsafe_svg(b"\xff\xfe<\x00s\x00v\x00g\x00/\x00>\x00") is True
+    assert branding.is_unsafe_svg(b'<svg><rect fill="url(https://evil/x)"/></svg>') is True
+    assert (
+        branding.is_unsafe_svg(b"<svg><style><g/>.a{background:url(https://evil/x)}</style></svg>")
+        is True
+    )
+    assert (
+        branding.is_unsafe_svg(b"<svg><style>.a{background:\\75rl(https://evil)}</style></svg>")
+        is True
+    )

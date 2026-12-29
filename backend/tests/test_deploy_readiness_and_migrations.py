@@ -151,6 +151,10 @@ def test_migrate_upgrades_empty_db_and_is_idempotent(tmp_path, monkeypatch) -> N
 
 @pytest.mark.integration
 def test_migrate_and_ready_end_to_end_on_empty_postgres(monkeypatch) -> None:
+    import uuid
+
+    from sqlalchemy.engine import make_url
+
     from app import migrate
     from app.db import get_db
     from tests.conftest import _pg_url, postgres_available
@@ -158,11 +162,19 @@ def test_migrate_and_ready_end_to_end_on_empty_postgres(monkeypatch) -> None:
     if not postgres_available():
         pytest.skip("PostgreSQL test DB not available")
 
-    pg_url = _pg_url()
-    eng = create_engine(pg_url, pool_pre_ping=True)
+    base_url = _pg_url()
+    parsed = make_url(base_url)
+    admin_url = parsed.set(database="postgres").render_as_string(hide_password=False)
+    temp_db = f"{parsed.database}_ready_{uuid.uuid4().hex[:8]}"
+    temp_url = parsed.set(database=temp_db).render_as_string(hide_password=False)
+    admin_eng = create_engine(admin_url, isolation_level="AUTOCOMMIT", pool_pre_ping=True)
+    with admin_eng.connect() as admin_conn:
+        admin_conn.execute(text(f'CREATE DATABASE "{temp_db}"'))
+
+    eng = create_engine(temp_url, pool_pre_ping=True)
     prod = Settings(
         app_env="production",
-        database_url=pg_url,
+        database_url=temp_url,
         secret_key="test-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         internal_api_token="prod-internal-token",
     )
@@ -174,10 +186,6 @@ def test_migrate_and_ready_end_to_end_on_empty_postgres(monkeypatch) -> None:
 
     main_module.app.dependency_overrides[get_db] = _override_db
     try:
-        with eng.begin() as conn:
-            conn.execute(text("DROP SCHEMA public CASCADE"))
-            conn.execute(text("CREATE SCHEMA public"))
-
         with TestClient(main_module.app) as client:
             assert client.get("/ready").status_code == 503
             assert migrate.run_migrations(settings=prod) is True
@@ -189,6 +197,16 @@ def test_migrate_and_ready_end_to_end_on_empty_postgres(monkeypatch) -> None:
     finally:
         main_module.app.dependency_overrides.pop(get_db, None)
         eng.dispose()
+        with admin_eng.connect() as admin_conn:
+            admin_conn.execute(
+                text(
+                    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity "
+                    "WHERE datname = :db AND pid <> pg_backend_pid()"
+                ),
+                {"db": temp_db},
+            )
+            admin_conn.execute(text(f'DROP DATABASE IF EXISTS "{temp_db}"'))
+        admin_eng.dispose()
 
 
 def test_migrate_skips_legacy_dev_create_all_db_without_alembic_version(tmp_path) -> None:

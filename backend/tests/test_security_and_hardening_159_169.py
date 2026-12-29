@@ -41,7 +41,7 @@ from app.models import (
     WorkspaceMember,
 )
 from app.models.entities import OutboxStatus, RunStatus
-from app.routers import enterprise, monitors_history, notifications, sharing
+from app.routers import enterprise, notifications, sharing
 from app.schemas import MonitorCreate, MonitorUpdate
 from app.security.ssrf import (
     MAX_PINNED_CONNECT_IPS,
@@ -1438,10 +1438,6 @@ def test_redeem_invite_existing_member_reports_actual_membership_role() -> None:
         engine.dispose()
 
 
-def test_monitors_router_has_no_unused_import_regressions() -> None:
-    assert monitors_history.value_history is not None
-
-
 # ---------------------------------------------------------------------------
 # CodeRabbit review hardening regressions
 # ---------------------------------------------------------------------------
@@ -1615,10 +1611,13 @@ def test_create_api_key_rechecks_membership_under_workspace_lock() -> None:
             )
             ws_obj = db.get(Workspace, ws_id)
             assert ws_obj is not None
+            from fastapi import Response
+
             with pytest.raises(HTTPException) as exc:
                 enterprise.create_key(
                     ws_id,
                     enterprise.ApiKeyCreate(name="after-removal", role="admin"),
+                    Response(),
                     db,
                     admin_principal,
                     ws_obj,
@@ -1628,7 +1627,11 @@ def test_create_api_key_rechecks_membership_under_workspace_lock() -> None:
         engine.dispose()
 
 
-def test_notification_channel_unique_constraint_enforces_409_on_patch_integrity_error() -> None:
+def test_notification_channel_unique_constraint_enforces_409_on_patch_integrity_error(
+    monkeypatch,
+) -> None:
+    from sqlalchemy.exc import IntegrityError
+
     engine, factory = sqlite_session_factory()
     try:
         with factory() as db:
@@ -1645,18 +1648,33 @@ def test_notification_channel_unique_constraint_enforces_409_on_patch_integrity_
             )
             db.add_all([c1, c2])
             db.commit()
+            ws_id, c2_id = ws.id, c2.id
+            principal = AuthPrincipal(user=admin, is_internal=False, email=admin.email)
 
-            # DB-level unique constraint blocks duplicate insert even bypassing router check.
-            from sqlalchemy.exc import IntegrityError
+            def _raise_integrity() -> None:
+                raise IntegrityError("UPDATE notification_channels", {}, Exception("unique"))
 
-            db.add(
-                NotificationChannel(
-                    workspace_id=ws.id, type="email", address="one@example.com", enabled=True
+            rolled_back = False
+            orig_rollback = db.rollback
+
+            def _spy_rollback() -> None:
+                nonlocal rolled_back
+                rolled_back = True
+                orig_rollback()
+
+            monkeypatch.setattr(db, "commit", _raise_integrity)
+            monkeypatch.setattr(db, "rollback", _spy_rollback)
+            with pytest.raises(HTTPException) as exc:
+                notifications.update_notification_channel(
+                    ws_id,
+                    c2_id,
+                    notifications.NotificationChannelUpdate(address="three@example.com"),
+                    db,
+                    principal,
+                    ws,
                 )
-            )
-            with pytest.raises(IntegrityError):
-                db.commit()
-            db.rollback()
+            assert exc.value.status_code == 409
+            assert rolled_back is True
     finally:
         engine.dispose()
 

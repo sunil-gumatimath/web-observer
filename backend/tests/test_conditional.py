@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import pytest
+
 from app.services.conditional import check_rate_limits, parse_monitor_value, should_alert
 
 
@@ -147,8 +149,12 @@ def test_rate_limits_invalid_config_fails_open():
     assert (ok, reason) == (True, None)
 
 
+@pytest.mark.integration
 def test_rate_limits_cooldown_suppresses(db_session):
-    from app.models import Monitor, Workspace
+    import uuid
+
+    from app.models import Monitor, NotificationChannel, NotificationOutbox, Workspace
+    from app.models.entities import OutboxStatus
 
     ws = Workspace(name="ws")
     db_session.add(ws)
@@ -161,20 +167,39 @@ def test_rate_limits_cooldown_suppresses(db_session):
         next_run_at=datetime.now(UTC),
         alert_config={"cooldown_minutes": 180},
     )
-    db_session.add(monitor)
+    channel = NotificationChannel(
+        workspace_id=ws.id,
+        type="email",
+        address="alerts@example.com",
+        enabled=True,
+    )
+    db_session.add_all([monitor, channel])
     db_session.flush()
 
     # No prior signal alert -> allowed.
     ok, _ = check_rate_limits(db_session, monitor)
     assert ok is True
 
-    # A recent signal alert -> suppressed.
-    _seed_signal_change(db_session, ws, monitor, minutes_ago=10)
+    # A recent signal alert with a non-failed outbound notification -> suppressed.
+    change = _seed_signal_change(db_session, ws, monitor, minutes_ago=10)
+    db_session.add(
+        NotificationOutbox(
+            workspace_id=ws.id,
+            change_event_id=change.id,
+            channel_id=channel.id,
+            payload={"kind": "change"},
+            status=OutboxStatus.SENT.value,
+            idempotency_key=f"cooldown-test:{uuid.uuid4()}",
+            created_at=datetime.now(UTC) - timedelta(minutes=10),
+        )
+    )
+    db_session.flush()
     ok, reason = check_rate_limits(db_session, monitor)
     assert ok is False
     assert "cooldown" in (reason or "")
 
 
+@pytest.mark.integration
 def test_rate_limits_flap_suppresses(db_session):
     from app.models import Monitor, Workspace
 

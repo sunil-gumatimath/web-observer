@@ -163,6 +163,8 @@ def test_share_link_note_is_persisted_and_listed() -> None:
             db.add(mon)
             db.commit()
 
+            from fastapi import Response
+
             principal = AuthPrincipal(user=None, is_internal=True)
             created = create_share_link(
                 ws.id,
@@ -171,6 +173,7 @@ def test_share_link_note_is_persisted_and_listed() -> None:
                 db,
                 principal,
                 ws,
+                Response(),
             )
             assert created.note == "For the customer success team"
 
@@ -479,7 +482,7 @@ def test_populated_database_upgrade_and_downgrade_round_trip() -> None:
                 },
             )
 
-        # 2. Upgrade populated DB from 013 to head (016).
+        # 2. Upgrade populated DB from 013 to head (034).
         with mig_engine.connect() as conn:
             cfg.attributes["connection"] = conn
             command.upgrade(cfg, "head")
@@ -536,7 +539,7 @@ def test_populated_database_upgrade_and_downgrade_round_trip() -> None:
                 {"id": ep_id, "s": "enc:v1:" + ("x" * 130)},
             )
 
-        # 4. Downgrade 016 -> 014: 015 must preserve ce1 (no data loss!).
+        # 4. Downgrade head (034) -> 014: 015 must preserve ce1 (no data loss!).
         with mig_engine.connect() as conn:
             cfg.attributes["connection"] = conn
             command.downgrade(cfg, "014_webhook_secret_ciphertext")
@@ -581,3 +584,17 @@ def test_populated_database_upgrade_and_downgrade_round_trip() -> None:
         with admin_engine.connect() as conn:
             conn.execute(text(f'DROP DATABASE IF EXISTS "{mig_db_name}" WITH (FORCE)'))
         admin_engine.dispose()
+
+
+def test_all_alembic_revision_ids_fit_version_num_column() -> None:
+    """Postgres alembic_version.version_num is VARCHAR(32); enforce <= 32 chars."""
+    from alembic.config import Config
+    from alembic.script import ScriptDirectory
+
+    cfg = Config(str(Path(__file__).resolve().parents[1] / "alembic.ini"))
+    cfg.set_main_option("script_location", str(Path(__file__).resolve().parents[1] / "alembic"))
+    scripts = ScriptDirectory.from_config(cfg)
+    for rev in scripts.walk_revisions():
+        assert len(rev.revision) <= 32, (
+            f"Revision {rev.revision!r} exceeds VARCHAR(32) ({len(rev.revision)} chars)"
+        )

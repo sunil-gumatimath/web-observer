@@ -852,6 +852,7 @@ def test_deliver_outbox_message_includes_screenshot_ref_and_url(
             oid = outbox.id
 
         monkeypatch.setattr(notifications, "SessionLocal", factory)
+        monkeypatch.setattr(storage, "object_exists", lambda key: True)
         monkeypatch.setattr(
             storage,
             "presigned_get_url",
@@ -927,7 +928,17 @@ def test_retention_deletes_run_screenshot_when_monitor_run_purged(
                 status=RunStatus.SUCCEEDED.value,
                 attempt=1,
             )
-            db.add(old_run)
+            newer_run = MonitorRun(
+                monitor_id=mon.id,
+                workspace_id=ws.id,
+                config_version=1,
+                idempotency_key=f"ret-new:{uuid.uuid4()}",
+                scheduled_at=now - timedelta(days=5),
+                created_at=now - timedelta(days=5),
+                status=RunStatus.SUCCEEDED.value,
+                attempt=1,
+            )
+            db.add_all([old_run, newer_run])
             db.flush()
             # Snapshot is 100d old (< 120d object_cutoff) and pinned by a ChangeEvent:
             # deleting old_run nulls Snapshot.run_id, so retention must remove the

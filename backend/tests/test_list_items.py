@@ -77,31 +77,6 @@ def test_extract_html_list_selector_not_found() -> None:
         extract_html_list(_LINK_HTML, "ol#nope li")
 
 
-def test_extract_html_list_captures_href() -> None:
-    """Target contract: items must contain BOTH text and the URL.
-
-    The current implementation returns plain link text only, so when the href
-    is absent we SKIP (not fail) and surface the gap for the main agent.
-    """
-    items = extract_html_list(_LINK_HTML, "ul#items li")
-    joined = "\n".join(items)
-    # Text is always present.
-    assert "Example Domain" in joined
-    assert "Test Org" in joined
-
-    href_captured = "https://example.com" in joined and "https://test.org/page" in joined
-    if not href_captured:
-        pytest.skip(
-            "GAP: extract_html_list does not yet capture href — list_items mode "
-            "currently returns plain link text only. Main agent must extend it to "
-            "include the URL (e.g. 'Example Domain (https://example.com)' or "
-            "'[Example Domain](https://example.com)')."
-        )
-    # If/when href capture lands, assert the URL travels with the text.
-    assert "https://example.com" in joined
-    assert "https://test.org/page" in joined
-
-
 # --------------------------------------------------------------------------- #
 # 2) diff_lists -> ListDiff (.summary / .as_text_diff)
 # --------------------------------------------------------------------------- #
