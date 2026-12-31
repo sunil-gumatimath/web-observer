@@ -1,0 +1,70 @@
+name: Runtime Base Image
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+on:
+  push:
+    branches: [main, master]
+    paths:
+      - Dockerfile
+      - backend/requirements.lock
+      - .github/workflows/runtime-base.yml
+  workflow_dispatch:
+
+jobs:
+  build-runtime-base:
+    name: Build and publish runtime-base image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Compute runtime-base tag
+        id: meta
+        run: |
+          repo_lc="${GITHUB_REPOSITORY,,}"
+          base_hash="$(
+            {
+              sed -n '/^# BEGIN RUNTIME-BASE$/,/^# END RUNTIME-BASE$/p' Dockerfile
+              cat backend/requirements.lock
+            } | sha256sum | cut -c1-16
+          )"
+          image="ghcr.io/${repo_lc}-runtime-base"
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "tag=${base_hash}" >> "$GITHUB_OUTPUT"
+          echo "ref=${image}:${base_hash}" >> "$GITHUB_OUTPUT"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check if runtime-base tag already exists
+        id: check
+        run: |
+          if docker manifest inspect "${{ steps.meta.outputs.ref }}" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "Already published: ${{ steps.meta.outputs.ref }}"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+            echo "Needs build: ${{ steps.meta.outputs.ref }}"
+          fi
+
+      - name: Build and push runtime-base image
+        if: steps.check.outputs.exists != 'true'
+        env:
+          DOCKER_BUILDKIT: "1"
+        run: |
+          docker build \
+            --target runtime-base \
+            --tag "${{ steps.meta.outputs.ref }}" \
+            .
+          docker push "${{ steps.meta.outputs.ref }}"

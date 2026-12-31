@@ -1,4 +1,8 @@
 # syntax=docker/dockerfile:1
+# Global build arg: defaults to the local `runtime-base` stage below so
+# `docker build .` and `docker compose up --build` work completely standalone.
+# CI overrides this with a pre-built GHCR image when the base hash already exists.
+ARG RUNTIME_BASE=runtime-base
 #
 # Single all-in-one image for the whole Web Observer stack:
 #
@@ -48,8 +52,9 @@ WORKDIR /app
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --omit=dev
 
-########## 3. Runtime ########################################################
-FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+########## 3. Runtime base (slow, rarely changes) ############################
+# BEGIN RUNTIME-BASE
+FROM python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64 AS runtime-base
 
 # Keep this block identical to the previous backend image so the expensive
 # pip + Chromium layers stay cached across rebuilds.
@@ -95,6 +100,10 @@ RUN groupadd --system --gid 10001 app \
     && useradd --system --uid 10001 --gid app --create-home --home-dir /home/app app \
     && mkdir -p /data /app/backend/data/snapshots \
     && chown app:app /app /data /app/backend/data /app/backend/data/snapshots
+# END RUNTIME-BASE
+
+########## 4. Runtime app layers (fast, changes every PR) ####################
+FROM ${RUNTIME_BASE} AS runtime
 
 # Backend source
 COPY --chown=app:app backend/ ./backend/
