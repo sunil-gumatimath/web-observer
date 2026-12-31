@@ -250,6 +250,7 @@ jobs:
 
   workers:
     name: Cloudflare worker tests and config validation
+    timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -259,6 +260,11 @@ jobs:
       - name: Test share cache worker
         working-directory: workers/share-cache
         run: npm test
+      - name: Cache wrangler CLI
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm/_npx
+          key: wrangler-${{ runner.os }}-4.177.0
       - name: Validate share cache worker config
         working-directory: workers/share-cache
         run: npx --yes wrangler@4.177.0 deploy --dry-run --config wrangler.toml --outdir "$RUNNER_TEMP/share-cache"
