@@ -219,7 +219,7 @@ for your domain. The shipped `workers/share-cache/wrangler.toml` leaves
 placeholders) and sets `CACHE_HOST = ""`. The Worker also fails closed: it
 caches only `GET` requests whose hostname matches a non-empty `CACHE_HOST` and
 whose path starts with `/share/` or `/_next/static/`
-(`workers/share-cache/src/index.js:12,18-26`).
+(`CACHEABLE_PREFIXES` and the `hostOk`/`cacheable` check in `workers/share-cache/src/index.js`).
 
 ```bash
 cd workers/share-cache

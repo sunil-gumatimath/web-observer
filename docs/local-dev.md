@@ -18,6 +18,27 @@ process is. Part 2 (sections 8–15) is the operational reference: environments,
 release basics, service targets, Workers, secrets, retention, observability,
 and the current state of hosting.
 
+**Contents**
+
+- [Port alignment](#port-alignment-important)
+- [1. Database & Redis](#1-database--redis)
+- [2. Backend env](#2-backend-env)
+- [3. Backend venv + deps](#3-backend-venv--deps)
+- [4. Start the stack: Docker, one container](#4-start-the-stack-docker-one-container)
+- [5. Frontend env](#5-frontend-env)
+- [6. Notable endpoints & behavior](#6-notable-endpoints--behavior-post-roadmap-additions)
+- [7. Minimum set](#7-minimum-set)
+- [8. Stack topology & environments](#8-stack-topology--environments)
+- [9. Release basics](#9-release-basics)
+- [10. Service targets](#10-service-targets)
+- [11. Cloudflare Worker](#11-cloudflare-worker)
+- [12. Secrets](#12-secrets)
+- [13. Snapshot retention](#13-snapshot-retention-matches-backendappservicesretentionpy)
+- [14. Observability correlation IDs](#14-observability-correlation-ids)
+- [15. Production / hosting](#15-production--hosting)
+- [Troubleshooting](#troubleshooting)
+- [Tests & Linting](#tests--linting)
+
 ---
 
 ## Port alignment (important)
