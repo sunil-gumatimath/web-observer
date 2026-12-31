@@ -377,12 +377,12 @@ jobs:
             } | sha256sum | cut -c1-16
           )"
           ref="ghcr.io/${repo_lc}-runtime-base:${base_hash}"
-          if docker manifest inspect "$ref" >/dev/null 2>&1; then
+          if docker pull -q "$ref"; then
             echo "runtime_base=${ref}" >> "$GITHUB_OUTPUT"
             echo "Using pre-built runtime-base: ${ref}"
           else
             echo "runtime_base=runtime-base" >> "$GITHUB_OUTPUT"
-            echo "Pre-built runtime-base not found (${ref}); falling back to local build"
+            echo "Pre-built runtime-base unavailable (${ref}); falling back to local build"
           fi
       - name: Validate Compose configuration
         run: |
