@@ -878,7 +878,8 @@ def _create_change_event(
     if provider_config_valid:
         effective_key = (llm_cfg.get("api_key") if llm_cfg else None) or _settings.llm_api_key
     typesafe_ready = bool(
-        getattr(_settings, "typesafe_enabled", False) and getattr(_settings, "typesafe_api_key", None)
+        getattr(_settings, "typesafe_enabled", False)
+        and getattr(_settings, "typesafe_api_key", None)
     )
     # P3: async path — heuristic placeholder now, AI enrichment in background
     if (

@@ -208,9 +208,7 @@ def assert_can_use_ai(db: Session, workspace) -> None:
         raise QuotaExceeded(f"Daily AI token quota exceeded ({limit} tokens/day)")
 
 
-def try_reserve_ai_tokens(
-    db: Session, workspace, *, estimated: int = 1
-) -> int:
+def try_reserve_ai_tokens(db: Session, workspace, *, estimated: int = 1) -> int:
     """Atomically reserve an estimated AI token budget under the daily limit.
 
     Returns the number of tokens reserved (``0`` when the plan is unlimited),

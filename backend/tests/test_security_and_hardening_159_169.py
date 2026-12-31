@@ -1737,7 +1737,9 @@ def test_pinned_post_strips_content_encoding_and_decodes_gzip_response(monkeypat
     monkeypatch.setattr("app.security.ssrf.pinned_post", _capture_pinned_post)
     monkeypatch.setattr(typesafe_decisions, "pinned_post", _capture_pinned_post)
     ai_summary._pinned_post("https://example.com/llm", headers={}, payload={}, timeout=5.0)
-    typesafe_decisions._pinned_post("https://example.com/typesafe", headers={}, payload={}, timeout=5.0)
+    typesafe_decisions._pinned_post(
+        "https://example.com/typesafe", headers={}, payload={}, timeout=5.0
+    )
     assert seen_limits == [5_000_000, 2_000_000]
 
 

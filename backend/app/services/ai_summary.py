@@ -135,9 +135,10 @@ def _effective_llm(llm: dict | None) -> dict:
                         catalog_provider.models[0].value,
                     )
                     resolved_model = recommended or first_usable
-                elif validated_base.rstrip("/") == (settings.llm_api_base or "").strip().rstrip(
-                    "/"
-                ).lower():
+                elif (
+                    validated_base.rstrip("/")
+                    == (settings.llm_api_base or "").strip().rstrip("/").lower()
+                ):
                     resolved_model = settings.llm_model
                 else:
                     raise ValueError("A workspace LLM model is required for custom provider bases")

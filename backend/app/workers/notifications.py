@@ -203,7 +203,11 @@ def deliver_outbox_message(outbox_id: str) -> None:
                     plain_lines.extend(["", "Changes:", str(diff)])
                 else:
                     body_lines.extend(
-                        ["", "*Diff (truncated):*", f"```{_neutralize_code_fence(str(diff)[:2500])}```"]
+                        [
+                            "",
+                            "*Diff (truncated):*",
+                            f"```{_neutralize_code_fence(str(diff)[:2500])}```",
+                        ]
                     )
                     plain_lines.extend(["", "Diff (truncated):", str(diff)[:2500]])
             screenshot_ref, screenshot_url = _resolve_screenshot_ref(payload)

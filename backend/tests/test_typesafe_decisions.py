@@ -142,9 +142,7 @@ def test_parse_typesafe_response_both_criteria_logs_highest_match() -> None:
             "matches_semantic": {"noul": 0.04},
         }
     }
-    decision = parse_typesafe_response(
-        raw, noise_threshold=0.70, has_watch=True, has_semantic=True
-    )
+    decision = parse_typesafe_response(raw, noise_threshold=0.70, has_watch=True, has_semantic=True)
     assert decision.is_noise is True
     assert "highest match probability 0.28" in (decision.noise_reason or "")
     assert decision.confidence == 0.72
@@ -259,9 +257,7 @@ def test_enrich_change_typesafe_gate_filters_noise(monkeypatch: pytest.MonkeyPat
         tokens_used=50,
         model="jev-latest",
     )
-    monkeypatch.setattr(
-        typesafe_decisions, "evaluate_typesafe_decision", lambda **_: fake_decision
-    )
+    monkeypatch.setattr(typesafe_decisions, "evaluate_typesafe_decision", lambda **_: fake_decision)
 
     llm_called = False
 
@@ -308,9 +304,7 @@ def test_enrich_change_typesafe_signal_with_llm_summary(monkeypatch: pytest.Monk
         tokens_used=60,
         model="jev-latest",
     )
-    monkeypatch.setattr(
-        typesafe_decisions, "evaluate_typesafe_decision", lambda **_: fake_decision
-    )
+    monkeypatch.setattr(typesafe_decisions, "evaluate_typesafe_decision", lambda **_: fake_decision)
 
     def fake_llm(*args, **kwargs):
         return (
