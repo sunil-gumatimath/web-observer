@@ -46,60 +46,11 @@ def _delete_objects_batch(keys: list[str]) -> set[str]:
     ``retention.delete_object`` is monkeypatched in tests, or when the S3
     client does not support ``delete_objects`` or raises an error.
     """
-    unique_keys = list(dict.fromkeys(k for k in keys if k))
-    if not unique_keys:
-        return set()
-
-    if delete_object is not _storage.delete_object or _storage._use_local():
-        return {k for k in unique_keys if delete_object(k) is not False}
-
-    from botocore.exceptions import BotoCoreError, ClientError
-
-    client = _storage._client()
-    delete_objects_fn = getattr(client, "delete_objects", None)
-    if not callable(delete_objects_fn):
-        return {k for k in unique_keys if delete_object(k) is not False}
-
-    by_bucket: dict[str, list[str]] = {}
-    for key in unique_keys:
-        by_bucket.setdefault(_storage._bucket_for(key), []).append(key)
-
-    deleted: set[str] = set()
-    for bucket, bucket_keys in by_bucket.items():
-        for i in range(0, len(bucket_keys), _RETENTION_BATCH_SIZE):
-            chunk = bucket_keys[i : i + _RETENTION_BATCH_SIZE]
-            try:
-                resp = delete_objects_fn(
-                    Bucket=bucket,
-                    Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": False},
-                )
-            except (BotoCoreError, ClientError, NotImplementedError, AttributeError) as exc:
-                logger.warning(
-                    "storage_batch_delete_failed bucket=%s count=%s error=%s",
-                    bucket,
-                    len(chunk),
-                    exc,
-                )
-                for key in chunk:
-                    if delete_object(key) is not False:
-                        deleted.add(key)
-                continue
-
-            failed: set[str] = set()
-            if isinstance(resp, dict):
-                for err in resp.get("Errors") or []:
-                    if isinstance(err, dict) and isinstance(err.get("Key"), str):
-                        failed.add(err["Key"])
-                        logger.warning(
-                            "storage_delete_failed key=%s code=%s message=%s",
-                            err["Key"],
-                            err.get("Code"),
-                            err.get("Message"),
-                        )
-            for key in chunk:
-                if key not in failed:
-                    deleted.add(key)
-    return deleted
+    return _storage.delete_objects(
+        keys,
+        batch_size=_RETENTION_BATCH_SIZE,
+        fallback_fn=delete_object,
+    )
 
 
 def _delete_snapshots_orm(db: Any, batch_snaps: list[Snapshot]) -> None:

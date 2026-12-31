@@ -1279,3 +1279,56 @@ def test_delete_monitor_storage_sweeps_orphaned_brand_assets(monkeypatch, tmp_pa
         f"screenshots/{monitor_id}/run.png",
         f"brand-assets/{monitor_id}/logo.svg",
     ]
+
+
+def test_delete_monitor_storage_objects_batches_s3_deletes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """S3/R2 cleanup batches explicit and swept keys instead of one HTTP call per object."""
+    from app.routers import monitors as monitors_router
+    from app.services import storage
+
+    monitor_id = uuid4()
+    batch_calls: list[tuple[str, list[str]]] = []
+
+    class FakePaginator:
+        def paginate(self, *, Bucket: str, Prefix: str):
+            if Prefix.startswith("screenshots/"):
+                return [{"Contents": [{"Key": f"screenshots/{monitor_id}/a.png"}]}]
+            return [{"Contents": [{"Key": f"brand-assets/{monitor_id}/logo.png"}]}]
+
+    class FakeS3Client:
+        def get_paginator(self, name: str):
+            assert name == "list_objects_v2"
+            return FakePaginator()
+
+        def delete_objects(self, *, Bucket: str, Delete: dict) -> dict:
+            batch_calls.append((Bucket, [obj["Key"] for obj in Delete["Objects"]]))
+            return {"Deleted": Delete["Objects"], "Errors": []}
+
+    monkeypatch.setattr(storage, "_use_local", lambda: False)
+    monkeypatch.setattr(storage, "_client", lambda: FakeS3Client())
+    monkeypatch.setattr(
+        storage, "_bucket_for", lambda key: "shots" if key.startswith("screenshots/") else "main"
+    )
+
+    monitors_router._delete_monitor_storage_objects(
+        [monitor_id],
+        [
+            f"workspaces/1/monitors/{monitor_id}/r1.html",
+            f"workspaces/1/monitors/{monitor_id}/r2.html",
+            f"brand-assets/{monitor_id}/logo.png",
+        ],
+    )
+
+    assert batch_calls == [
+        (
+            "main",
+            [
+                f"workspaces/1/monitors/{monitor_id}/r1.html",
+                f"workspaces/1/monitors/{monitor_id}/r2.html",
+                f"brand-assets/{monitor_id}/logo.png",
+            ],
+        ),
+        ("shots", [f"screenshots/{monitor_id}/a.png"]),
+    ]
