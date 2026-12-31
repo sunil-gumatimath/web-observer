@@ -65,6 +65,7 @@ from app.services.sitemap import SitemapError, discover_sitemap_urls, name_from_
 from app.services.storage import (
     StorageError,
     delete_object,
+    delete_objects,
 )
 from app.services.usage import (
     QuotaExceeded,
@@ -935,13 +936,8 @@ def _purge_monitor_rows(db: Session, workspace_id: UUID, monitor: Monitor) -> li
     return object_keys
 
 
-def _sweep_monitor_prefix(prefix: str, seen_keys: set[str]) -> None:
-    """Best-effort sweep of one monitor object prefix for orphaned files.
-
-    Used for ``screenshots/{monitor_id}/`` (run_id became NULL) and
-    ``brand-assets/{monitor_id}/`` (a logo/hero was replaced by one with a
-    different extension, so its key is no longer in the current brand dict).
-    """
+def _collect_prefix_keys(prefix: str, seen_keys: set[str], out: list[str]) -> None:
+    """Best-effort collection of storage keys under one monitor prefix."""
     from app.services import storage
 
     try:
@@ -954,7 +950,7 @@ def _sweep_monitor_prefix(prefix: str, seen_keys: set[str]) -> None:
                     key = f"{prefix}{entry.name}"
                     if key not in seen_keys:
                         seen_keys.add(key)
-                        delete_object(key)
+                        out.append(key)
             return
 
         client = storage._client()
@@ -965,22 +961,36 @@ def _sweep_monitor_prefix(prefix: str, seen_keys: set[str]) -> None:
                 key = obj.get("Key")
                 if key and key not in seen_keys:
                     seen_keys.add(key)
-                    delete_object(key)
+                    out.append(key)
     except Exception as exc:  # noqa: BLE001 - best-effort cleanup after DB commit
         logger.debug("monitor_prefix_sweep_failed prefix=%s error=%s", prefix, exc)
 
 
+def _sweep_monitor_prefix(prefix: str, seen_keys: set[str]) -> None:
+    """Best-effort sweep of one monitor object prefix for orphaned files.
+
+    Used for ``screenshots/{monitor_id}/`` (run_id became NULL) and
+    ``brand-assets/{monitor_id}/`` (a logo/hero was replaced by one with a
+    different extension, so its key is no longer in the current brand dict).
+    """
+    keys: list[str] = []
+    _collect_prefix_keys(prefix, seen_keys, keys)
+    if keys:
+        delete_objects(keys, fallback_fn=delete_object)
+
+
 def _delete_monitor_storage_objects(monitor_ids: list[UUID], object_keys: list[str]) -> None:
     seen_keys: set[str] = set()
+    keys_to_delete: list[str] = []
     for obj_key in object_keys:
-        seen_keys.add(obj_key)
-        try:
-            delete_object(obj_key)
-        except StorageError as exc:
-            logger.debug("snapshot_object_delete_failed key=%s error=%s", obj_key, exc)
+        if obj_key not in seen_keys:
+            seen_keys.add(obj_key)
+            keys_to_delete.append(obj_key)
     for mid in monitor_ids:
-        _sweep_monitor_prefix(f"screenshots/{mid}/", seen_keys)
-        _sweep_monitor_prefix(f"brand-assets/{mid}/", seen_keys)
+        _collect_prefix_keys(f"screenshots/{mid}/", seen_keys, keys_to_delete)
+        _collect_prefix_keys(f"brand-assets/{mid}/", seen_keys, keys_to_delete)
+    if keys_to_delete:
+        delete_objects(keys_to_delete, fallback_fn=delete_object)
 
 
 @router.delete(

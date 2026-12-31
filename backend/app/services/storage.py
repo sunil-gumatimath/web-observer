@@ -271,6 +271,87 @@ def delete_object(key: str) -> bool:
         return False
 
 
+def delete_objects(
+    keys: list[str],
+    *,
+    batch_size: int = 1000,
+    fallback_fn=None,
+) -> set[str]:
+    """Delete *keys* using batched S3 ``delete_objects`` calls where supported.
+
+    Returns the set of keys that did not fail. Falls back to sequential
+    ``fallback_fn`` (defaulting to :func:`delete_object`) when local storage is
+    active, when a caller supplies a monkeypatched ``fallback_fn``, when the S3
+    client lacks ``delete_objects``, or when a batch call raises an error.
+    """
+    unique_keys = list(dict.fromkeys(k for k in keys if k))
+    if not unique_keys:
+        return set()
+
+    single_delete = fallback_fn if fallback_fn is not None else delete_object
+
+    def _delete_sequential(batch: list[str]) -> set[str]:
+        ok: set[str] = set()
+        for key in batch:
+            try:
+                if single_delete(key) is not False:
+                    ok.add(key)
+            except StorageError as exc:
+                logger.debug("snapshot_object_delete_failed key=%s error=%s", key, exc)
+        return ok
+
+    if single_delete is not delete_object or _use_local():
+        return _delete_sequential(unique_keys)
+
+    from botocore.exceptions import BotoCoreError, ClientError
+
+    client = _client()
+    delete_objects_fn = getattr(client, "delete_objects", None)
+    if not callable(delete_objects_fn):
+        return _delete_sequential(unique_keys)
+
+    by_bucket: dict[str, list[str]] = {}
+    for key in unique_keys:
+        if not _is_safe_key(key):
+            continue
+        by_bucket.setdefault(_bucket_for(key), []).append(key)
+
+    deleted: set[str] = set()
+    for bucket, bucket_keys in by_bucket.items():
+        for i in range(0, len(bucket_keys), batch_size):
+            chunk = bucket_keys[i : i + batch_size]
+            try:
+                resp = delete_objects_fn(
+                    Bucket=bucket,
+                    Delete={"Objects": [{"Key": k} for k in chunk], "Quiet": False},
+                )
+            except (BotoCoreError, ClientError, NotImplementedError, AttributeError) as exc:
+                logger.warning(
+                    "storage_batch_delete_failed bucket=%s count=%s error=%s",
+                    bucket,
+                    len(chunk),
+                    exc,
+                )
+                deleted.update(_delete_sequential(chunk))
+                continue
+
+            failed: set[str] = set()
+            if isinstance(resp, dict):
+                for err in resp.get("Errors") or []:
+                    if isinstance(err, dict) and isinstance(err.get("Key"), str):
+                        failed.add(err["Key"])
+                        logger.warning(
+                            "storage_delete_failed key=%s code=%s message=%s",
+                            err["Key"],
+                            err.get("Code"),
+                            err.get("Message"),
+                        )
+            for key in chunk:
+                if key not in failed:
+                    deleted.add(key)
+    return deleted
+
+
 def presigned_get_url(key: str, *, expires_in: int = 3600) -> str:
     if _use_local():
         # Local-storage mode serves raw objects via the API snapshot endpoint
