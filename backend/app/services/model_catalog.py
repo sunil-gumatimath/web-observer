@@ -8,7 +8,7 @@ measured output-token budget.
 
 Two things decide whether a model is usable here:
 
-* the provider is free (Kilo Gateway ``isFree`` / $0 pricing) or the workspace
+* the provider is free ($0 pricing) or the workspace
   supplies its own paid key, and
 * the model is marked ``failover_safe`` for automatic failover. A model that
   answered the summary probe but failed Q&A/digest stays selectable by users
@@ -22,8 +22,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-# Kilo Gateway: models whose input/output pricing is $0.
-KILO_BASE = "https://api.kilo.ai/api/gateway"
+# SandBase AI: unified OpenAI-compatible multi-provider gateway.
+SANDBASE_BASE = "https://api.sandbase.ai/v1"
 
 
 @dataclass(frozen=True)
@@ -70,36 +70,41 @@ class Provider:
 
 
 # ---------------------------------------------------------------------------
-# Kilo Gateway — best live free model ($0 input/output).
+# SandBase AI — free models only (`:free` tier).
 #
-# Re-checked against `GET /api/gateway/models` on 2026-12-07 and probed with
-# this app's summary+triage JSON, change Q&A, and digest prompts. Only the
-# single best free option is kept (`kilo-auto/free`), which passed all three
-# probes fastest (4.36s / 3.77s / 2.28s) and auto-routes around upstream
-# free-model churn.
-#
-# All live free chat models on Kilo have reasoning enabled by default, which
-# exhausts a 200-token cap before emitting JSON content, so `verified_at=800`
-# makes `output_cap_for` allocate an 800-token output cap automatically.
+# Probed against `https://api.sandbase.ai/v1/chat/completions` on 2026-12-31
+# with this app's summary+triage JSON, change Q&A, and digest prompts. Paid
+# models are intentionally omitted from the catalog so only free models are
+# offered and used for failover. Both free DeepSeek variants carry small
+# reasoning overhead (~24-46 tokens), so `verified_at=400` allocates a
+# 400-token output cap automatically.
 # ---------------------------------------------------------------------------
-_KILO_MODELS: list[ModelEntry] = [
+_SANDBASE_MODELS: list[ModelEntry] = [
     ModelEntry(
-        value="kilo-auto/free",
-        label="Auto Free — Kilo · 256K ctx",
-        provider="kilo",
-        base=KILO_BASE,
-        note="Recommended default. Kilo's auto-routing free tier; passed summary + triage (at 800-token cap), change Q&A, and digest probes on 2026-12-07. Prompts may be logged.",
+        value="deepseek/deepseek-v4.1-flash:free",
+        label="DeepSeek V4.1 Flash (free) — SandBase",
+        provider="sandbase",
+        base=SANDBASE_BASE,
+        note="Recommended free model on SandBase (400-token cap allocated for reasoning overhead). Passed summary and Q&A probes; may occasionally return 503 under load.",
         recommended=True,
-        verified_at=800,
+        verified_at=400,
+    ),
+    ModelEntry(
+        value="deepseek/deepseek-v4.1-flash-1214:free",
+        label="DeepSeek V4.1 Flash 1214 (free) — SandBase",
+        provider="sandbase",
+        base=SANDBASE_BASE,
+        note="Free failover on SandBase (400-token cap allocated for reasoning overhead). Passed summary probe; may occasionally return 503 under load.",
+        verified_at=400,
     ),
 ]
 
 PROVIDERS: list[Provider] = [
     Provider(
-        id="kilo",
-        label="Kilo Gateway (free models)",
-        base=KILO_BASE,
-        models=_KILO_MODELS,
+        id="sandbase",
+        label="SandBase AI (free models)",
+        base=SANDBASE_BASE,
+        models=_SANDBASE_MODELS,
         free=True,
     ),
 ]
@@ -119,7 +124,7 @@ def all_candidates_for_base(base: str | None) -> list[str]:
 def candidates_for_base(base: str | None, *, verified_only: bool = False) -> list[str]:
     """Ordered failover models for a provider base.
 
-    Only models from the same provider are eligible — a Kilo model id sent to
+    Only models from the same provider are eligible — a SandBase model id sent to
     Google (or vice versa) 404s. When the base is unknown, the primary alone
     is used, matching the previous behaviour of never guessing a provider.
 

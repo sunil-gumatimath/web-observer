@@ -6,7 +6,7 @@ import { WorkspaceKeys } from "./workspace-keys";
 import { clearQueryCache, writeCache } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 
-const SERVER_BASE = "https://api.kilo.ai/api/gateway";
+const SERVER_BASE = "https://api.sandbase.ai/v1";
 
 const mocks = vi.hoisted(() => ({
   getWorkspaceSettings: vi.fn(),
@@ -20,18 +20,24 @@ function stubApis() {
   mocks.getWorkspaceSettings.mockResolvedValue({
     as_llm_api_key: false,
     llm_api_base: SERVER_BASE,
-    llm_model: "kilo-auto/free",
+    llm_model: "deepseek/deepseek-v4.1-flash:free",
     as_resend_api_key: false,
     email_from: "alerts@example.com",
   });
   mocks.getModelCatalog.mockResolvedValue({
     providers: [
       {
-        id: "kilo",
-        label: "Kilo",
+        id: "sandbase",
+        label: "SandBase AI (free models)",
         base: SERVER_BASE,
+        free: true,
         models: [
-          { value: "kilo-auto/free", label: "Auto Free", note: "", recommended: true },
+          {
+            value: "deepseek/deepseek-v4.1-flash:free",
+            label: "DeepSeek V4.1 Flash (free)",
+            note: "",
+            recommended: true,
+          },
         ],
       },
     ],
@@ -107,7 +113,7 @@ describe("WorkspaceKeys", () => {
     writeCache(cacheKeys.workspaceSettings("ws-1"), {
       as_llm_api_key: false,
       llm_api_base: SERVER_BASE,
-      llm_model: "kilo-auto/free",
+      llm_model: "deepseek/deepseek-v4.1-flash:free",
       as_resend_api_key: false,
       email_from: "cached@example.com",
     });
@@ -133,7 +139,7 @@ describe("WorkspaceKeys", () => {
       resolveFresh({
         as_llm_api_key: false,
         llm_api_base: SERVER_BASE,
-        llm_model: "kilo-auto/free",
+        llm_model: "deepseek/deepseek-v4.1-flash:free",
         as_resend_api_key: false,
         email_from: "server@example.com",
       });
@@ -160,7 +166,7 @@ describe("WorkspaceKeys", () => {
     expect(screen.getByLabelText("Email from (sender)")).toBeTruthy();
   });
 
-  it("does not fall back to Kilo models when OpenAI base is selected and requires a model", async () => {
+  it("does not fall back to default catalog models when OpenAI base is selected and requires a model", async () => {
     stubApis();
     render(<WorkspaceKeys workspaceId="ws-1" />);
     await screen.findByPlaceholderText("sk-…");
@@ -172,8 +178,8 @@ describe("WorkspaceKeys", () => {
       target: { value: "https://api.openai.com/v1" },
     });
 
-    // Kilo catalog models must not remain selectable under OpenAI.
-    expect(screen.queryByRole("option", { name: /Auto Free/ })).toBeNull();
+    // Catalog models must not remain selectable under OpenAI.
+    expect(screen.queryByRole("option", { name: /DeepSeek V4.1 Flash/ })).toBeNull();
 
     // Saving without a custom model for OpenAI is blocked client-side.
     fireEvent.click(screen.getByRole("button", { name: /Save keys/ }));
@@ -237,5 +243,28 @@ describe("WorkspaceKeys", () => {
     expect(mocks.updateWorkspaceKeys).toHaveBeenCalledWith("ws-1", {
       llm_api_key: "",
     });
+  });
+
+  it("warns accurately when stored key cannot be decrypted or base changes without re-entering key", async () => {
+    stubApis();
+    mocks.getWorkspaceSettings.mockResolvedValue({
+      as_llm_api_key: true,
+      llm_key_invalid: true,
+      llm_using_workspace_key: false,
+      llm_api_base: "https://api.openai.com/v1",
+      llm_model: "gpt-4o-mini",
+      as_resend_api_key: false,
+      email_from: "alerts@example.com",
+    });
+    render(<WorkspaceKeys workspaceId="ws-1" />);
+    await screen.findByText(/could not be decrypted/i);
+
+    fireEvent.change(screen.getByLabelText("LLM base URL"), {
+      target: { value: SERVER_BASE },
+    });
+    expect(
+      screen.getByText(/Re-enter your workspace API key when changing the base URL/i),
+    ).toBeTruthy();
+    expect(screen.queryByText(/will send your existing stored key/i)).toBeNull();
   });
 });

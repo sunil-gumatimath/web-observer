@@ -15,6 +15,8 @@ def _settings_with_key() -> Settings:
     s = Settings()
     s.ai_summaries_enabled = True
     s.llm_api_key = "test-key"
+    s.typesafe_enabled = False
+    s.typesafe_api_key = None
     s.ai_max_diff_chars = 6000
     return s
 
@@ -45,6 +47,8 @@ def test_triage_no_llm_key_fails_open(monkeypatch: pytest.MonkeyPatch) -> None:
     s = Settings()
     s.ai_summaries_enabled = True
     s.llm_api_key = ""
+    s.typesafe_enabled = False
+    s.typesafe_api_key = None
     monkeypatch.setattr(ai_summary, "get_settings", lambda: s)
     out = enrich_change(
         workspace_id="w1",

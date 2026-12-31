@@ -877,11 +877,14 @@ def _create_change_event(
     effective_key = None
     if provider_config_valid:
         effective_key = (llm_cfg.get("api_key") if llm_cfg else None) or _settings.llm_api_key
-    # P3: async path — heuristic placeholder now, LLM in background
+    typesafe_ready = bool(
+        getattr(_settings, "typesafe_enabled", False) and getattr(_settings, "typesafe_api_key", None)
+    )
+    # P3: async path — heuristic placeholder now, AI enrichment in background
     if (
         _settings.ai_async_enrichment
         and _settings.ai_summaries_enabled
-        and effective_key
+        and (effective_key or typesafe_ready)
         and ai_enabled
     ):
         enrichment = enrich_change(
@@ -982,7 +985,7 @@ def _create_change_event(
         if display_reason and not enrichment.summary.startswith(TRIAGE_MARKER):
             # The reason goes on the first line, the model's own summary of
             # what changed follows below it — the reason alone used to
-            # replace the summary, hiding the actual change. A SubQ noise
+            # replace the summary, hiding the actual change. A TypeSafe noise
             # result is already formatted; applying it twice duplicated the
             # marker line in the stored summary.
             enrichment = apply_triage_reason(
@@ -1523,7 +1526,9 @@ def apply_fetch_result(
         db.rollback()
         return _reaped_result(None if async_enrich else _live_run_status(db, run))
 
-    if screenshots_enabled and not change_is_noise:
+    # Defer alert screenshots when async AI enrichment is pending so changes
+    # later triaged as noise never launch Playwright unnecessarily.
+    if screenshots_enabled and not change_is_noise and not async_enrich:
         _enqueue_alert_screenshot(change_id, monitor_id, monitor_mode, is_noise=change_is_noise)
 
     if async_enrich:

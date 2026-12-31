@@ -317,7 +317,7 @@ def recover_exhausted_enrichment(message_data: dict, retry_info: dict) -> None:
 @dramatiq.actor(
     queue_name="ai_enrichment",
     max_retries=3,
-    time_limit=60_000,
+    time_limit=90_000,
     on_retry_exhausted=recover_exhausted_enrichment.actor_name,
 )
 def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> None:
@@ -478,6 +478,7 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
                 llm=llm_cfg,
                 brand=getattr(monitor, "brand", None),
                 semantic_trigger=getattr(monitor, "semantic_trigger", None),
+                raise_on_llm_error=True,
             )
 
             if hasattr(db, "get_bind"):
@@ -542,12 +543,6 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
                 )
                 return
 
-            # Queue notifications only if none exist yet for this change
-            existing = db.scalar(
-                select(ChangeEvent).where(ChangeEvent.id == change.id)  # ensure still exists
-            )
-            if existing is None:
-                return
             # Check if outbox already has entries for this change
             from app.models import NotificationOutbox
 
@@ -573,6 +568,9 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
                 enrichment=enrichment,
             )
             outbox_ids, webhook_ids = _queue_notifications(db, monitor, change, ctx)
+            monitor_id_val = monitor.id
+            monitor_mode_val = monitor.mode
+            screenshots_enabled_val = bool(getattr(monitor, "screenshots_enabled", False))
             db.commit()
         except BaseException as exc:  # noqa: BLE001 - also catch TimeLimitExceeded (BaseException)
             db.rollback()
@@ -590,5 +588,11 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
             enrichment.is_noise,
             enrichment.tokens_used,
         )
+        if screenshots_enabled_val:
+            from app.services.pipeline import _enqueue_alert_screenshot
+
+            _enqueue_alert_screenshot(
+                change_id_val, monitor_id_val, monitor_mode_val, is_noise=False
+            )
         if webhook_ids or outbox_ids:
             _dispatch_recovery_notifications(outbox_ids, webhook_ids)

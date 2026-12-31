@@ -178,17 +178,23 @@ export default function SettingsPage() {
       });
       writeCache(cacheKeys.workspace(workspaceId), updated);
       invalidateCachePrefix(cacheKeys.workspaceSettings(workspaceId));
-      setKeySettings((prev) =>
-        prev
-          ? {
-              ...prev,
-              ai_summaries_enabled: updated.ai_summaries_enabled,
-              ai_assistant_available: updated.ai_summaries_enabled
-                ? prev.ai_assistant_available
-                : false,
-            }
-          : prev,
-      );
+      try {
+        const freshSettings = await api.getWorkspaceSettings(workspaceId);
+        writeCache(cacheKeys.workspaceSettings(workspaceId), freshSettings);
+        setKeySettings(freshSettings);
+      } catch {
+        setKeySettings((prev) =>
+          prev
+            ? {
+                ...prev,
+                ai_summaries_enabled: updated.ai_summaries_enabled,
+                ai_assistant_available: updated.ai_summaries_enabled
+                  ? prev.ai_assistant_available
+                  : false,
+              }
+            : prev,
+        );
+      }
       toast.success("Preferences saved");
     } catch (e) {
       const msg = e instanceof Error ? e.message : "Failed to save preferences";
@@ -264,9 +270,11 @@ export default function SettingsPage() {
               AI summaries &amp; categories
             </label>
             <p id="ai-hint" className="text-xs text-[var(--ink-subtle)]">
-              {keySettings?.as_llm_api_key
-                ? `AI summaries use your workspace key (${keySettings.llm_model || "custom model"} via AI and email providers below).`
-                : "AI summaries use the global workspace key — set your own LLM key below to override it. Optional LLM; heuristic if no key."}
+              {keySettings?.llm_key_invalid
+                ? "Your stored workspace LLM key could not be decrypted — AI calls are paused until you re-enter or remove it below."
+                : keySettings?.llm_using_workspace_key
+                  ? `AI summaries use your workspace key (${keySettings.llm_model || "custom model"} via AI and email providers below).`
+                  : "AI summaries use the global server key when configured — set your own LLM key below to override it. Optional LLM; heuristic if no key."}
             </p>
             <Button type="button" disabled={savingPrefs} onClick={savePrefs}>
               {savingPrefs ? "Saving…" : "Save preferences"}

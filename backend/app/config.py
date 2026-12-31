@@ -19,14 +19,14 @@ _DEV_ENV_NAMES = frozenset({"development", "dev", "local", "test", "testing"})
 
 #: Fields whose value in the OS environment silently wins over ``.env``.
 #: Keys are fingerprinted in the warning; everything else is safe to print.
-_SECRET_FIELDS = frozenset({"LLM_API_KEY", "SUBQ_API_KEY", "CONTEXT_DEV_API_KEY"})
+_SECRET_FIELDS = frozenset({"LLM_API_KEY", "TYPESAFE_API_KEY", "CONTEXT_DEV_API_KEY"})
 _OVERRIDE_CHECKED_FIELDS = (
     "LLM_API_KEY",
     "LLM_MODEL",
     "LLM_API_BASE",
-    "SUBQ_API_KEY",
-    "SUBQ_MODEL",
-    "SUBQ_API_BASE",
+    "TYPESAFE_API_KEY",
+    "TYPESAFE_MODEL",
+    "TYPESAFE_API_BASE",
     "CONTEXT_DEV_API_KEY",
 )
 
@@ -172,9 +172,9 @@ class Settings(BaseSettings):
     # AI summaries (optional OpenAI-compatible API)
     ai_summaries_enabled: bool = True
     llm_api_key: str | None = Field(default=None, repr=False)
-    llm_api_base: str = "https://api.kilo.ai/api/gateway"
-    # Best live app-probed free Kilo model (2026-12-07); see model_catalog.py.
-    llm_model: str = "kilo-auto/free"
+    llm_api_base: str = "https://api.sandbase.ai/v1"
+    # Best live app-probed free SandBase model (2026-12-31); see model_catalog.py.
+    llm_model: str = "deepseek/deepseek-v4.1-flash:free"
     # Comma-separated server-level fallback models tried in order after the
     # primary. Empty string asks the catalog for same-provider verified
     # models; "none" disables failover (primary only).
@@ -184,12 +184,12 @@ class Settings(BaseSettings):
     ai_async_enrichment: bool = False  # if true, LLM runs in background worker
     ai_dedup_ttl_seconds: int = 600
 
-    # SubQ Decisions API (System 1 fast decision model)
-    subq_enabled: bool = False
-    subq_api_key: str | None = Field(default=None, repr=False)
-    subq_api_base: str = "https://api.subq.ai/v1"
-    subq_model: str = "subq-snap-preview"
-    subq_noise_threshold: float = 0.70
+    # TypeSafe AI Decisions API (System One / Jev decision model)
+    typesafe_enabled: bool = False
+    typesafe_api_key: str | None = Field(default=None, repr=False)
+    typesafe_api_base: str = "https://api.typesafe.ai/v1"
+    typesafe_model: str = "jev-latest"
+    typesafe_noise_threshold: float = 0.70
 
     # Optional Context.dev provider: fetch failover + structured enrichment.
     # Empty string keeps every existing mode on its current fetch path.

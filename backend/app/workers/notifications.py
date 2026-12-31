@@ -168,47 +168,56 @@ def deliver_outbox_message(outbox_id: str) -> None:
         title = f"[Web Observer] {label}: {payload.get('monitor_name', 'workspace')}".replace(
             "\r", " "
         ).replace("\n", " ")
-        body_lines = [
-            f"*Monitor:* {payload.get('monitor_name')}",
-            f"*URL:* {payload.get('url')}",
-            f"*Category:* {payload.get('category') or 'n/a'}",
-        ]
-        if payload.get("watch_note"):
-            body_lines.append(f"*Watching:* {payload.get('watch_note')}")
-        summary_text = payload.get("ai_summary") or payload.get("summary") or "Content changed"
-        if payload.get("title"):
-            body_lines.append(f"*Title:* {payload.get('title')}")
-        if payload.get("impact"):
-            body_lines.append(f"*Impact:* {payload.get('impact')}")
-        body_lines.append(f"*Summary:* {summary_text}")
-        # list_items diffs are link-rich ("+ [title](url)") — render them as
-        # plain mrkdwn so Slack/Discord turn them into clickable links, mirroring
-        # webdog's readable added/removed list. Code-fenced diffs are kept for
-        # the text/visual modes where raw +/- lines are more useful.
-        mode = payload.get("mode")
-        diff = payload.get("diff")
-        if diff:
-            if mode in LIST_DIFF_MODES:
-                # List-mode diffs are link-rich ("+ [title](url)") — render them
-                # as plain mrkdwn so Slack/Discord turn them into clickable
-                # links, mirroring webdog's readable added/removed list.
-                # Code-fenced diffs are kept for the text/visual modes where
-                # raw +/- lines are more useful.
-                body_lines.append("")
-                body_lines.append("*Changes:*")
-                body_lines.append(str(diff))
-            else:
-                body_lines.append("")
-                body_lines.append("*Diff (truncated):*")
-                body_lines.append(f"```{_neutralize_code_fence(str(diff)[:2500])}```")
-        screenshot_ref, screenshot_url = _resolve_screenshot_ref(payload)
-        if screenshot_ref:
-            body_lines.append(f"*Screenshot:* {screenshot_ref}")
-        if payload.get("body"):
-            body_lines.append(str(payload.get("body"))[:8000])
-        body = "\n".join(line for line in body_lines if line is not None)
-        # Plain-text variant for email (strip simple markdown markers)
-        plain_body = body.replace("*", "").replace("```", "")
+        if kind == "digest":
+            digest_text = str(payload.get("body") or payload.get("summary") or "Digest ready")
+            body = digest_text[:8000]
+            if len(digest_text) > 8000:
+                body += "\n…(truncated — open the app Alerts inbox for the full digest)"
+            plain_body = body
+        else:
+            labeled_fields: list[tuple[str, str]] = [
+                ("Monitor", str(payload.get("monitor_name"))),
+                ("URL", str(payload.get("url"))),
+                ("Category", str(payload.get("category") or "n/a")),
+            ]
+            if payload.get("watch_note"):
+                labeled_fields.append(("Watching", str(payload.get("watch_note"))))
+            summary_text = payload.get("ai_summary") or payload.get("summary") or "Content changed"
+            if payload.get("title"):
+                labeled_fields.append(("Title", str(payload.get("title"))))
+            if payload.get("impact"):
+                labeled_fields.append(("Impact", str(payload.get("impact"))))
+            labeled_fields.append(("Summary", str(summary_text)))
+
+            body_lines = [f"*{label_name}:* {val}" for label_name, val in labeled_fields]
+            plain_lines = [f"{label_name}: {val}" for label_name, val in labeled_fields]
+
+            mode = payload.get("mode")
+            diff = payload.get("diff")
+            if diff:
+                if mode in LIST_DIFF_MODES:
+                    # List-mode diffs are link-rich ("+ [title](url)") — render them
+                    # as plain mrkdwn so Slack/Discord turn them into clickable links,
+                    # mirroring webdog's readable added/removed list.
+                    body_lines.extend(["", "*Changes:*", str(diff)])
+                    plain_lines.extend(["", "Changes:", str(diff)])
+                else:
+                    body_lines.extend(
+                        ["", "*Diff (truncated):*", f"```{_neutralize_code_fence(str(diff)[:2500])}```"]
+                    )
+                    plain_lines.extend(["", "Diff (truncated):", str(diff)[:2500]])
+            screenshot_ref, screenshot_url = _resolve_screenshot_ref(payload)
+            if screenshot_ref:
+                body_lines.append(f"*Screenshot:* {screenshot_ref}")
+                plain_lines.append(f"Screenshot: {screenshot_ref}")
+            if payload.get("body"):
+                extra_body = str(payload.get("body"))[:8000]
+                body_lines.append(extra_body)
+                plain_lines.append(extra_body)
+            body = "\n".join(body_lines)
+            plain_body = "\n".join(plain_lines)
+        if kind == "digest":
+            screenshot_url = None
         to_addr = payload.get("to") or channel.address
         workspace = db.get(Workspace, outbox.workspace_id)
 
@@ -530,9 +539,16 @@ def _neutralize_code_fence(text: str) -> str:
     return text.replace("```", "`\u200b``")
 
 
+def _truncate_chat_body(body: str, limit: int) -> str:
+    if len(body) <= limit:
+        return body
+    suffix = "\n…(truncated — open Alerts inbox for full detail)"
+    return body[: max(0, limit - len(suffix))] + suffix
+
+
 def _send_slack(webhook_url: str, title: str, body: str, screenshot_url: str | None = None) -> str:
     """Post a Block Kit message to a Slack incoming webhook."""
-    safe_body = _escape_slack_mrkdwn(body[:2900])
+    safe_body = _escape_slack_mrkdwn(_truncate_chat_body(body, 2900))
     blocks: list[dict] = [
         {
             "type": "header",
@@ -575,7 +591,7 @@ def _send_discord(
     webhook_url: str, title: str, body: str, screenshot_url: str | None = None
 ) -> str:
     safe_title = title.replace("\r", " ").replace("\n", " ").replace("`", "'")
-    safe_body = _neutralize_code_fence(body[:1800])
+    safe_body = _neutralize_code_fence(_truncate_chat_body(body, 1800))
     content = f"**{safe_title}**\n```\n{safe_body}\n```"
     payload: dict = {"content": content, "allowed_mentions": {"parse": []}}
     if screenshot_url and screenshot_url.startswith("https://"):

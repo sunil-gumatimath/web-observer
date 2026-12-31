@@ -13,7 +13,7 @@ import logging
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import event, select
+from sqlalchemy import case, event, select
 from sqlalchemy import update as sa_update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
@@ -206,6 +206,67 @@ def assert_can_use_ai(db: Session, workspace) -> None:
     counter = get_or_create_counter(db, workspace.id)
     if (getattr(counter, "ai_tokens", 0) or 0) >= limit:
         raise QuotaExceeded(f"Daily AI token quota exceeded ({limit} tokens/day)")
+
+
+def try_reserve_ai_tokens(
+    db: Session, workspace, *, estimated: int = 1
+) -> int:
+    """Atomically reserve an estimated AI token budget under the daily limit.
+
+    Returns the number of tokens reserved (``0`` when the plan is unlimited),
+    or raises :class:`QuotaExceeded` if today's budget is already exhausted.
+    Pair with :func:`reconcile_ai_tokens` once the provider reports actual usage.
+    """
+    limit = ai_token_limit(workspace)
+    if limit <= 0:
+        return 0
+    reserve = max(1, int(estimated))
+    counter = get_or_create_counter(db, workspace.id)
+    # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+    res = db.execute(
+        sa_update(UsageCounter)
+        .where(
+            UsageCounter.id == counter.id,
+            UsageCounter.ai_tokens < limit,
+        )
+        .values(ai_tokens=UsageCounter.ai_tokens + reserve)
+    )
+    db.expire(counter)
+    # rowcount exists on CursorResult; the Result stub omits it.
+    if getattr(res, "rowcount", 0) != 1:
+        raise QuotaExceeded(f"Daily AI token quota exceeded ({limit} tokens/day)")
+    return reserve
+
+
+def reconcile_ai_tokens(
+    db: Session,
+    workspace_id: uuid.UUID,
+    *,
+    reserved: int,
+    actual: int,
+) -> None:
+    """Adjust today's AI token counter from *reserved* to *actual* (never below 0)."""
+    delta = max(0, int(actual)) - max(0, int(reserved))
+    if delta == 0:
+        return
+    counter = get_or_create_counter(db, workspace_id)
+    if delta > 0:
+        _increment(db, counter, "ai_tokens", delta)
+        return
+    refund = -delta
+    # Single atomic conditional UPDATE avoids double-applying a clamp after subtracting.
+    # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
+    db.execute(
+        sa_update(UsageCounter)
+        .where(UsageCounter.id == counter.id)
+        .values(
+            ai_tokens=case(
+                (UsageCounter.ai_tokens >= refund, UsageCounter.ai_tokens - refund),
+                else_=0,
+            )
+        )
+    )
+    db.expire(counter)
 
 
 def notification_limit(workspace) -> int:

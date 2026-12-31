@@ -25,7 +25,7 @@ import type {
 	MonitorRun,
 	SnapshotAccess,
 } from "@/lib/types";
-import { ensureWorkspace } from "@/lib/workspace";
+import { ensureWorkspace, getCachedMe } from "@/lib/workspace";
 import { invalidateCachePrefix } from "@/lib/query-cache";
 import { cacheKeys } from "@/lib/route-prefetch";
 import { usePageTitle } from "@/lib/use-page-title";
@@ -66,17 +66,25 @@ function ChangeDetailInner({ changeId }: { changeId: string }) {
 			try {
 				const ws = await ensureWorkspace();
 				let settingsError: string | null = null;
-				const [c, settings] = await Promise.all([
+				const [c, settings, me, members] = await Promise.all([
 					api.getChange(ws, changeId),
 					api.getWorkspaceSettings(ws).catch(() => {
 						settingsError = "AI availability could not be checked.";
 						return null;
 					}),
+					getCachedMe({ maxAgeMs: 30_000 }).catch(() => null),
+					api.listMembers(ws).catch(() => []),
 				]);
+				const memberRole = members.find((m) => m.user_id === me?.id)?.role;
+				const canAskAi =
+					Boolean(me?.is_internal) ||
+					memberRole === "owner" ||
+					memberRole === "admin" ||
+					memberRole === "member";
 				if (!cancelled) {
 					setWorkspaceId(ws);
 					setChange(c);
-					setAiSummariesEnabled(settings?.ai_assistant_available === true);
+					setAiSummariesEnabled(settings?.ai_assistant_available === true && canAskAi);
 					setAssistantError(settingsError);
 				}
 				// Start secondary metadata fetches immediately instead of waiting for a

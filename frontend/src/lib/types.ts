@@ -205,7 +205,10 @@ export type Usage = {
   checks_count: number;
   checks_limit: number;
   notifications_count: number;
+  notifications_limit?: number;
   storage_bytes: number;
+  ai_tokens?: number;
+  ai_tokens_limit?: number;
   max_monitors: number;
   min_check_interval_minutes: number;
 };
@@ -339,6 +342,8 @@ export type WorkspaceSettings = {
   ai_summaries_enabled: boolean;
   ai_assistant_available: boolean;
   as_llm_api_key: boolean;
+  llm_key_invalid?: boolean;
+  llm_using_workspace_key?: boolean;
   llm_api_base: string | null;
   llm_model: string | null;
   as_resend_api_key: boolean;

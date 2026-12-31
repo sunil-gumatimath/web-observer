@@ -305,6 +305,9 @@ def export_changes(
             "diff_summary": e.diff_summary,
             "ai_summary": e.ai_summary,
             "category": e.change_category,
+            "title": getattr(e, "title", None),
+            "impact": getattr(e, "impact", None),
+            "confidence": getattr(e, "confidence", None),
             "is_noise": e.is_noise,
             "created_at": e.created_at.isoformat() if e.created_at else None,
         }
