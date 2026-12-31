@@ -13,8 +13,67 @@ on:
   pull_request:
 
 jobs:
+  # Skips jobs a pull request cannot affect (same fail-open pattern as T3 Code's
+  # CI). Pushes to main always run every job. Detection fails open: if the diff
+  # cannot be resolved, every job runs.
+  changes:
+    name: Detect changed areas
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      backend: ${{ steps.detect.outputs.backend }}
+      frontend: ${{ steps.detect.outputs.frontend }}
+      workers: ${{ steps.detect.outputs.workers }}
+      container: ${{ steps.detect.outputs.container }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 2
+      - name: Classify changed paths
+        id: detect
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            printf 'backend=true\nfrontend=true\nworkers=true\ncontainer=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          base="${{ github.event.pull_request.base.sha }}"
+          head="${{ github.event.pull_request.head.sha }}"
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            git fetch --no-tags --depth=1 origin "$base" || true
+          fi
+          if ! files=$(git diff --name-only "$base" "$head" 2>/dev/null) || [ -z "$files" ]; then
+            printf 'backend=true\nfrontend=true\nworkers=true\ncontainer=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Changed files:"
+          echo "$files"
+          backend=false; frontend=false; workers=false; container=false
+          while IFS= read -r f; do
+            case "$f" in
+              .github/workflows/*|.gitleaks*|pyrightconfig.json)
+                backend=true; frontend=true; workers=true; container=true ;;
+              backend/*)
+                backend=true; container=true ;;
+              frontend/*)
+                frontend=true; container=true ;;
+              workers/*)
+                workers=true ;;
+              docker/*|Dockerfile|.dockerignore|docker-compose.yml|scripts/*)
+                container=true ;;
+              docs/*|*.md|assets/*|.gitignore|.gitattributes)
+                ;;
+              *)
+                backend=true; frontend=true; workers=true; container=true ;;
+            esac
+          done <<< "$files"
+          printf 'backend=%s\nfrontend=%s\nworkers=%s\ncontainer=%s\n' \
+            "$backend" "$frontend" "$workers" "$container" >> "$GITHUB_OUTPUT"
+
   backend:
     name: Backend unit tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' }}
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     timeout-minutes: 10
     defaults:
@@ -109,6 +168,9 @@ jobs:
 
   backend-integration:
     name: Backend integration tests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' }}
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -153,6 +215,9 @@ jobs:
 
   migrations:
     name: Alembic populated upgrade & downgrade round-trip
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' }}
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -189,6 +254,9 @@ jobs:
 
   frontend:
     name: Frontend build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.frontend != 'false' }}
+    timeout-minutes: 10
     runs-on: ubuntu-latest
     defaults:
       run:
@@ -250,6 +318,8 @@ jobs:
 
   workers:
     name: Cloudflare worker tests and config validation
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.workers != 'false' }}
     timeout-minutes: 5
     runs-on: ubuntu-latest
     steps:
@@ -271,6 +341,9 @@ jobs:
 
   container:
     name: Docker image and Compose validation
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.container != 'false' }}
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
