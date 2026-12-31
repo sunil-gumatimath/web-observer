@@ -50,11 +50,12 @@ def test_email_notification_channel_accepts_valid_address() -> None:
 
 def test_ci_workflow_pins_all_actions_to_full_commit_shas() -> None:
     repo_root = Path(__file__).resolve().parents[2]
-    ci_path = repo_root / ".github" / "workflows" / "ci.yml"
-    content = ci_path.read_text(encoding="utf-8")
-
-    uses_refs = re.findall(r"^\s*-?\s*uses:\s*([^\s#]+)", content, flags=re.MULTILINE)
-    assert len(uses_refs) >= 10
     sha_pattern = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+@[0-9a-f]{40}$")
-    unpinned = [ref for ref in uses_refs if not sha_pattern.match(ref)]
-    assert unpinned == [], f"Unpinned GitHub Actions found: {unpinned}"
+    for name in ("ci.yml", "runtime-base.yml"):
+        workflow_path = repo_root / ".github" / "workflows" / name
+        content = workflow_path.read_text(encoding="utf-8")
+
+        uses_refs = re.findall(r"^\s*-?\s*uses:\s*([^\s#]+)", content, flags=re.MULTILINE)
+        assert uses_refs, f"no action uses found in {name}"
+        unpinned = [ref for ref in uses_refs if not sha_pattern.match(ref)]
+        assert unpinned == [], f"Unpinned GitHub Actions in {name}: {unpinned}"

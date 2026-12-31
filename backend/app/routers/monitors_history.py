@@ -662,15 +662,15 @@ def ask_change(
     """Answer a question about an authorized change using its server-side diff."""
     from app.config import get_settings
     from app.services.ai_summary import ask_about_change, workspace_llm_config
-    from app.services.usage import QuotaExceeded, assert_can_use_ai, increment_ai_tokens
+    from app.services.usage import (
+        QuotaExceeded,
+        reconcile_ai_tokens,
+        try_reserve_ai_tokens_for_counter,
+    )
 
     settings = get_settings()
     if not settings.ai_summaries_enabled or not workspace.ai_summaries_enabled:
         raise HTTPException(status_code=409, detail="AI is disabled for this workspace")
-    try:
-        assert_can_use_ai(db, workspace)
-    except QuotaExceeded as exc:
-        raise HTTPException(status_code=429, detail=str(exc)) from exc
 
     try:
         llm_cfg = workspace_llm_config(workspace)
@@ -682,20 +682,100 @@ def ask_change(
     if llm_cfg is None and not settings.llm_api_key:
         raise HTTPException(status_code=409, detail="No LLM API key is configured")
 
-    detail = get_change(workspace_id, change_id, db, workspace)
-    monitor = db.get(Monitor, detail.monitor_id)
+    change = db.scalar(
+        select(ChangeEvent).where(
+            ChangeEvent.id == change_id,
+            ChangeEvent.workspace_id == workspace_id,
+        )
+    )
+    if change is None:
+        raise HTTPException(status_code=404, detail="Change event not found")
+    monitor = db.get(Monitor, change.monitor_id)
     if monitor is None or monitor.workspace_id != workspace_id:
         raise HTTPException(status_code=404, detail="Monitor not found")
+    mode = monitor.mode
+    if mode == "visual":
+        raise HTTPException(
+            status_code=400,
+            detail="Ask AI is not available for visual screenshot monitors",
+        )
+
+    # Load only the diff text (avoid screenshot existence checks and URL signing).
+    prev_text: str | None = None
+    new_text: str | None = None
+    prev_truncated = False
+    if change.previous_snapshot_id:
+        prev_snap = db.get(Snapshot, change.previous_snapshot_id)
+        if prev_snap and prev_snap.workspace_id == workspace_id:
+            prev_text, prev_truncated = _read_snapshot_text(prev_snap, "db_preview_change")
+    new_snap = db.get(Snapshot, change.new_snapshot_id)
+    if new_snap and new_snap.workspace_id == workspace_id:
+        new_text, _ = _read_snapshot_text(new_snap, "db_preview_change")
+    prev_text = _cap_text(prev_text)
+    new_text = _cap_text(new_text)
+
+    diff_text: str
+    if mode in LIST_DIFF_MODES and prev_text is not None and new_text is not None:
+        if prev_truncated:
+            diff_text = "(item-level diff skipped: previous text truncated)"
+        else:
+            ld = diff_lists(
+                items_from_normalized(strip_preview_marker(prev_text)),
+                items_from_normalized(strip_preview_marker(new_text)),
+                mode=mode,
+            )
+            diff_text = ld.as_text_diff()
+    elif prev_text is not None and new_text is not None:
+        diff_text = unified_diff(prev_text, new_text)
+    elif new_text is not None:
+        diff_text = unified_diff("", new_text)
+    else:
+        diff_text = change.diff_summary or ""
+
+    # Capture plain values before committing the reservation (expires ORM objects).
+    monitor_name = monitor.name
+    monitor_url = monitor.url
+    watch_note = getattr(monitor, "watch_note", None)
+    change_category = change.change_category
+    ai_summary_text = change.ai_summary
+    fallback_diff = diff_text or change.diff_summary or ""
+
+    # Reserve an estimated slot atomically and commit before the slow LLM call
+    # so concurrent requests cannot overshoot daily quota or hold locks open.
+    try:
+        reserved, reserved_counter_id = try_reserve_ai_tokens_for_counter(
+            db, workspace, estimated=1000
+        )
+    except QuotaExceeded as exc:
+        raise HTTPException(status_code=429, detail=str(exc)) from exc
+    db.commit()
 
     try:
         text, tokens, model = ask_about_change(
             prompt=body.prompt,
-            diff_text=detail.diff or detail.diff_summary or "",
-            monitor_name=monitor.name,
-            url=monitor.url,
+            diff_text=fallback_diff,
+            monitor_name=monitor_name,
+            url=monitor_url,
+            mode=mode,
+            watch_note=watch_note,
+            change_category=change_category,
+            ai_summary=ai_summary_text,
             llm=llm_cfg,
         )
     except Exception as exc:  # noqa: BLE001
+        # Refund the speculative reservation only when we failed before getting a reply.
+        if reserved:
+            try:
+                reconcile_ai_tokens(
+                    db,
+                    workspace_id,
+                    reserved=reserved,
+                    actual=0,
+                    counter_id=reserved_counter_id,
+                )
+                db.commit()
+            except Exception:  # noqa: BLE001
+                db.rollback()
         logger.warning(
             "ask_change_failed workspace_id=%s change_id=%s error=%s",
             workspace_id,
@@ -704,9 +784,19 @@ def ask_change(
         )
         raise HTTPException(status_code=502, detail="AI provider request failed") from exc
 
-    if tokens:
-        increment_ai_tokens(db, workspace_id, n=tokens)
-        db.commit()
+    if reserved or tokens:
+        try:
+            reconcile_ai_tokens(
+                db,
+                workspace_id,
+                reserved=reserved,
+                actual=tokens,
+                counter_id=reserved_counter_id,
+            )
+            db.commit()
+        except Exception:  # noqa: BLE001 - never fail a completed user answer
+            db.rollback()
+            logger.warning("ask_change_token_reconcile_failed workspace_id=%s", workspace_id)
     return AskChangeOut(text=text, model=model, tokens_used=tokens)
 
 

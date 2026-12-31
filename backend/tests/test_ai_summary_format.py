@@ -58,7 +58,7 @@ def test_summary_keeps_title_and_impact_out_of_the_text(
     s = Settings()
     s.llm_api_key = "test-key"
     # The OS environment may point the base at another provider; pin it.
-    s.llm_api_base = "https://api.kilo.ai/api/gateway"
+    s.llm_api_base = "https://api.sandbase.ai/v1"
     monkeypatch.setattr("app.services.ai_summary.get_settings", lambda: s)
 
     reply = json.dumps(

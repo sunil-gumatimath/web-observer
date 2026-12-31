@@ -144,6 +144,7 @@ def _recover_pending_enrichment(
     *,
     require_pending: bool = False,
     claim_stale_before: datetime | None = None,
+    pending_screenshot: list[tuple[uuid.UUID, uuid.UUID, str]] | None = None,
 ) -> tuple[list[uuid.UUID], list[uuid.UUID]] | None:
     change = db.scalar(
         select(ChangeEvent).where(ChangeEvent.id == change_event_id).with_for_update()
@@ -205,7 +206,20 @@ def _recover_pending_enrichment(
         diff_text=diff_text,
         enrichment=fallback,
     )
+    if pending_screenshot is not None and bool(getattr(monitor, "screenshots_enabled", False)):
+        pending_screenshot.append((change.id, monitor.id, monitor.mode))
     return _queue_notifications(db, monitor, change, ctx)
+
+
+def _enqueue_deferred_screenshots(
+    targets: list[tuple[uuid.UUID, uuid.UUID, str]],
+) -> None:
+    if not targets:
+        return
+    from app.services.pipeline import _enqueue_alert_screenshot
+
+    for cid, mid, mode in targets:
+        _enqueue_alert_screenshot(cid, mid, mode, is_noise=False)
 
 
 def _dispatch_recovery_notifications(
@@ -251,23 +265,20 @@ def recover_stale_ai_enrichments(db, now: datetime | None = None) -> int:
         .limit(AI_ENRICHMENT_RECOVERY_BATCH_SIZE)
     ).all()
 
-    supports_claim_check = (
-        "claim_stale_before" in inspect.signature(_recover_pending_enrichment).parameters
-    )
+    recover_params = inspect.signature(_recover_pending_enrichment).parameters
+    supports_claim_check = "claim_stale_before" in recover_params
+    supports_screenshot = "pending_screenshot" in recover_params
     recovered = 0
     for change_id in stale_change_ids:
+        pending_screenshot: list[tuple[uuid.UUID, uuid.UUID, str]] = []
         try:
             with db.begin_nested():
-                notifications = (
-                    _recover_pending_enrichment(
-                        db,
-                        change_id,
-                        require_pending=True,
-                        claim_stale_before=claim_stale_before,
-                    )
-                    if supports_claim_check
-                    else _recover_pending_enrichment(db, change_id, require_pending=True)
-                )
+                recover_kwargs: dict = {"require_pending": True}
+                if supports_claim_check:
+                    recover_kwargs["claim_stale_before"] = claim_stale_before
+                if supports_screenshot:
+                    recover_kwargs["pending_screenshot"] = pending_screenshot
+                notifications = _recover_pending_enrichment(db, change_id, **recover_kwargs)
             if notifications is None:
                 continue
             db.commit()
@@ -276,6 +287,7 @@ def recover_stale_ai_enrichments(db, now: datetime | None = None) -> int:
             logger.exception("ai_enrich_sweep_failed change_id=%s", change_id)
             continue
         recovered += 1
+        _enqueue_deferred_screenshots(pending_screenshot)
         _dispatch_recovery_notifications(*notifications)
     return recovered
 
@@ -301,9 +313,22 @@ def recover_exhausted_enrichment(message_data: dict, retry_info: dict) -> None:
         (retry_info or {}).get("retries"),
     )
     diff_text = args[1] if len(args) > 1 else kwargs.get("diff_text")
+    pending_screenshot: list[tuple[uuid.UUID, uuid.UUID, str]] = []
+    supports_screenshot = (
+        "pending_screenshot" in inspect.signature(_recover_pending_enrichment).parameters
+    )
     with SessionLocal() as db:
         try:
-            notifications = _recover_pending_enrichment(db, change_uuid, diff_text)
+            notifications = (
+                _recover_pending_enrichment(
+                    db,
+                    change_uuid,
+                    diff_text,
+                    pending_screenshot=pending_screenshot,
+                )
+                if supports_screenshot
+                else _recover_pending_enrichment(db, change_uuid, diff_text)
+            )
             if notifications is None:
                 return
             db.commit()
@@ -311,13 +336,14 @@ def recover_exhausted_enrichment(message_data: dict, retry_info: dict) -> None:
             db.rollback()
             logger.exception("ai_enrich_fallback_queue_failed change_id=%s", change_uuid)
             raise
+    _enqueue_deferred_screenshots(pending_screenshot)
     _dispatch_recovery_notifications(*notifications)
 
 
 @dramatiq.actor(
     queue_name="ai_enrichment",
     max_retries=3,
-    time_limit=60_000,
+    time_limit=90_000,
     on_retry_exhausted=recover_exhausted_enrichment.actor_name,
 )
 def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> None:
@@ -414,6 +440,7 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
             return
 
         change_id_val = change.id
+        workspace_id_val = workspace.id
 
         def _release_claim_on_error() -> None:
             try:
@@ -478,6 +505,7 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
                 llm=llm_cfg,
                 brand=getattr(monitor, "brand", None),
                 semantic_trigger=getattr(monitor, "semantic_trigger", None),
+                raise_on_llm_error=True,
             )
 
             if hasattr(db, "get_bind"):
@@ -542,12 +570,6 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
                 )
                 return
 
-            # Queue notifications only if none exist yet for this change
-            existing = db.scalar(
-                select(ChangeEvent).where(ChangeEvent.id == change.id)  # ensure still exists
-            )
-            if existing is None:
-                return
             # Check if outbox already has entries for this change
             from app.models import NotificationOutbox
 
@@ -573,9 +595,21 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
                 enrichment=enrichment,
             )
             outbox_ids, webhook_ids = _queue_notifications(db, monitor, change, ctx)
+            monitor_id_val = monitor.id
+            monitor_mode_val = monitor.mode
+            screenshots_enabled_val = bool(getattr(monitor, "screenshots_enabled", False))
             db.commit()
         except BaseException as exc:  # noqa: BLE001 - also catch TimeLimitExceeded (BaseException)
             db.rollback()
+            from app.services.ai_summary import TransientLLMError
+
+            if isinstance(exc, TransientLLMError) and exc.tokens_used:
+                try:
+                    increment_ai_tokens(db, workspace_id_val, n=exc.tokens_used)
+                    db.commit()
+                except Exception:  # noqa: BLE001
+                    db.rollback()
+                    logger.warning("ai_token_accounting_failed workspace_id=%s", workspace_id_val)
             _release_claim_on_error()
             if isinstance(exc, Exception):
                 logger.exception("ai_enrich_failed change_id=%s", change_event_id)
@@ -590,5 +624,7 @@ def enrich_change_event(change_event_id: str, diff_text: str | None = None) -> N
             enrichment.is_noise,
             enrichment.tokens_used,
         )
+        if screenshots_enabled_val:
+            _enqueue_deferred_screenshots([(change_id_val, monitor_id_val, monitor_mode_val)])
         if webhook_ids or outbox_ids:
             _dispatch_recovery_notifications(outbox_ids, webhook_ids)

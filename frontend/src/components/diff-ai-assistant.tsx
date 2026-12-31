@@ -142,12 +142,14 @@ function DiffAiAssistantInner({ workspaceId, changeId }: DiffAiAssistantProps) {
     } catch (e) {
       if (seq !== requestSeqRef.current) return;
       const message = e instanceof Error ? e.message : "AI analysis failed";
+      const isQuota = /quota/i.test(message);
       const isRateLimit =
-        (typeof e === "object" &&
+        !isQuota &&
+        ((typeof e === "object" &&
           e !== null &&
           "status" in e &&
           (e as { status?: unknown }).status === 429) ||
-        /too many requests/i.test(message);
+          /too many requests/i.test(message));
       setError(
         isRateLimit
           ? "Rate limit reached — please wait a minute and try again."
