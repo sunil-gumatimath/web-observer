@@ -52,9 +52,11 @@ jobs:
           key: pip-audit-${{ runner.os }}-py312-v1
       - name: Install dependencies
         run: pip install --require-hashes -r requirements-dev.lock
-      # Run independent checks concurrently with per-check log grouping (same
-      # PID-wait pattern used by T3 Code's CI) instead of serially.
-      - name: Lint, typecheck, audit, and tests (parallel)
+      # Run static/audit checks concurrently with per-check log grouping (same
+      # PID-wait pattern used by T3 Code's CI). Pytest runs uncontended
+      # afterward so wall-clock timeout tests (e.g. regex backtracking budget)
+      # never flake from 2-vCPU contention.
+      - name: Lint, typecheck, and audit (parallel)
         run: |
           log_dir=$(mktemp -d)
           pids=() titles=()
@@ -81,8 +83,6 @@ jobs:
             fi
             "$venv/bin/pip-audit" --require-hashes -r requirements.lock --ignore-vuln CVE-2026-137940
           '
-          start "Property & invariant tests" pytest -q tests/test_bug_history_properties.py tests/test_invariants_and_counterexamples.py
-          start "Unit tests" pytest -q -m "not integration" --ignore=tests/test_bug_history_properties.py --ignore=tests/test_invariants_and_counterexamples.py
 
           failed=0
           for i in "${!pids[@]}"; do
@@ -97,6 +97,8 @@ jobs:
             fi
           done
           exit "$failed"
+      - name: Unit, property, and invariant tests
+        run: pytest -q -m "not integration"
       - name: Gitleaks (secret scan)
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
