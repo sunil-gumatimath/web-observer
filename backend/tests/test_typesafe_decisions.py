@@ -148,6 +148,20 @@ def test_parse_typesafe_response_both_criteria_logs_highest_match() -> None:
     assert decision.confidence == 0.72
 
 
+def test_parse_typesafe_response_confirmed_match_overrides_missing_semantic_and_noise() -> None:
+    raw = {
+        "answers": {
+            "is_noise": {"noul": 0.95},
+            "matches_watch": {"noul": 0.85},
+            # matches_semantic missing / null
+        }
+    }
+    decision = parse_typesafe_response(raw, noise_threshold=0.70, has_watch=True, has_semantic=True)
+    assert decision.is_noise is False
+    assert decision.noise_reason is None
+    assert decision.confidence == 0.85
+
+
 def test_evaluate_typesafe_decision_no_key_returns_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -267,4 +267,32 @@ describe("WorkspaceKeys", () => {
     ).toBeTruthy();
     expect(screen.queryByText(/will send your existing stored key/i)).toBeNull();
   });
+
+  it("notifies parent via onSettingsChange after saving a repaired key", async () => {
+    stubApis();
+    const onSettingsChange = vi.fn();
+    const fresh = {
+      as_llm_api_key: true,
+      llm_key_invalid: false,
+      llm_using_workspace_key: true,
+      llm_api_base: SERVER_BASE,
+      llm_model: "deepseek/deepseek-v4.1-flash:free",
+      as_resend_api_key: false,
+      email_from: "alerts@example.com",
+    };
+    mocks.getWorkspaceSettings
+      .mockResolvedValueOnce({
+        ...fresh,
+        llm_key_invalid: true,
+        llm_using_workspace_key: false,
+      })
+      .mockResolvedValueOnce(fresh);
+    render(<WorkspaceKeys workspaceId="ws-1" onSettingsChange={onSettingsChange} />);
+    await screen.findByText(/could not be decrypted/i);
+
+    fireEvent.change(screen.getByLabelText("LLM API key"), { target: { value: "sk-new-valid" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save keys/ }));
+
+    await waitFor(() => expect(onSettingsChange).toHaveBeenCalledWith(fresh));
+  });
 });

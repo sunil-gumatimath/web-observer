@@ -285,7 +285,11 @@ export default function SettingsPage() {
         <section className="space-y-3">
           <SectionTitle>AI and email providers</SectionTitle>
           {workspaceId ? (
-            <WorkspaceKeys key={workspaceId} workspaceId={workspaceId} />
+            <WorkspaceKeys
+              key={workspaceId}
+              workspaceId={workspaceId}
+              onSettingsChange={setKeySettings}
+            />
           ) : wsError ? (
             <ErrorBox message={wsError} />
           ) : (

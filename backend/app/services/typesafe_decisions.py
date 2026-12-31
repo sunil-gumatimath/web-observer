@@ -263,26 +263,28 @@ def parse_typesafe_response(
                 match_probs.append(prob)
 
     # Truth table in code:
+    # - When any active criterion returned a probability >= reject threshold,
+    #   treat as signal (takes precedence over incomplete criteria and the
+    #   generic boilerplate score).
     # - When all active criteria returned probabilities and NONE meet the reject
     #   threshold, filter as non-matching noise.
-    # - When any active criterion returned a probability >= reject threshold,
-    #   treat as signal (explicit match overrides generic boilerplate score).
-    # - When criteria are absent or incomplete, fall back to generic noise score.
+    # - Otherwise (criteria absent or incomplete with no confirmed match), fall
+    #   back to generic noise score.
     is_noise = False
     noise_reason: str | None = None
     has_criteria = bool(expected_match_keys)
 
-    if has_criteria and len(match_probs) == len(expected_match_keys):
+    if match_probs and max(match_probs) >= match_reject_threshold:
         best_match = max(match_probs)
-        if best_match < match_reject_threshold:
-            is_noise = True
-            noise_reason = (
-                "TypeSafe triage: change does not match watch criteria "
-                f"(highest match probability {best_match:.2f})"
-            )
-            confidence = round(1.0 - best_match, 3)
-        else:
-            confidence = round(best_match, 3)
+        confidence = round(best_match, 3)
+    elif has_criteria and len(match_probs) == len(expected_match_keys):
+        best_match = max(match_probs)
+        is_noise = True
+        noise_reason = (
+            "TypeSafe triage: change does not match watch criteria "
+            f"(highest match probability {best_match:.2f})"
+        )
+        confidence = round(1.0 - best_match, 3)
     elif noise_prob >= noise_threshold:
         is_noise = True
         noise_reason = (

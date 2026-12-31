@@ -662,7 +662,11 @@ def ask_change(
     """Answer a question about an authorized change using its server-side diff."""
     from app.config import get_settings
     from app.services.ai_summary import ask_about_change, workspace_llm_config
-    from app.services.usage import QuotaExceeded, reconcile_ai_tokens, try_reserve_ai_tokens
+    from app.services.usage import (
+        QuotaExceeded,
+        reconcile_ai_tokens,
+        try_reserve_ai_tokens_for_counter,
+    )
 
     settings = get_settings()
     if not settings.ai_summaries_enabled or not workspace.ai_summaries_enabled:
@@ -739,7 +743,9 @@ def ask_change(
     # Reserve an estimated slot atomically and commit before the slow LLM call
     # so concurrent requests cannot overshoot daily quota or hold locks open.
     try:
-        reserved = try_reserve_ai_tokens(db, workspace, estimated=1000)
+        reserved, reserved_counter_id = try_reserve_ai_tokens_for_counter(
+            db, workspace, estimated=1000
+        )
     except QuotaExceeded as exc:
         raise HTTPException(status_code=429, detail=str(exc)) from exc
     db.commit()
@@ -760,7 +766,13 @@ def ask_change(
         # Refund the speculative reservation only when we failed before getting a reply.
         if reserved:
             try:
-                reconcile_ai_tokens(db, workspace_id, reserved=reserved, actual=0)
+                reconcile_ai_tokens(
+                    db,
+                    workspace_id,
+                    reserved=reserved,
+                    actual=0,
+                    counter_id=reserved_counter_id,
+                )
                 db.commit()
             except Exception:  # noqa: BLE001
                 db.rollback()
@@ -774,7 +786,13 @@ def ask_change(
 
     if reserved or tokens:
         try:
-            reconcile_ai_tokens(db, workspace_id, reserved=reserved, actual=tokens)
+            reconcile_ai_tokens(
+                db,
+                workspace_id,
+                reserved=reserved,
+                actual=tokens,
+                counter_id=reserved_counter_id,
+            )
             db.commit()
         except Exception:  # noqa: BLE001 - never fail a completed user answer
             db.rollback()

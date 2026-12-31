@@ -208,23 +208,25 @@ def assert_can_use_ai(db: Session, workspace) -> None:
         raise QuotaExceeded(f"Daily AI token quota exceeded ({limit} tokens/day)")
 
 
-def try_reserve_ai_tokens(db: Session, workspace, *, estimated: int = 1) -> int:
-    """Atomically reserve an estimated AI token budget under the daily limit.
+def try_reserve_ai_tokens_for_counter(
+    db: Session, workspace, *, estimated: int = 1
+) -> tuple[int, uuid.UUID | None]:
+    """Atomically reserve an estimated AI token budget and return ``(reserved, counter_id)``.
 
-    Returns the number of tokens reserved (``0`` when the plan is unlimited),
-    or raises :class:`QuotaExceeded` if today's budget is already exhausted.
-    Pair with :func:`reconcile_ai_tokens` once the provider reports actual usage.
+    Returning the owning counter ID lets :func:`reconcile_ai_tokens` refund or
+    reconcile the exact day row even if a request crosses UTC midnight.
     """
     limit = ai_token_limit(workspace)
     if limit <= 0:
-        return 0
+        return 0, None
     reserve = max(1, int(estimated))
     counter = get_or_create_counter(db, workspace.id)
+    counter_id = counter.id
     # pi-lens-ignore: python-sql-injection - ORM Core stmt, params bound
     res = db.execute(
         sa_update(UsageCounter)
         .where(
-            UsageCounter.id == counter.id,
+            UsageCounter.id == counter_id,
             UsageCounter.ai_tokens < limit,
         )
         .values(ai_tokens=UsageCounter.ai_tokens + reserve)
@@ -233,7 +235,18 @@ def try_reserve_ai_tokens(db: Session, workspace, *, estimated: int = 1) -> int:
     # rowcount exists on CursorResult; the Result stub omits it.
     if getattr(res, "rowcount", 0) != 1:
         raise QuotaExceeded(f"Daily AI token quota exceeded ({limit} tokens/day)")
-    return reserve
+    return reserve, counter_id
+
+
+def try_reserve_ai_tokens(db: Session, workspace, *, estimated: int = 1) -> int:
+    """Atomically reserve an estimated AI token budget under the daily limit.
+
+    Returns the number of tokens reserved (``0`` when the plan is unlimited),
+    or raises :class:`QuotaExceeded` if today's budget is already exhausted.
+    Pair with :func:`reconcile_ai_tokens` once the provider reports actual usage.
+    """
+    reserved, _counter_id = try_reserve_ai_tokens_for_counter(db, workspace, estimated=estimated)
+    return reserved
 
 
 def reconcile_ai_tokens(
@@ -242,12 +255,18 @@ def reconcile_ai_tokens(
     *,
     reserved: int,
     actual: int,
+    counter_id: uuid.UUID | None = None,
 ) -> None:
-    """Adjust today's AI token counter from *reserved* to *actual* (never below 0)."""
+    """Adjust the owning AI token counter from *reserved* to *actual* (never below 0)."""
     delta = max(0, int(actual)) - max(0, int(reserved))
     if delta == 0:
         return
-    counter = get_or_create_counter(db, workspace_id)
+    if counter_id is not None:
+        counter = db.get(UsageCounter, counter_id)
+        if counter is None:
+            return
+    else:
+        counter = get_or_create_counter(db, workspace_id)
     if delta > 0:
         _increment(db, counter, "ai_tokens", delta)
         return

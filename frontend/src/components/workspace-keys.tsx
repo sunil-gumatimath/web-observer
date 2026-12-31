@@ -17,7 +17,13 @@ function normalizeBase(base: string | null | undefined): string {
   return (base || "").trim().replace(/\/+$/, "");
 }
 
-export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
+export function WorkspaceKeys({
+  workspaceId,
+  onSettingsChange,
+}: {
+  workspaceId: string;
+  onSettingsChange?: (settings: WorkspaceSettings) => void;
+}) {
   const initialSettings = workspaceId
     ? readCache<WorkspaceSettings>(cacheKeys.workspaceSettings(workspaceId))?.data ?? null
     : null;
@@ -193,6 +199,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
       writeCache(cacheKeys.workspaceSettings(workspaceId), fresh);
       dirtyRef.current = { llmBase: false, llmModel: false, emailFrom: false };
       setSettings(fresh);
+      onSettingsChange?.(fresh);
       setLlmBase(fresh.llm_api_base ?? "");
       setLlmModel(fresh.llm_model ?? "");
       setEmailFrom(fresh.email_from ?? "");

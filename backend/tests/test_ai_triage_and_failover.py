@@ -959,3 +959,283 @@ def test_async_pipeline_routes_typesafe_only_deployment(monkeypatch: pytest.Monk
         ctx,  # type: ignore[arg-type]
     )
     assert db.change.ai_enrichment_pending is True
+
+
+def test_failover_accumulates_truncated_candidate_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    monkeypatch.setattr(ai_summary, "_candidate_models", lambda _m, _b: ["first", "second"])
+    calls = 0
+
+    def _fake_post(*_a, **_k):
+        nonlocal calls
+        calls += 1
+        req = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+        if calls == 1:
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "choices": [
+                        {"finish_reason": "length", "message": {"content": '{"summary":"cut'}}
+                    ],
+                    "usage": {"prompt_tokens": 60, "completion_tokens": 40},
+                },
+            )
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"summary":"ok"}'}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 8},
+            },
+        )
+
+    monkeypatch.setattr(ai_summary, "_post_with_retries", _fake_post)
+    content, tokens, model = ai_summary._request_chat_with_failover(
+        base="https://api.example.com/v1",
+        api_key="k",
+        primary_model="first",
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=200,
+    )
+    assert content == '{"summary":"ok"}'
+    assert model == "second"
+    assert tokens == 120
+
+
+def test_enrich_change_preserves_typesafe_tokens_on_transient_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import typesafe_decisions
+
+    monkeypatch.setattr(
+        ai_summary,
+        "get_settings",
+        lambda: Settings(
+            app_env="development",
+            ai_summaries_enabled=True,
+            llm_api_key="sk-test",
+            typesafe_enabled=True,
+            typesafe_api_key="ts-key",
+        ),
+    )
+    monkeypatch.setattr(ai_summary, "_dedup_get", lambda _k: None)
+    monkeypatch.setattr(
+        typesafe_decisions,
+        "evaluate_typesafe_decision",
+        lambda **_k: typesafe_decisions.TypeSafeDecision(
+            is_noise=False,
+            noise_probability=0.05,
+            noise_reason=None,
+            category="pricing",
+            impact="high",
+            confidence=0.95,
+            tokens_used=17,
+            model="jev-latest",
+        ),
+    )
+    monkeypatch.setattr(
+        ai_summary, "_call_llm_combined", lambda **_k: (_ for _ in ()).throw(TimeoutError("boom"))
+    )
+
+    with pytest.raises(ai_summary.TransientLLMError) as exc_info:
+        ai_summary.enrich_change(
+            workspace_id=uuid.uuid4(),
+            monitor_name="Pricing",
+            url="https://example.com/pricing",
+            mode="page_content",
+            deterministic_summary="Changed",
+            diff_text="+ $29",
+            watch_note="pricing",
+            raise_on_llm_error=True,
+        )
+    assert exc_info.value.tokens_used == 17
+
+
+def test_reconcile_ai_tokens_targets_owning_counter_across_midnight() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.models import UsageCounter, Workspace
+    from tests.helpers import sqlite_session_factory
+
+    engine, factory = sqlite_session_factory()
+    try:
+        with factory() as db:
+            ws = Workspace(name="Midnight WS", plan="free", plan_status="active")
+            db.add(ws)
+            db.flush()
+            reserved, counter_id = usage.try_reserve_ai_tokens_for_counter(db, ws, estimated=1000)
+            assert reserved == 1000
+            assert counter_id is not None
+            # Simulate UTC midnight rollover by moving the reservation row to yesterday.
+            yesterday = datetime.now(UTC).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            ) - timedelta(days=1)
+            old_counter = db.get(UsageCounter, counter_id)
+            assert old_counter is not None
+            old_counter.period_start = yesterday
+            today_counter = UsageCounter(
+                workspace_id=ws.id,
+                period_start=yesterday + timedelta(days=1),
+                ai_tokens=400,
+            )
+            db.add(today_counter)
+            db.commit()
+
+            usage.reconcile_ai_tokens(db, ws.id, reserved=reserved, actual=0, counter_id=counter_id)
+            db.commit()
+            db.refresh(old_counter)
+            db.refresh(today_counter)
+            assert old_counter.ai_tokens == 0
+            assert today_counter.ai_tokens == 400
+    finally:
+        engine.dispose()
+
+
+def test_discord_content_stays_within_2000_chars_with_many_code_fences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.workers import notifications
+
+    captured: dict = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+    def _fake_post(_url, payload):
+        captured["payload"] = payload
+        return _Resp()
+
+    monkeypatch.setattr(notifications, "_pinned_post", _fake_post)
+    raw_body = "```" * 700
+    notifications._send_discord("https://discord.example/hook", "Title " + "x" * 200, raw_body)
+    assert len(captured["payload"]["content"]) <= 2000
+
+    # Even an oversized title stays strictly within 2000 chars.
+    notifications._send_discord("https://discord.example/hook", "t" * 2500, "body")
+    assert len(captured["payload"]["content"]) <= 2000
+
+
+def test_recovery_paths_schedule_deferred_screenshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.models import ChangeEvent, Monitor, MonitorRun, Snapshot, Workspace
+    from app.services import pipeline as pl
+    from app.workers import ai_enrich
+    from tests.helpers import sqlite_session_factory
+
+    engine, factory = sqlite_session_factory()
+    enqueued: list[tuple] = []
+    monkeypatch.setattr(
+        pl,
+        "_enqueue_alert_screenshot",
+        lambda cid, mid, mode, is_noise=False: enqueued.append((cid, mid, mode, is_noise)),
+    )
+    monkeypatch.setattr(ai_enrich, "SessionLocal", factory)
+    monkeypatch.setattr(ai_enrich, "_dispatch_recovery_notifications", lambda *_: None)
+    monkeypatch.setattr(pl, "_queue_notifications", lambda *_a, **_k: ([uuid.uuid4()], []))
+    try:
+        with factory() as db:
+            now = datetime.now(UTC)
+            ws = Workspace(name="Recover WS", plan="free", plan_status="active")
+            db.add(ws)
+            db.flush()
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="M",
+                url="https://example.com",
+                mode="page_content",
+                next_run_at=now,
+                screenshots_enabled=True,
+            )
+            db.add(mon)
+            db.flush()
+            run = MonitorRun(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                config_version=1,
+                idempotency_key="recover-shot-run-1",
+                scheduled_at=now,
+                status="succeeded",
+            )
+            db.add(run)
+            db.flush()
+            snap = Snapshot(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                run_id=run.id,
+                content_hash="abc",
+                raw_object_key="raw/1",
+                byte_size=10,
+            )
+            db.add(snap)
+            db.flush()
+            ce = ChangeEvent(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                run_id=run.id,
+                new_snapshot_id=snap.id,
+                new_hash="abc",
+                diff_summary="changed",
+                ai_summary="[Pending AI analysis] changed",
+                ai_enrichment_pending=True,
+                is_noise=False,
+                created_at=now - timedelta(hours=1),
+            )
+            db.add(ce)
+            db.commit()
+            ws_id = ws.id
+            ce_id = ce.id
+            mon_id = mon.id
+
+        ai_enrich.recover_exhausted_enrichment.fn(
+            {"args": [str(ce_id), "+ new line"], "kwargs": {}},
+            {"retries": 3},
+        )
+        assert enqueued == [(ce_id, mon_id, "page_content", False)]
+
+        # Also cover recover_stale_ai_enrichments.
+        enqueued.clear()
+        with factory() as db:
+            run2 = MonitorRun(
+                workspace_id=ws_id,
+                monitor_id=mon_id,
+                config_version=1,
+                idempotency_key="recover-shot-run-2",
+                scheduled_at=now,
+                status="succeeded",
+            )
+            db.add(run2)
+            db.flush()
+            snap2 = Snapshot(
+                workspace_id=ws_id,
+                monitor_id=mon_id,
+                run_id=run2.id,
+                content_hash="def",
+                raw_object_key="raw/2",
+                byte_size=10,
+            )
+            db.add(snap2)
+            db.flush()
+            ce2 = ChangeEvent(
+                workspace_id=ws_id,
+                monitor_id=mon_id,
+                run_id=run2.id,
+                new_snapshot_id=snap2.id,
+                new_hash="def",
+                diff_summary="changed2",
+                ai_summary="[Pending AI analysis] changed2",
+                ai_enrichment_pending=True,
+                is_noise=False,
+                created_at=now - timedelta(hours=2),
+            )
+            db.add(ce2)
+            db.commit()
+            ce2_id = ce2.id
+            assert ai_enrich.recover_stale_ai_enrichments(db, now=now) == 1
+        assert enqueued == [(ce2_id, mon_id, "page_content", False)]
+    finally:
+        engine.dispose()

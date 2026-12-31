@@ -544,10 +544,14 @@ def _neutralize_code_fence(text: str) -> str:
 
 
 def _truncate_chat_body(body: str, limit: int) -> str:
+    if limit <= 0:
+        return ""
     if len(body) <= limit:
         return body
     suffix = "\n…(truncated — open Alerts inbox for full detail)"
-    return body[: max(0, limit - len(suffix))] + suffix
+    if limit < len(suffix):
+        return body[:limit]
+    return body[: limit - len(suffix)] + suffix
 
 
 def _send_slack(webhook_url: str, title: str, body: str, screenshot_url: str | None = None) -> str:
@@ -595,7 +599,12 @@ def _send_discord(
     webhook_url: str, title: str, body: str, screenshot_url: str | None = None
 ) -> str:
     safe_title = title.replace("\r", " ").replace("\n", " ").replace("`", "'")
-    safe_body = _neutralize_code_fence(_truncate_chat_body(body, 1800))
+    wrapper_len = len(f"**{safe_title}**\n```\n\n```")
+    if wrapper_len > 2000:
+        safe_title = safe_title[: max(0, 2000 - len("****\n```\n\n```"))]
+        safe_body = ""
+    else:
+        safe_body = _truncate_chat_body(_neutralize_code_fence(body), 2000 - wrapper_len)
     content = f"**{safe_title}**\n```\n{safe_body}\n```"
     payload: dict = {"content": content, "allowed_mentions": {"parse": []}}
     if screenshot_url and screenshot_url.startswith("https://"):

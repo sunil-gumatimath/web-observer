@@ -66,26 +66,36 @@ function ChangeDetailInner({ changeId }: { changeId: string }) {
 			try {
 				const ws = await ensureWorkspace();
 				let settingsError: string | null = null;
+				let roleError: string | null = null;
 				const [c, settings, me, members] = await Promise.all([
 					api.getChange(ws, changeId),
 					api.getWorkspaceSettings(ws).catch(() => {
 						settingsError = "AI availability could not be checked.";
 						return null;
 					}),
-					getCachedMe({ maxAgeMs: 30_000 }).catch(() => null),
-					api.listMembers(ws).catch(() => []),
+					getCachedMe({ maxAgeMs: 30_000 }).catch(() => {
+						roleError = "Your workspace role could not be checked for AI assistant access.";
+						return null;
+					}),
+					api.listMembers(ws).catch(() => {
+						roleError = "Your workspace role could not be checked for AI assistant access.";
+						return null;
+					}),
 				]);
-				const memberRole = members.find((m) => m.user_id === me?.id)?.role;
+				const memberRole = members?.find((m) => m.user_id === me?.id)?.role;
 				const canAskAi =
 					Boolean(me?.is_internal) ||
-					memberRole === "owner" ||
-					memberRole === "admin" ||
-					memberRole === "member";
+					(me !== null &&
+						members !== null &&
+						(memberRole === "owner" || memberRole === "admin" || memberRole === "member"));
+				const combinedAssistantError =
+					[settingsError, me?.is_internal ? null : roleError].filter(Boolean).join(" ") ||
+					null;
 				if (!cancelled) {
 					setWorkspaceId(ws);
 					setChange(c);
 					setAiSummariesEnabled(settings?.ai_assistant_available === true && canAskAi);
-					setAssistantError(settingsError);
+					setAssistantError(combinedAssistantError);
 				}
 				// Start secondary metadata fetches immediately instead of waiting for a
 				// separate render cycle.
@@ -260,7 +270,17 @@ function ChangeDetailInner({ changeId }: { changeId: string }) {
 			})() : null}
 
 			{assistantError ? (
-				<p className="mb-4 text-xs text-[var(--muted)]">{assistantError}</p>
+				<div className="mb-4 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+					<span>{assistantError}</span>
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						onClick={() => setReloadNonce((n) => n + 1)}
+					>
+						Retry
+					</Button>
+				</div>
 			) : null}
 
 			{workspaceId && aiSummariesEnabled && (monitor?.mode ?? change.mode) !== "visual" ? (

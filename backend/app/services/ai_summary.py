@@ -73,6 +73,15 @@ class WorkspaceLLMKeyError(ValueError):
     """Raised when a stored workspace BYOK LLM key cannot be decrypted."""
 
 
+class TransientLLMError(RuntimeError):
+    """Transient LLM failure carrying pre-LLM token usage that already occurred."""
+
+    def __init__(self, exc: Exception, *, tokens_used: int = 0) -> None:
+        super().__init__(str(exc))
+        self.__cause__ = exc
+        self.tokens_used = max(0, int(tokens_used))
+
+
 def workspace_llm_config(workspace: object) -> dict | None:
     """Return BYOK config without ever combining overrides with the global key.
 
@@ -1078,6 +1087,7 @@ def _request_chat_with_failover(
     candidates = _candidate_models(primary_model, base)
     last_exc: Exception | None = None
     attempts = 0
+    accumulated_tokens = 0
     deadline = time.monotonic() + deadline_seconds
 
     for idx, model_candidate in enumerate(candidates):
@@ -1152,6 +1162,8 @@ def _request_chat_with_failover(
                     use_json = False
                     continue
                 break
+            if isinstance(data, dict):
+                accumulated_tokens += _extract_usage(data)
             content, finish_reason = _extract_choice_info(data)
             if not content:
                 last_exc = RuntimeError(f"empty LLM content from {model_candidate}")
@@ -1180,14 +1192,13 @@ def _request_chat_with_failover(
                         attempt,
                     )
                     break
-            tokens = _extract_usage(data) if isinstance(data, dict) else 0
             if idx > 0:
                 logger.info(
                     "llm_failover_success primary=%s used=%s",
                     candidates[0],
                     model_candidate,
                 )
-            return content, tokens, model_candidate
+            return content, accumulated_tokens, model_candidate
 
     raise last_exc or RuntimeError("All candidate models failed")
 
@@ -1500,6 +1511,8 @@ def enrich_change(
     except Exception as exc:  # noqa: BLE001
         if raise_on_llm_error and not _is_auth_error(exc) and not isinstance(exc, ValueError):
             logger.warning("llm_summary_transient_error_retrying error=%s", exc)
+            if ts_decision is not None and ts_decision.tokens_used > 0:
+                raise TransientLLMError(exc, tokens_used=ts_decision.tokens_used) from exc
             raise
         logger.warning("llm_summary_failed error=%s", exc)
         return AIEnrichment(
