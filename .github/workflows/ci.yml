@@ -16,6 +16,7 @@ jobs:
   backend:
     name: Backend unit tests
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     defaults:
       run:
         working-directory: backend
@@ -24,24 +25,6 @@ jobs:
       # unset APP_ENV is treated as production and the startup guards will
       # refuse to build settings without pinned SECRET_KEY/INTERNAL_API_TOKEN.
       APP_ENV: development
-      TEST_DATABASE_URL: postgresql+psycopg://monitor:monitor@localhost:5432/web_observer_test
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: monitor
-          POSTGRES_PASSWORD: monitor
-          POSTGRES_DB: web_observer_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U monitor -d web_observer_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
-      redis:
-        image: redis:7.4-alpine
-        ports: ["6379:6379"]
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 5s --health-timeout 3s --health-retries 10
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         # gitleaks-action scans the pushed commit range on push events; a
@@ -57,34 +40,68 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
+      - name: Cache pyright npm package
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.npm/_npx
+          key: pyright-${{ runner.os }}-1.1.414
+      - name: Cache pip-audit virtualenv
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/pip-audit-venv
+          key: pip-audit-${{ runner.os }}-py312-v1
       - name: Install dependencies
         run: pip install --require-hashes -r requirements-dev.lock
-      - name: Run migrations
-        run: alembic upgrade head
-        env:
-          DATABASE_URL: ${{ env.TEST_DATABASE_URL }}
-      - name: Ruff check
-        run: ruff check app tests
-      - name: Ruff format check
-        run: ruff format --check app tests
-      - name: Pyright typecheck
-        run: npx --yes pyright@1.1.414 app
-      - name: Backend dependency audit
-        # Mirrors the frontend's npm audit. CVE-2026-137940 is ignored because
-        # no patched Pillow exists yet (13.0.0 is the newest release); drop the
-        # ignore once a fixed version ships.
+      # Run independent checks concurrently with per-check log grouping (same
+      # PID-wait pattern used by T3 Code's CI) instead of serially.
+      - name: Lint, typecheck, audit, and tests (parallel)
         run: |
-          pip install --quiet pip-audit
-          pip-audit --require-hashes -r requirements.lock --ignore-vuln CVE-2026-137940
+          log_dir=$(mktemp -d)
+          pids=() titles=()
+          start() {
+            titles+=("$1")
+            shift
+            "$@" > "$log_dir/${#pids[@]}" 2>&1 &
+            pids+=($!)
+          }
+
+          start "Ruff check" ruff check app tests
+          start "Ruff format check" ruff format --check app tests
+          start "Pyright typecheck" npx --yes pyright@1.1.414 app
+          # Mirrors the frontend's npm audit. Isolated venv avoids racing with
+          # pytest on site-packages and stays cached across runs.
+          # CVE-2026-137940 is ignored because no patched Pillow exists yet
+          # (13.0.0 is the newest release); drop the ignore once a fixed version ships.
+          start "Backend dependency audit" bash -c '
+            set -e
+            venv="$HOME/.cache/pip-audit-venv"
+            if [ ! -x "$venv/bin/pip-audit" ]; then
+              python -m venv "$venv"
+              "$venv/bin/pip" install --quiet pip-audit
+            fi
+            "$venv/bin/pip-audit" --require-hashes -r requirements.lock --ignore-vuln CVE-2026-137940
+          '
+          start "Property & invariant tests" pytest -q tests/test_bug_history_properties.py tests/test_invariants_and_counterexamples.py
+          start "Unit tests" pytest -q -m "not integration" --ignore=tests/test_bug_history_properties.py --ignore=tests/test_invariants_and_counterexamples.py
+
+          failed=0
+          for i in "${!pids[@]}"; do
+            status=0
+            wait "${pids[$i]}" || status=$?
+            echo "::group::${titles[$i]} (exit $status, ${SECONDS}s)"
+            cat "$log_dir/$i"
+            echo "::endgroup::"
+            if [ "$status" -ne 0 ]; then
+              echo "::error::${titles[$i]} failed with exit code $status"
+              failed=1
+            fi
+          done
+          exit "$failed"
       - name: Gitleaks (secret scan)
         uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         continue-on-error: false
-      - name: Property & invariant tests
-        run: pytest -q tests/test_bug_history_properties.py tests/test_invariants_and_counterexamples.py
-      - name: Unit tests
-        run: pytest -q -m "not integration" --ignore=tests/test_bug_history_properties.py --ignore=tests/test_invariants_and_counterexamples.py
 
   backend-integration:
     name: Backend integration tests
