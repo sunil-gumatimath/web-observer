@@ -439,14 +439,14 @@ def test_workspace_settings_preserves_catalog_server_llm_base_with_trailing_slas
         lambda: Settings(
             app_env="development",
             ai_summaries_enabled=True,
-            llm_api_base="https://api.kilo.ai/api/gateway/",
+            llm_api_base="https://api.sandbase.ai/v1/",
             llm_api_key="sk-server",
-            llm_model="kilo-auto/free",
+            llm_model="deepseek/deepseek-v4.1-flash:free",
             email_from="no-reply@example.com",
         ),
     )
     out = workspaces.get_workspace_settings(ws.id, SimpleNamespace(), ws)  # type: ignore[arg-type]
-    assert out["llm_api_base"] == "https://api.kilo.ai/api/gateway"
+    assert out["llm_api_base"] == "https://api.sandbase.ai/v1"
 
 
 def test_domain_from_url_returns_unknown_for_schemeless_paths() -> None:

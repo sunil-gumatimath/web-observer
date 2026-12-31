@@ -45,6 +45,24 @@ describe("DiffAiAssistant", () => {
     expect(screen.queryByText(/preparing analysis/i)).toBeNull();
   });
 
+  it("preserves daily AI quota errors instead of showing a 1-minute retry hint", async () => {
+    const err = Object.assign(new Error("Daily AI token quota exceeded (100000 tokens/day)"), {
+      status: 429,
+    });
+    mocks.askChangeAi.mockRejectedValue(err);
+    render(<DiffAiAssistant workspaceId="ws-1" changeId="ch-2" />);
+
+    fireEvent.change(screen.getByPlaceholderText(/Ask anything about this diff/), {
+      target: { value: "Summarise this" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Ask AI/ }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/Daily AI token quota exceeded/)).toBeTruthy(),
+    );
+    expect(screen.queryByText(/wait a minute/i)).toBeNull();
+  });
+
   it("caps the question at the backend's 2000-character limit", () => {
     render(<DiffAiAssistant workspaceId="ws-1" changeId="ch-2" />);
     const input = screen.getByPlaceholderText(/Ask anything about this diff/);

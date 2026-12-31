@@ -207,7 +207,7 @@ Selective highlights, not an API reference — see the OpenAPI UI at `http://127
 | Pause / resume one monitor | `POST /api/v1/workspaces/{id}/monitors/{monitor_id}/pause`, `.../resume` (resume schedules `next_run_at` about 5s out) |
 | Selector preview | `POST /api/v1/workspaces/{id}/monitors/selector-preview`, sanitized HTML for the point-and-click picker |
 | Brand info | `POST /api/v1/workspaces/{id}/monitors/brand-info`, logo/title/description auto-fill |
-| Change Q&A | `POST /api/v1/workspaces/{id}/changes/{change_id}/ask-ai`, ask a question about one change (5/minute) |
+| Change Q&A | `POST /api/v1/workspaces/{id}/changes/{change_id}/ask-ai`, ask a question about one change (5/minute; visual-mode changes are rejected with 400 — there is no text diff to ask about) |
 | Status badge | `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/badge.svg`, deliberately public SVG badge, no auth; both UUIDs must match and the monitor UUID acts as the capability token |
 | Value history | `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/value-history`: chartable series for `product_price` / `json_field` (`limit` 2-500; older snapshots are lazily backfilled from `parsed_value`) |
 | Mark all read | `POST /api/v1/workspaces/{id}/alerts/read-all` |
@@ -224,7 +224,7 @@ Fetch behavior worth knowing while debugging:
 - The SSRF-pinned fetcher tries **every** validated IP in turn, one dead CDN PoP won't fail a check; only connect-level errors trigger failover (`backend/app/services/fetcher.py:_pinned_stream`).
 - `readme` monitors hit the GitHub API first (`ref`-pinned to the parsed `/tree/<branch>` branch when there is one, default branch otherwise), then fall back to raw probes bounded by a wall-clock budget (fits inside the worker's 120s time limit).
 - LLM summaries fail over across `LLM_FALLBACK_MODELS`; `none` disables failover. The catalog default is the model list of the provider that `LLM_API_BASE` points at (see `backend/app/services/model_catalog.py`).
-- The Kilo picker offers only the single best verified free model from `GET https://api.kilo.ai/api/gateway/models` (`kilo-auto/free`, re-checked 2026-12-07), which passed summary + triage JSON, Q&A, and digest probes fastest and auto-routes around upstream free-model churn. `verified_at=800` gives it an 800-token output cap automatically via `output_cap_for` so reasoning does not exhaust the budget. Free availability and rate limits can change and Kilo's auto-free tier may log prompts.
+- The SandBase picker offers only free models (`deepseek/deepseek-v4.1-flash:free` recommended and `deepseek/deepseek-v4.1-flash-1214:free` failover, both `verified_at=400` in `backend/app/services/model_catalog.py`). `verified_at=400` gives them a 400-token output cap automatically via `output_cap_for` for reasoning overhead. Free availability and rate limits can change and free tiers may occasionally return 503 under load.
 - `js_required` monitors use local Playwright only (plus optional Context.dev markdown/price fallback when `CONTEXT_DEV_API_KEY` is configured).
 - `security_scan` monitors run on Cloudflare's edge via the URL Scanner (`CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_URLSCANNER_TOKEN`). With no token the check fails with a clear error instead of silently passing.
 - Scheduled checks use each monitor's `timezone` field (default `UTC`, `backend/app/models/entities.py`). The scheduler resolves IANA names, falls back to UTC for unknown names, and measures sub-daily slots in elapsed UTC seconds since local midnight so both occurrences of a repeated DST fall-back hour get distinct slots and idempotency keys (`backend/app/scheduler.py`).
@@ -248,8 +248,8 @@ Optional env (defaults work locally):
 
 ```env
 LLM_API_KEY=            # empty => heuristic summaries only
-LLM_API_BASE=https://api.kilo.ai/api/gateway
-LLM_MODEL=kilo-auto/free
+LLM_API_BASE=https://api.sandbase.ai/v1
+LLM_MODEL=deepseek/deepseek-v4.1-flash:free
 LLM_FALLBACK_MODELS=    # empty => catalog default for the active provider; "none" => primary only
 
 AI_ASYNC_ENRICHMENT=false  # true => heuristic event first, ai_enrichment worker enriches then notifies; scheduler sweeps pending events older than 30m
@@ -340,6 +340,10 @@ Staging/production are not configured (hosting config removed).
   outside dev/test, verifies `alembic_version` is at head)
 - Prometheus metrics (`/metrics`, rate limited to 30/minute, cached for 30s):
   monitors total, runs and changes in the last 24h, outbox and webhook backlog
+- In Docker, each Dramatiq worker also exposes Prometheus metrics on its own
+  loopback port (`dramatiq_prom_port` 9191 for http/notifications, 9192 for AI,
+  9193 for browser, in `docker/supervisord.conf`); `/metrics` above is the
+  aggregated API endpoint
 - Optional Sentry error tracking for the API (`SENTRY_DSN`)
 - Digests are sent from the workspace's `digest_hour_utc` and still go out if the
   digest job was down at that hour, for up to 6 hours afterwards (per-channel
@@ -409,7 +413,7 @@ This Worker is not required for the local Docker stack. The `share-cache` config
 | `REDIS_URL` | api, scheduler, workers |
 | `GITHUB_CLIENT_ID` / `GITHUB_CLIENT_SECRET` | api |
 | `S3_*` | api, workers, retention (optional object storage) |
-| `SUBQ_API_KEY` | api + workers (SubQ decisions) |
+| `TYPESAFE_API_KEY` | api + workers (TypeSafe AI decisions) |
 | `CONTEXT_DEV_API_KEY` | api + workers (fetch failover and enrichment) |
 | `CLOUDFLARE_ACCOUNT_ID` | workers (`security_scan` mode) |
 | `SENTRY_DSN` | api (error tracking) |
@@ -432,7 +436,7 @@ This Worker is not required for the local Docker stack. The `share-cache` config
 
 Sessions have a fixed TTL (`SESSION_TTL_DAYS`, max 90 outside development) and are revoked on logout, but there is no idle timeout, rotation, or revoke-all endpoint yet. A failed logout leaves the cookie valid until it expires; reload after a failed logout re-authenticates.
 
-User delete monitor → delete associated history + enqueue object deletes.
+User delete monitor → delete associated history + batch-delete storage objects (`delete_objects()` in `backend/app/services/storage.py`, best-effort after commit).
 
 > Retention is deliberately biased towards keeping the inbox: events outlive
 > their snapshots by an order of magnitude, and a change event without its

@@ -17,7 +17,13 @@ function normalizeBase(base: string | null | undefined): string {
   return (base || "").trim().replace(/\/+$/, "");
 }
 
-export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
+export function WorkspaceKeys({
+  workspaceId,
+  onSettingsChange,
+}: {
+  workspaceId: string;
+  onSettingsChange?: (settings: WorkspaceSettings) => void;
+}) {
   const initialSettings = workspaceId
     ? readCache<WorkspaceSettings>(cacheKeys.workspaceSettings(workspaceId))?.data ?? null
     : null;
@@ -42,7 +48,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
   // The provider whose base URL matches the current selection. Models are
   // filtered to that provider so a model id is never paired with a base that
   // does not serve it. Unknown bases (e.g. OpenAI or custom gateways) return
-  // null instead of falling back to Kilo models.
+  // null instead of falling back to the default catalog provider's models.
   const provider = useMemo<CatalogProvider | null>(() => {
     if (!catalog) return null;
     const base = normalizeBase(llmBase);
@@ -193,6 +199,7 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
       writeCache(cacheKeys.workspaceSettings(workspaceId), fresh);
       dirtyRef.current = { llmBase: false, llmModel: false, emailFrom: false };
       setSettings(fresh);
+      onSettingsChange?.(fresh);
       setLlmBase(fresh.llm_api_base ?? "");
       setLlmModel(fresh.llm_model ?? "");
       setEmailFrom(fresh.email_from ?? "");
@@ -210,10 +217,16 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
         <span className="text-xs text-[var(--ink-subtle)]">per workspace</span>
       </div>
       <p className="text-xs text-[var(--ink-subtle)]">
-        Set your own LLM and Resend keys in Settings that override the server defaults
-        (webdog.ai-style managed-or-self-serve). Stored keys are only ever returned as a
-        “is set” flag, never revealed.
+        Set your own LLM and Resend keys in Settings to override the server defaults.
+        Stored keys are only ever returned as an “is set” flag, never revealed.
       </p>
+      {settings.llm_key_invalid ? (
+        <p className="rounded-[8px] border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300">
+          Your stored workspace LLM API key could not be decrypted (for example after rotating{" "}
+          <code>SECRET_KEY</code>). AI features are paused instead of falling back to the server
+          key—re-enter your key or remove it below.
+        </p>
+      ) : null}
 
       <div className="grid gap-3 sm:grid-cols-2">
         <div>
@@ -323,7 +336,11 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
               }
             }}
           >
-            <option value="">-- Use server default (https://api.kilo.ai/api/gateway) --</option>
+            <option value="">
+              {catalog?.providers[0]?.base
+                ? `-- Use server default (${catalog.providers[0].base}) --`
+                : "-- Use server default --"}
+            </option>
             {(catalog?.providers ?? []).map((p) => (
               <option key={p.id} value={p.base}>
                 {p.label} — {p.base}
@@ -349,14 +366,15 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
             />
           ) : null}
           <p className="mt-1 text-[11px] text-[var(--ink-subtle)]">
-            Must match provider. <code>:free</code> models require Kilo Gateway. Current: {settings.llm_api_base || "—"}
+            Must match the model&apos;s provider base URL. Current: {settings.llm_api_base || "—"}
           </p>
           {settings.as_llm_api_key &&
           !clearLlmKey &&
           !llmKey.trim() &&
           normalizeBase(llmBase) !== normalizeBase(settings.llm_api_base) ? (
             <p className="mt-1 text-[11px] text-[var(--warning)]">
-              Changing the base URL without entering a new API key will send your existing stored key to the new host.
+              Re-enter your workspace API key when changing the base URL—your existing stored key
+              will never be sent to a new host.
             </p>
           ) : null}
         </div>
@@ -408,29 +426,12 @@ export function WorkspaceKeys({ workspaceId }: { workspaceId: string }) {
                   ? "Free catalog models ($0 input/output) — requires a workspace API key to override the server default. "
                   : "Your own API key — usage is billed to you. "
                 : "Custom or OpenAI provider — enter a model ID supported by this base URL. "}
-            {provider?.id === "kilo" ? (
-              <a
-                href="https://kilo.ai/landing/free-models"
-                target="_blank"
-                rel="noreferrer"
-                className="underline hover:text-[var(--primary)]"
-              >
-                View live catalog
-              </a>
-            ) : null}
             {settings.llm_model ? ` · current: ${settings.llm_model}` : ""}
           </p>
           {selectedModel ? (
             <p className="mt-1 text-[11px] text-[var(--ink-subtle)]">
               {selectedModel.recommended ? "Recommended for this app. " : "Model note: "}
               {selectedModel.note}
-            </p>
-          ) : null}
-          {provider?.models.some((m) => m.verified_at === null) ? (
-            <p className="mt-1 text-[11px] text-[var(--ink-subtle)]">
-              Models marked “needs a larger output cap” never returned a complete
-              summary at any tested budget and can come back empty. Models with a
-              higher cap are handled automatically.
             </p>
           ) : null}
         </div>

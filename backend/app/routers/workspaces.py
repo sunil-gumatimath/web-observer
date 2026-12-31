@@ -268,11 +268,15 @@ def get_workspace_settings(
 ) -> dict:
     from app.config import get_settings
     from app.services.ai_summary import _effective_llm
+    from app.services.crypto import decrypt_secret
     from app.services.model_catalog import provider_for_base
 
     server = get_settings()
-    has_workspace_llm_key = bool(workspace.llm_api_key)
-    effective_workspace_llm = has_workspace_llm_key and bool(workspace.llm_api_base)
+    has_workspace_llm_key = bool(workspace.llm_api_key and str(workspace.llm_api_key).strip())
+    llm_key_invalid = bool(has_workspace_llm_key and not decrypt_secret(workspace.llm_api_key))
+    effective_workspace_llm = (
+        has_workspace_llm_key and not llm_key_invalid and bool(workspace.llm_api_base)
+    )
     # Server-level provider config: the base URL decides which provider (and
     # therefore which key and default model) is in play. Only expose public
     # catalog bases when the workspace uses the server key, never a private URL.
@@ -285,10 +289,13 @@ def get_workspace_settings(
         "ai_assistant_available": bool(
             server.ai_summaries_enabled
             and workspace.ai_summaries_enabled
+            and not llm_key_invalid
             and (effective_workspace_llm or server_llm["api_key"])
         ),
         # Masked booleans — the actual stored keys are never returned.
         "as_llm_api_key": has_workspace_llm_key,
+        "llm_key_invalid": llm_key_invalid,
+        "llm_using_workspace_key": effective_workspace_llm,
         "llm_api_base": (
             workspace.llm_api_base
             if has_workspace_llm_key and workspace.llm_api_base

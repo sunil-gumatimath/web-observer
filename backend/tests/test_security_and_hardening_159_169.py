@@ -1695,7 +1695,7 @@ def test_notification_channel_unique_constraint_enforces_409_on_patch_integrity_
 def test_pinned_post_strips_content_encoding_and_decodes_gzip_response(monkeypatch) -> None:
     import gzip
 
-    from app.services import ai_summary, subq
+    from app.services import ai_summary, typesafe_decisions
 
     payload_bytes = b'{"ok": true, "n": 1}'
     gzip_bytes = gzip.compress(payload_bytes)
@@ -1735,9 +1735,11 @@ def test_pinned_post_strips_content_encoding_and_decodes_gzip_response(monkeypat
         return httpx.Response(200, json={"summary": "ok"})
 
     monkeypatch.setattr("app.security.ssrf.pinned_post", _capture_pinned_post)
-    monkeypatch.setattr(subq, "pinned_post", _capture_pinned_post)
+    monkeypatch.setattr(typesafe_decisions, "pinned_post", _capture_pinned_post)
     ai_summary._pinned_post("https://example.com/llm", headers={}, payload={}, timeout=5.0)
-    subq._pinned_post("https://example.com/subq", headers={}, payload={}, timeout=5.0)
+    typesafe_decisions._pinned_post(
+        "https://example.com/typesafe", headers={}, payload={}, timeout=5.0
+    )
     assert seen_limits == [5_000_000, 2_000_000]
 
 

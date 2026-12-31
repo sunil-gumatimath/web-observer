@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from app.config import Settings
-from app.services import ai_summary, digest, pipeline, subq, usage
+from app.services import ai_summary, digest, pipeline, typesafe_decisions, usage
 from app.services.ai_summary import (
     AIEnrichment,
     _call_llm_combined,
@@ -18,20 +18,20 @@ from app.services.ai_summary import (
 from app.services.pipeline import _create_change_event
 
 
-def test_subq_null_match_probability_fails_open() -> None:
+def test_typesafe_null_match_probability_fails_open() -> None:
     raw = {
         "answers": {
             "is_noise": {"noul": 0.10},
-            "matches_criteria": {"noul": None},
+            "matches_watch": {"noul": None},
         }
     }
-    decision = subq.parse_subq_response(raw, noise_threshold=0.70, has_watch_or_semantic=True)
+    decision = typesafe_decisions.parse_typesafe_response(raw, noise_threshold=0.70, has_watch=True)
     assert decision.is_noise is False
     assert decision.noise_reason is None
 
 
-def test_subq_asks_about_watch_and_semantic_separately() -> None:
-    payload = subq.build_systemone_payload(
+def test_typesafe_asks_about_watch_and_semantic_separately() -> None:
+    payload = typesafe_decisions.build_systemone_payload(
         monitor_name="Pricing",
         url="https://example.com",
         mode="page_content",
@@ -41,12 +41,13 @@ def test_subq_asks_about_watch_and_semantic_separately() -> None:
         semantic_trigger="SEMONLY",
     )
     questions = payload["questions"]
-    assert "matches_criteria" not in questions
-    assert "WATCHONLY" in questions["matches_watch"]["instructions"]
-    assert "SEMONLY" in questions["matches_semantic"]["instructions"]
+    assert payload["state"]["watch_note"] == "WATCHONLY"
+    assert payload["state"]["semantic_trigger"] == "SEMONLY"
+    assert "matches_watch" in questions
+    assert "matches_semantic" in questions
 
 
-def test_subq_one_matching_criterion_is_a_signal() -> None:
+def test_typesafe_one_matching_criterion_is_a_signal() -> None:
     raw = {
         "answers": {
             "is_noise": {"noul": 0.05},
@@ -54,11 +55,13 @@ def test_subq_one_matching_criterion_is_a_signal() -> None:
             "matches_semantic": {"noul": 0.10},
         }
     }
-    decision = subq.parse_subq_response(raw, noise_threshold=0.70, has_watch_or_semantic=True)
+    decision = typesafe_decisions.parse_typesafe_response(
+        raw, noise_threshold=0.70, has_watch=True, has_semantic=True
+    )
     assert decision.is_noise is False
 
 
-def test_subq_partial_criteria_answer_does_not_suppress() -> None:
+def test_typesafe_partial_criteria_answer_does_not_suppress() -> None:
     raw = {
         "answers": {
             "is_noise": {"noul": 0.05},
@@ -66,15 +69,15 @@ def test_subq_partial_criteria_answer_does_not_suppress() -> None:
             "matches_semantic": {"noul": None},
         }
     }
-    decision = subq.parse_subq_response(
-        raw, noise_threshold=0.70, has_watch_or_semantic=True, criteria_count=2
+    decision = typesafe_decisions.parse_typesafe_response(
+        raw, noise_threshold=0.70, has_watch=True, has_semantic=True
     )
     assert decision.is_noise is False
 
 
-def test_subq_rejects_http_custom_base(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(subq, "get_settings", lambda: Settings())
-    out = subq.evaluate_subq_decision(
+def test_typesafe_rejects_http_custom_base(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(typesafe_decisions, "get_settings", lambda: Settings())
+    out = typesafe_decisions.evaluate_typesafe_decision(
         monitor_name="Docs",
         url="https://example.com",
         mode="page_content",
@@ -86,21 +89,21 @@ def test_subq_rejects_http_custom_base(monkeypatch: pytest.MonkeyPatch) -> None:
     assert out is None
 
 
-def test_subq_error_body_is_not_logged(
+def test_typesafe_error_body_is_not_logged(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    monkeypatch.setattr(subq, "get_settings", lambda: Settings())
+    monkeypatch.setattr(typesafe_decisions, "get_settings", lambda: Settings())
 
     class FakeResponse:
-        status_code = 429
+        status_code = 400
         content = b""
 
         def text(self) -> str:  # pragma: no cover - must not be read
             raise AssertionError("response body must not be logged")
 
-    monkeypatch.setattr(subq, "_pinned_post", lambda *a, **k: FakeResponse())
+    monkeypatch.setattr(typesafe_decisions, "_pinned_post", lambda *a, **k: FakeResponse())
     with caplog.at_level("WARNING"):
-        out = subq.evaluate_subq_decision(
+        out = typesafe_decisions.evaluate_typesafe_decision(
             monitor_name="Docs",
             url="https://example.com",
             mode="page_content",
@@ -112,7 +115,7 @@ def test_subq_error_body_is_not_logged(
     assert "secret-watch-note" not in caplog.text
 
 
-def test_dedup_key_includes_subq_signature() -> None:
+def test_dedup_key_includes_typesafe_signature() -> None:
     common = {
         "workspace_id": "ws",
         "provider_scope": "server",
@@ -127,7 +130,7 @@ def test_dedup_key_includes_subq_signature() -> None:
         "brand": None,
     }
     assert ai_summary._dedup_key(**common) != ai_summary._dedup_key(
-        **common, subq_signature='{"category":"pricing"}'
+        **common, typesafe_signature='{"category":"pricing"}'
     )
 
 
@@ -192,14 +195,14 @@ def test_untrusted_closing_tag_is_escaped() -> None:
 def test_pipeline_does_not_double_format_or_double_call(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    reason = "SubQ triage: routine noise"
+    reason = "TypeSafe triage: routine noise"
     already_formatted = format_triage_summary(
         reason, watch_note="prices", detail="Banner copy changed"
     )
     enrichment = AIEnrichment(
         summary=already_formatted,
         category="design",
-        provider="subq",
+        provider="typesafe",
         is_noise=True,
         noise_reason=reason,
     )
@@ -284,18 +287,18 @@ def test_digest_bad_byok_config_does_not_raise(
     assert digest.generate_ai_digest_summary(workspace, ["- change"]) is None  # type: ignore[arg-type]
 
 
-def test_subq_gate_skipped_without_watch_or_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_typesafe_gate_skipped_without_watch_or_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
     settings = Settings()
-    settings.subq_enabled = True
-    settings.subq_api_key = "test-key"
+    settings.typesafe_enabled = True
+    settings.typesafe_api_key = "test-key"
     settings.llm_api_key = "test-key"
     monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
     monkeypatch.setattr(ai_summary, "_dedup_get", lambda _: None)
 
     def unexpected(**_: object):
-        raise AssertionError("SubQ must not run without a watch note or trigger")
+        raise AssertionError("TypeSafe must not run without a watch note or trigger")
 
-    monkeypatch.setattr(subq, "evaluate_subq_decision", unexpected)
+    monkeypatch.setattr(typesafe_decisions, "evaluate_typesafe_decision", unexpected)
     monkeypatch.setattr(
         ai_summary,
         "_call_llm_combined",
@@ -349,7 +352,7 @@ def test_known_bad_model_excluded_from_default_failover(
 ) -> None:
     from app.services import model_catalog
     from app.services.model_catalog import (
-        KILO_BASE,
+        SANDBASE_BASE,
         ModelEntry,
         Provider,
         all_candidates_for_base,
@@ -358,30 +361,30 @@ def test_known_bad_model_excluded_from_default_failover(
 
     bad = "nvidia/nemotron-3.5-lightning:free"
     test_provider = Provider(
-        id="kilo",
-        label="Kilo",
-        base=KILO_BASE,
+        id="sandbase",
+        label="SandBase",
+        base=SANDBASE_BASE,
         models=[
             ModelEntry(
-                value="kilo-auto/free",
-                label="Auto Free",
-                provider="kilo",
-                base=KILO_BASE,
-                verified_at=800,
+                value="deepseek/deepseek-v4.1-flash:free",
+                label="DeepSeek V4.1 Flash (free)",
+                provider="sandbase",
+                base=SANDBASE_BASE,
+                verified_at=400,
             ),
             ModelEntry(
                 value=bad,
                 label="Bad",
-                provider="kilo",
-                base=KILO_BASE,
+                provider="sandbase",
+                base=SANDBASE_BASE,
                 verified_at=None,
                 failover_safe=False,
             ),
         ],
     )
     monkeypatch.setattr(model_catalog, "PROVIDERS", [test_provider])
-    assert bad not in candidates_for_base(KILO_BASE, verified_only=True)
-    assert bad in all_candidates_for_base(KILO_BASE)
+    assert bad not in candidates_for_base(SANDBASE_BASE, verified_only=True)
+    assert bad in all_candidates_for_base(SANDBASE_BASE)
 
 
 def test_explicit_fallback_list_rejected_for_unknown_base(
@@ -474,11 +477,11 @@ def test_legacy_key_only_byok_never_uses_server_base(
 ) -> None:
     settings = Settings()
     settings.llm_api_key = "server-key"
-    settings.llm_api_base = "https://api.kilo.ai/api/gateway"
+    settings.llm_api_base = "https://api.sandbase.ai/v1"
     monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
     cfg = ai_summary._effective_llm({"api_key": "private-key"})
     assert cfg["api_key"] == "server-key"
-    assert cfg["api_base"] == "https://api.kilo.ai/api/gateway"
+    assert cfg["api_base"] == "https://api.sandbase.ai/v1"
     assert cfg["scope"] == "server"
 
 
@@ -486,8 +489,8 @@ def test_byok_custom_base_requires_model_instead_of_server_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = Settings()
-    settings.llm_api_base = "https://api.kilo.ai/api/gateway"
-    settings.llm_model = "kilo-auto/free"
+    settings.llm_api_base = "https://api.sandbase.ai/v1"
+    settings.llm_model = "deepseek/deepseek-v4.1-flash:free"
     monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
     monkeypatch.setattr(ai_summary, "validate_provider_base", lambda base: base.rstrip("/"))
 
@@ -497,9 +500,9 @@ def test_byok_custom_base_requires_model_instead_of_server_default(
         )
 
     cfg = ai_summary._effective_llm(
-        {"api_key": "private-key", "api_base": "https://api.kilo.ai/api/gateway", "model": None}
+        {"api_key": "private-key", "api_base": "https://api.sandbase.ai/v1", "model": None}
     )
-    assert cfg["model"] == "kilo-auto/free"
+    assert cfg["model"] == "deepseek/deepseek-v4.1-flash:free"
 
 
 def test_parse_llm_content_missing_summary_does_not_leak_raw_json() -> None:
@@ -537,18 +540,18 @@ def test_semantic_only_ignores_unsolicited_noise_when_should_alert_true(
     assert noise_reason is None
 
 
-def test_enrich_change_preserves_subq_tokens_on_llm_dedup_hit(
+def test_enrich_change_preserves_typesafe_tokens_on_llm_dedup_hit(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = Settings()
-    settings.subq_enabled = True
-    settings.subq_api_key = "subq-key"
+    settings.typesafe_enabled = True
+    settings.typesafe_api_key = "typesafe-key"
     settings.llm_api_key = "llm-key"
     monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
     monkeypatch.setattr(
-        subq,
-        "evaluate_subq_decision",
-        lambda **_: subq.SubQDecision(
+        typesafe_decisions,
+        "evaluate_typesafe_decision",
+        lambda **_: typesafe_decisions.TypeSafeDecision(
             is_noise=False,
             noise_probability=0.1,
             noise_reason=None,
@@ -556,7 +559,7 @@ def test_enrich_change_preserves_subq_tokens_on_llm_dedup_hit(
             impact="high",
             confidence=0.9,
             tokens_used=42,
-            model="subq-snap-preview",
+            model="jev-latest",
         ),
     )
     monkeypatch.setattr(
@@ -680,3 +683,559 @@ def test_enrich_change_custom_base_without_model_falls_back_cleanly(
         llm=llm_cfg,
     )
     assert enabled_out.provider == "heuristic"
+
+
+def test_workspace_llm_config_fails_closed_on_undecryptable_key(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import crypto
+
+    monkeypatch.setattr(crypto, "decrypt_secret", lambda _v: None)
+    ws = SimpleNamespace(
+        llm_api_key="enc:v2:corrupt-blob",
+        llm_api_base="https://api.openai.com/v1",
+        llm_model="gpt-4o-mini",
+    )
+    with pytest.raises(ai_summary.WorkspaceLLMKeyError, match="could not be decrypted"):
+        ai_summary.workspace_llm_config(ws)
+
+
+def test_workspace_settings_reports_invalid_llm_key_and_disables_assistant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.routers import workspaces
+    from app.services import crypto
+
+    monkeypatch.setattr(crypto, "decrypt_secret", lambda _v: None)
+    monkeypatch.setattr(
+        "app.config.get_settings",
+        lambda: Settings(
+            app_env="development",
+            ai_summaries_enabled=True,
+            llm_api_key="sk-server-fallback",
+            llm_api_base="https://api.sandbase.ai/v1",
+            llm_model="deepseek/deepseek-v4.1-flash:free",
+        ),
+    )
+    ws = SimpleNamespace(
+        id=uuid.uuid4(),
+        ai_summaries_enabled=True,
+        llm_api_key="enc:v2:corrupt",
+        llm_api_base="https://api.openai.com/v1",
+        llm_model="gpt-4o-mini",
+        resend_api_key=None,
+        email_from=None,
+    )
+    out = workspaces.get_workspace_settings(ws.id, SimpleNamespace(), ws)  # type: ignore[arg-type]
+    assert out["llm_key_invalid"] is True
+    assert out["llm_using_workspace_key"] is False
+    assert out["ai_assistant_available"] is False
+
+
+def test_enrich_change_raise_on_llm_error_propagates_transient_but_not_auth(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    settings = Settings()
+    settings.llm_api_key = "test-key"
+    monkeypatch.setattr(ai_summary, "get_settings", lambda: settings)
+    monkeypatch.setattr(ai_summary, "_dedup_get", lambda _: None)
+
+    def transient_boom(**_k: object):
+        raise RuntimeError("upstream 503")
+
+    monkeypatch.setattr(ai_summary, "_call_llm_combined", transient_boom)
+    with pytest.raises(RuntimeError, match="upstream 503"):
+        ai_summary.enrich_change(
+            workspace_id=uuid.uuid4(),
+            monitor_name="Docs",
+            url="https://example.com",
+            mode="page_content",
+            deterministic_summary="Changed",
+            diff_text="+ new",
+            raise_on_llm_error=True,
+        )
+
+    def auth_boom(**_k: object):
+        req = httpx.Request("POST", "https://api.example/v1/chat/completions")
+        raise httpx.HTTPStatusError("401", request=req, response=httpx.Response(401, request=req))
+
+    monkeypatch.setattr(ai_summary, "_call_llm_combined", auth_boom)
+    out = ai_summary.enrich_change(
+        workspace_id=uuid.uuid4(),
+        monitor_name="Docs",
+        url="https://example.com",
+        mode="page_content",
+        deterministic_summary="Changed",
+        diff_text="+ new",
+        raise_on_llm_error=True,
+    )
+    assert out.provider == "fallback"
+
+
+def test_failover_rejects_truncated_json_finish_reason_length(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import httpx
+
+    calls: list[str] = []
+
+    def fake_post(url: str, headers: dict, payload: dict, **kw: object) -> httpx.Response:
+        calls.append(payload["model"])
+        req = httpx.Request("POST", url)
+        if payload["model"] == "truncated-model":
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "choices": [
+                        {
+                            "message": {"content": '{"category":"pricing","summary":"Pro pl'},
+                            "finish_reason": "length",
+                        }
+                    ]
+                },
+            )
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "choices": [
+                    {
+                        "message": {"content": '{"category":"pricing","summary":"Pro plan up"}'},
+                        "finish_reason": "stop",
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr(ai_summary, "_post_with_retries", fake_post)
+    monkeypatch.setattr(
+        ai_summary, "_candidate_models", lambda primary, base: ["truncated-model", "good-model"]
+    )
+    content, _, used = ai_summary._request_chat_with_failover(
+        base="https://api.example/v1",
+        api_key="key",
+        primary_model="truncated-model",
+        messages=[],
+        temperature=0.2,
+        max_tokens=200,
+        deadline_seconds=5,
+    )
+    assert used == "good-model"
+    assert calls == ["truncated-model", "good-model"]
+    assert "Pro plan up" in content
+
+
+def test_parse_llm_content_strict_bool_prose_fence_and_broken_json() -> None:
+    # Prose before a fenced JSON block should still parse cleanly.
+    fenced = 'Sure, here is the result:\n```json\n{"category":"pricing","summary":"$10 -> $12","should_alert":"unknown"}\n```'
+    cat, summary, is_noise, reason, *_ = _parse_llm_content(fenced, "other")
+    assert cat == "pricing"
+    assert summary == "$10 -> $12"
+    # Ambiguous should_alert must fail open (never suppress).
+    assert is_noise is False
+    assert reason is None
+
+    # Truncated/broken JSON starting with '{' must not leak into summary.
+    _, broken_summary, *_ = _parse_llm_content('{"category":"pricing","summary":"cut off', "other")
+    assert broken_summary == ""
+
+
+def test_format_triage_summary_collapses_newlines_in_reason_and_watch() -> None:
+    formatted = format_triage_summary(
+        "Line one\nLine two",
+        watch_note="only\nprices",
+        detail="Actual change text.",
+    )
+    lines = formatted.splitlines()
+    assert len(lines) == 2
+    assert lines[0] == "[AI triage] Line one Line two (watched: only prices)"
+    assert lines[1] == "Actual change text."
+
+
+def test_try_reserve_and_reconcile_ai_tokens() -> None:
+    from app.models import UsageCounter, Workspace
+    from tests.helpers import sqlite_session_factory
+
+    engine, factory = sqlite_session_factory()
+    try:
+        with factory() as db:
+            ws = Workspace(name="Quota WS", plan="free", plan_status="active")
+            db.add(ws)
+            db.flush()
+            reserved = usage.try_reserve_ai_tokens(db, ws, estimated=1000)
+            assert reserved == 1000
+            usage.reconcile_ai_tokens(db, ws.id, reserved=1000, actual=250)
+            db.commit()
+            counter = db.query(UsageCounter).filter_by(workspace_id=ws.id).one()
+            assert counter.ai_tokens == 250
+
+            # Refunding more than present clamps cleanly at zero.
+            usage.reconcile_ai_tokens(db, ws.id, reserved=900, actual=0)
+            db.commit()
+            db.refresh(counter)
+            assert counter.ai_tokens == 0
+
+            # At the cap, reservation rejects atomically.
+            counter.ai_tokens = 100_000
+            db.commit()
+            with pytest.raises(usage.QuotaExceeded):
+                usage.try_reserve_ai_tokens(db, ws, estimated=1000)
+    finally:
+        engine.dispose()
+
+
+def test_async_pipeline_routes_typesafe_only_deployment(monkeypatch: pytest.MonkeyPatch) -> None:
+    import app.config as app_config
+
+    workspace = SimpleNamespace(
+        id=uuid.uuid4(),
+        ai_summaries_enabled=True,
+        llm_api_key=None,
+        llm_api_base=None,
+        llm_model=None,
+    )
+
+    class _DB:
+        change = None
+
+        def get(self, _model, _key):
+            return workspace
+
+        def add(self, row):
+            self.change = row
+
+        def flush(self):
+            pass
+
+    monkeypatch.setattr(usage, "assert_can_use_ai", lambda *_: None)
+    monkeypatch.setattr(
+        app_config,
+        "get_settings",
+        lambda: Settings(
+            app_env="development",
+            ai_async_enrichment=True,
+            ai_summaries_enabled=True,
+            llm_api_key="",
+            typesafe_enabled=True,
+            typesafe_api_key="ts-key",
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline,
+        "enrich_change",
+        lambda **_k: AIEnrichment(
+            summary="Page: likely content change.",
+            category="content",
+            provider="heuristic",
+        ),
+    )
+
+    db = _DB()
+    monitor = SimpleNamespace(
+        id=uuid.uuid4(),
+        workspace_id=workspace.id,
+        name="Page",
+        url="https://example.com",
+        mode="page_content",
+        watch_note="prices",
+        brand=None,
+        semantic_trigger=None,
+    )
+    ctx = SimpleNamespace(
+        summary="changed",
+        diff_text="+ new",
+        prev_snapshot_id=None,
+        prev_hash=None,
+        suppressed_reason=None,
+    )
+    pipeline._create_change_event(
+        db,  # type: ignore[arg-type]
+        monitor,  # type: ignore[arg-type]
+        SimpleNamespace(id=uuid.uuid4(), content_hash="h"),  # type: ignore[arg-type]
+        SimpleNamespace(id=uuid.uuid4()),  # type: ignore[arg-type]
+        ctx,  # type: ignore[arg-type]
+    )
+    assert db.change.ai_enrichment_pending is True
+
+
+def test_failover_accumulates_truncated_candidate_tokens(monkeypatch: pytest.MonkeyPatch) -> None:
+    import httpx
+
+    monkeypatch.setattr(ai_summary, "_candidate_models", lambda _m, _b: ["first", "second"])
+    calls = 0
+
+    def _fake_post(*_a, **_k):
+        nonlocal calls
+        calls += 1
+        req = httpx.Request("POST", "https://api.example.com/v1/chat/completions")
+        if calls == 1:
+            return httpx.Response(
+                200,
+                request=req,
+                json={
+                    "choices": [
+                        {"finish_reason": "length", "message": {"content": '{"summary":"cut'}}
+                    ],
+                    "usage": {"prompt_tokens": 60, "completion_tokens": 40},
+                },
+            )
+        return httpx.Response(
+            200,
+            request=req,
+            json={
+                "choices": [{"finish_reason": "stop", "message": {"content": '{"summary":"ok"}'}}],
+                "usage": {"prompt_tokens": 12, "completion_tokens": 8},
+            },
+        )
+
+    monkeypatch.setattr(ai_summary, "_post_with_retries", _fake_post)
+    content, tokens, model = ai_summary._request_chat_with_failover(
+        base="https://api.example.com/v1",
+        api_key="k",
+        primary_model="first",
+        messages=[{"role": "user", "content": "hi"}],
+        temperature=0.0,
+        max_tokens=200,
+    )
+    assert content == '{"summary":"ok"}'
+    assert model == "second"
+    assert tokens == 120
+
+
+def test_enrich_change_preserves_typesafe_tokens_on_transient_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import typesafe_decisions
+
+    monkeypatch.setattr(
+        ai_summary,
+        "get_settings",
+        lambda: Settings(
+            app_env="development",
+            ai_summaries_enabled=True,
+            llm_api_key="sk-test",
+            typesafe_enabled=True,
+            typesafe_api_key="ts-key",
+        ),
+    )
+    monkeypatch.setattr(ai_summary, "_dedup_get", lambda _k: None)
+    monkeypatch.setattr(
+        typesafe_decisions,
+        "evaluate_typesafe_decision",
+        lambda **_k: typesafe_decisions.TypeSafeDecision(
+            is_noise=False,
+            noise_probability=0.05,
+            noise_reason=None,
+            category="pricing",
+            impact="high",
+            confidence=0.95,
+            tokens_used=17,
+            model="jev-latest",
+        ),
+    )
+    monkeypatch.setattr(
+        ai_summary, "_call_llm_combined", lambda **_k: (_ for _ in ()).throw(TimeoutError("boom"))
+    )
+
+    with pytest.raises(ai_summary.TransientLLMError) as exc_info:
+        ai_summary.enrich_change(
+            workspace_id=uuid.uuid4(),
+            monitor_name="Pricing",
+            url="https://example.com/pricing",
+            mode="page_content",
+            deterministic_summary="Changed",
+            diff_text="+ $29",
+            watch_note="pricing",
+            raise_on_llm_error=True,
+        )
+    assert exc_info.value.tokens_used == 17
+
+
+def test_reconcile_ai_tokens_targets_owning_counter_across_midnight() -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.models import UsageCounter, Workspace
+    from tests.helpers import sqlite_session_factory
+
+    engine, factory = sqlite_session_factory()
+    try:
+        with factory() as db:
+            ws = Workspace(name="Midnight WS", plan="free", plan_status="active")
+            db.add(ws)
+            db.flush()
+            reserved, counter_id = usage.try_reserve_ai_tokens_for_counter(db, ws, estimated=1000)
+            assert reserved == 1000
+            assert counter_id is not None
+            # Simulate UTC midnight rollover by moving the reservation row to yesterday.
+            yesterday = datetime.now(UTC).replace(
+                hour=0, minute=0, second=0, microsecond=0
+            ) - timedelta(days=1)
+            old_counter = db.get(UsageCounter, counter_id)
+            assert old_counter is not None
+            old_counter.period_start = yesterday
+            today_counter = UsageCounter(
+                workspace_id=ws.id,
+                period_start=yesterday + timedelta(days=1),
+                ai_tokens=400,
+            )
+            db.add(today_counter)
+            db.commit()
+
+            usage.reconcile_ai_tokens(db, ws.id, reserved=reserved, actual=0, counter_id=counter_id)
+            db.commit()
+            db.refresh(old_counter)
+            db.refresh(today_counter)
+            assert old_counter.ai_tokens == 0
+            assert today_counter.ai_tokens == 400
+    finally:
+        engine.dispose()
+
+
+def test_discord_content_stays_within_2000_chars_with_many_code_fences(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.workers import notifications
+
+    captured: dict = {}
+
+    class _Resp:
+        def raise_for_status(self):
+            pass
+
+    def _fake_post(_url, payload):
+        captured["payload"] = payload
+        return _Resp()
+
+    monkeypatch.setattr(notifications, "_pinned_post", _fake_post)
+    raw_body = "```" * 700
+    notifications._send_discord("https://discord.example/hook", "Title " + "x" * 200, raw_body)
+    assert len(captured["payload"]["content"]) <= 2000
+
+    # Even an oversized title stays strictly within 2000 chars.
+    notifications._send_discord("https://discord.example/hook", "t" * 2500, "body")
+    assert len(captured["payload"]["content"]) <= 2000
+
+
+def test_recovery_paths_schedule_deferred_screenshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.models import ChangeEvent, Monitor, MonitorRun, Snapshot, Workspace
+    from app.services import pipeline as pl
+    from app.workers import ai_enrich
+    from tests.helpers import sqlite_session_factory
+
+    engine, factory = sqlite_session_factory()
+    enqueued: list[tuple] = []
+    monkeypatch.setattr(
+        pl,
+        "_enqueue_alert_screenshot",
+        lambda cid, mid, mode, is_noise=False: enqueued.append((cid, mid, mode, is_noise)),
+    )
+    monkeypatch.setattr(ai_enrich, "SessionLocal", factory)
+    monkeypatch.setattr(ai_enrich, "_dispatch_recovery_notifications", lambda *_: None)
+    monkeypatch.setattr(pl, "_queue_notifications", lambda *_a, **_k: ([uuid.uuid4()], []))
+    try:
+        with factory() as db:
+            now = datetime.now(UTC)
+            ws = Workspace(name="Recover WS", plan="free", plan_status="active")
+            db.add(ws)
+            db.flush()
+            mon = Monitor(
+                workspace_id=ws.id,
+                name="M",
+                url="https://example.com",
+                mode="page_content",
+                next_run_at=now,
+                screenshots_enabled=True,
+            )
+            db.add(mon)
+            db.flush()
+            run = MonitorRun(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                config_version=1,
+                idempotency_key="recover-shot-run-1",
+                scheduled_at=now,
+                status="succeeded",
+            )
+            db.add(run)
+            db.flush()
+            snap = Snapshot(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                run_id=run.id,
+                content_hash="abc",
+                raw_object_key="raw/1",
+                byte_size=10,
+            )
+            db.add(snap)
+            db.flush()
+            ce = ChangeEvent(
+                workspace_id=ws.id,
+                monitor_id=mon.id,
+                run_id=run.id,
+                new_snapshot_id=snap.id,
+                new_hash="abc",
+                diff_summary="changed",
+                ai_summary="[Pending AI analysis] changed",
+                ai_enrichment_pending=True,
+                is_noise=False,
+                created_at=now - timedelta(hours=1),
+            )
+            db.add(ce)
+            db.commit()
+            ws_id = ws.id
+            ce_id = ce.id
+            mon_id = mon.id
+
+        ai_enrich.recover_exhausted_enrichment.fn(
+            {"args": [str(ce_id), "+ new line"], "kwargs": {}},
+            {"retries": 3},
+        )
+        assert enqueued == [(ce_id, mon_id, "page_content", False)]
+
+        # Also cover recover_stale_ai_enrichments.
+        enqueued.clear()
+        with factory() as db:
+            run2 = MonitorRun(
+                workspace_id=ws_id,
+                monitor_id=mon_id,
+                config_version=1,
+                idempotency_key="recover-shot-run-2",
+                scheduled_at=now,
+                status="succeeded",
+            )
+            db.add(run2)
+            db.flush()
+            snap2 = Snapshot(
+                workspace_id=ws_id,
+                monitor_id=mon_id,
+                run_id=run2.id,
+                content_hash="def",
+                raw_object_key="raw/2",
+                byte_size=10,
+            )
+            db.add(snap2)
+            db.flush()
+            ce2 = ChangeEvent(
+                workspace_id=ws_id,
+                monitor_id=mon_id,
+                run_id=run2.id,
+                new_snapshot_id=snap2.id,
+                new_hash="def",
+                diff_summary="changed2",
+                ai_summary="[Pending AI analysis] changed2",
+                ai_enrichment_pending=True,
+                is_noise=False,
+                created_at=now - timedelta(hours=2),
+            )
+            db.add(ce2)
+            db.commit()
+            ce2_id = ce2.id
+            assert ai_enrich.recover_stale_ai_enrichments(db, now=now) == 1
+        assert enqueued == [(ce2_id, mon_id, "page_content", False)]
+    finally:
+        engine.dispose()

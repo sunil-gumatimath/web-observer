@@ -309,6 +309,7 @@ export default function AlertsPage() {
 				const haystack = [
 					a.monitor_name,
 					a.monitor_url,
+					a.title,
 					a.ai_summary,
 					a.diff_summary,
 					a.change_category,
