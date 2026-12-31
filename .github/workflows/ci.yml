@@ -214,27 +214,31 @@ jobs:
   container:
     name: Docker image and Compose validation
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: monitor
-          POSTGRES_PASSWORD: monitor
-          POSTGRES_DB: web_observer_test
-        ports: ["5432:5432"]
-        options: >-
-          --health-cmd "pg_isready -U monitor -d web_observer_test"
-          --health-interval 5s --health-timeout 5s --health-retries 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      # Start Postgres in the background so image pull/init overlaps the Docker
+      # build instead of blocking it via `services:` (~13-15s saved per run).
+      - name: Start Postgres in background
+        run: |
+          docker run -d --name ci-postgres \
+            -e POSTGRES_USER=monitor \
+            -e POSTGRES_PASSWORD=monitor \
+            -e POSTGRES_DB=web_observer_test \
+            -p 5432:5432 \
+            postgres:16-alpine
       - name: Validate Compose configuration
         run: |
           touch backend/.env frontend/.env.local
           docker compose config --quiet
+      # Build directly with the host Docker daemon's BuildKit instead of a
+      # `docker-container` buildx builder: eliminates ~14s buildx container
+      # setup/teardown and the ~60s `--load` tarball export/import round-trip.
       - name: Build application image
+        env:
+          DOCKER_BUILDKIT: "1"
         run: >-
-          docker buildx build --load --tag web-observer:ci
+          docker build --tag web-observer:ci
           --build-arg NEXT_PUBLIC_API_BASE_URL=http://127.0.0.1:8002
           .
       # An image that builds but cannot start (bad entrypoint, migration, or
@@ -242,6 +246,13 @@ jobs:
       # service and prove /health and /ready answer.
       - name: Smoke-test the built image
         run: |
+          for _ in $(seq 1 30); do
+            if docker exec ci-postgres pg_isready -U monitor -d web_observer_test >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec ci-postgres pg_isready -U monitor -d web_observer_test
           # Ephemeral, generated per run: nothing secret-shaped is committed.
           {
             echo "APP_ENV=production"
@@ -273,4 +284,4 @@ jobs:
         run: docker logs web-observer-smoke || true
       - name: Stop container
         if: always()
-        run: docker rm -f web-observer-smoke || true
+        run: docker rm -f web-observer-smoke ci-postgres || true
