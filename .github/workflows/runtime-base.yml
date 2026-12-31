@@ -65,6 +65,8 @@ jobs:
         run: |
           docker build \
             --target runtime-base \
+            --provenance=false \
+            --label "org.opencontainers.image.source=https://github.com/${{ github.repository }}" \
             --tag "${{ steps.meta.outputs.ref }}" \
             .
           docker push "${{ steps.meta.outputs.ref }}"
