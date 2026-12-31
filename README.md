@@ -405,3 +405,4 @@ After editing the ruleset JSON, re-apply it:
 gh api --method PUT repos/sunil-gumatimath/web-observer/rulesets/27852901 \
   --input .github/rulesets/main.json
 ```
+
