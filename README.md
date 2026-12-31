@@ -18,7 +18,7 @@ Web Observer is a web change-detection and alerting platform. You create a monit
 - **Runs anywhere:** local processes against hosted Neon Postgres and local Redis, with opt-in $0 Cloudflare edge features for share-page caching, R2 snapshots, and URL Scanner security verdicts.
 - **Built for teams:** workspaces, RBAC, audit log, API keys, invite links, public share pages, and per-workspace BYO keys.
 
-> **Status:** Phases 0 through 7 complete. Post-roadmap work added the alerts inbox, conditional thresholds (including stock tracking and keyword filters), AI triage, Redis dedup caching, tags, run-log exports, brand enrichment, encrypted webhook secrets and HTTP request headers, JS selector previews, `wait_selector`, visual masks with `.diff.png` highlight overlays, and per-principal rate limits. Schema head: Alembic `035_brand_jsonb_snapshot_ws_idx`. Test counts change as fixes land, so [CI](.github/workflows/ci.yml) is the source of truth.
+> **Status:** Phases 0 through 7 complete. Post-roadmap work added the alerts inbox, conditional thresholds (including stock tracking and keyword filters), AI triage, Redis dedup caching, tags, run-log exports, brand enrichment, encrypted webhook secrets and HTTP request headers, JS selector previews, `wait_selector`, visual masks with `.diff.png` highlight overlays, and per-principal rate limits. Schema head: Alembic `035_brand_jsonb_snapshot_ws_idx`. Test counts change as fixes land, so [CI](.github/workflows/ci.yml) is the source of truth (status snapshot: Dec 2026).
 
 ## Architecture
 
@@ -28,7 +28,7 @@ Stack: **Next.js** (App Router, React 19, GitHub OAuth, Tailwind) → **FastAPI*
 
 ### At a glance (10-second view)
 
-In brief: who talks to what. The component map below expands it.
+In brief: who talks to what.
 
 ```mermaid
 flowchart LR
@@ -62,117 +62,7 @@ flowchart LR
     EDGE -.-> SRC
 ```
 
-### Component map
-
-```mermaid
-flowchart TB
-    subgraph Browser["Browser"]
-        UI["Next.js UI · :3000<br/>GitHub OAuth · live SSE · visual diff viewer"]
-    end
-
-    subgraph Procs["Local processes"]
-        API["FastAPI · :8002<br/>REST /api/v1 · SSE streams · /metrics"]
-        SCHED["Scheduler<br/>claims due monitors<br/>60s lease + stuck-run reaper"]
-        WHTTP["HTTP check worker<br/>http_checks queue"]
-        WBROWSER["Browser check worker<br/>Playwright subprocess<br/>browser_checks queue"]
-        WNOTIFY["Notification workers<br/>notifications queue"]
-        JOBS["Digest + Retention jobs<br/>standalone loops (optional)"]
-    end
-
-    subgraph Stores["Data stores"]
-        PG[("Neon Postgres<br/>monitors · runs · snapshots · changes")]
-        RD[("Redis<br/>queues · rate limits · SSE wakeup hints")]
-        ST[("Snapshots<br/>./data/snapshots or S3/R2")]
-    end
-
-    subgraph Edge["Cloudflare edge: opt-in, free tier"]
-        SCS["share-cache worker<br/>caches /share/ on the app hostname (routes + CACHE_HOST)"]
-        SCAN["URL Scanner<br/>security_scan verdicts"]
-    end
-
-    TARGET["Monitored web pages"]
-    CHANNELS["Resend · Slack · Discord"]
-    GITHUB["GitHub OAuth 2.0"]
-
-    UI -->|"REST + SSE"| API
-    API <--> GITHUB
-    API <--> PG
-    API -->|"manual run / import"| RD
-    SCHED <--> PG
-    SCHED -->|"enqueue checks"| RD
-    RD --> WHTTP
-    RD --> WBROWSER
-    RD --> WNOTIFY
-    WHTTP <--> PG
-    WBROWSER <--> PG
-    WNOTIFY <--> PG
-    WHTTP --> ST
-    WBROWSER --> ST
-    WHTTP --> TARGET
-    WBROWSER --> TARGET
-    WHTTP -->|"security_scan mode"| SCAN
-    WNOTIFY --> CHANNELS
-    JOBS <--> PG
-    JOBS --> CHANNELS
-    UI -.->|"/share/ pages"| SCS
-```
-
-The full module diagram, ERD, and manual-run sequences live in [docs/architecture.md](docs/architecture.md).
-
-### A check from start to finish
-
-```mermaid
-sequenceDiagram
-    actor You
-    participant UI as Next.js UI
-    participant API as FastAPI
-    participant DB as Neon Postgres
-    participant S as Scheduler
-    participant Q as Redis queue
-    participant W as Check workers
-    participant P as Target page
-    participant N as Notify channels
-
-    You->>UI: Create monitor (URL + mode)
-    UI->>API: POST /monitors
-    API->>DB: Save monitor + queue immediate first check
-    loop Every minute
-        S->>DB: Claim due monitors (FOR UPDATE SKIP LOCKED, 60s lease)
-        S->>Q: Enqueue check jobs
-    end
-    Q->>W: Run check (HTTP or Playwright)
-    W->>P: Fetch page
-    P-->>W: Content
-    W->>DB: Hash + snapshot + compare to previous run
-    alt First success
-        W->>DB: Save baseline (no alert)
-    else Unchanged (hash or visual pHash)
-        W-->>UI: Quiet, adaptive interval may stretch
-    else Changed
-        W->>DB: Save diff + AI summary (thresholds + noise triage applied)
-        W->>Q: Enqueue notifications
-        Q->>W: Deliver
-        W-->>N: Email · Slack · Discord · signed webhook
-    end
-    W-->>UI: SSE live update on the monitor detail page
-```
-
-### What happens on a change
-
-```mermaid
-flowchart LR
-    A["Fetch"] --> B{"HTTP error or<br/>empty extraction?"}
-    B -->|yes| FAIL["Run failed<br/>logged; failure alert after N"]
-    B -->|no| C["Hash content"]
-    C --> D{"First success?"}
-    D -->|yes| BASE["Baseline, no alert"]
-    D -->|no| E{"Hash / visual pHash<br/>same as previous?"}
-    E -->|yes| SAME["Unchanged, no alert"]
-    E -->|no| F{"Conditional thresholds +<br/>watch-note AI triage"}
-    F -->|"noise or below threshold"| NOISE["Held in Alerts inbox<br/>is_noise=true · no notify"]
-    F -->|signal| CHANGE["Change event<br/>diff + AI summary<br/>+ screenshot if enabled"]
-    CHANGE --> G["Notify channels ·<br/>signed webhooks · inbox"]
-```
+The component map, end-to-end check sequence, pipeline flow, module diagram, and ERD live in [docs/architecture.md](docs/architecture.md).
 
 <details>
 <summary><strong>Under the hood (for contributors)</strong></summary>
@@ -330,27 +220,66 @@ A short tour of what the platform does. Expand the reference for the full detail
 
 ### Monitoring modes
 
-`page_content` (main content, optional CSS selector scoping, plain-text files verbatim, `js_required` + `wait_selector` for SPAs) · `site_links` (sitemap URL set) · `rss_feed` (RSS/Atom entries) · `readme` (GitHub README via `owner/repo` or URL, GitHub API first, then bounded raw fallbacks) · `product_price` (price + currency with optional selector scoping, `ignore_selectors`, and `track_stock` availability, daily schedule by default) · `list_items` (links under a CSS selector) · `json_field` (scalar or `[*]` wildcard JSONPath over `GET`/`POST` with encrypted custom `request_headers`) · `visual` (perceptual screenshot comparison: 256-bit pHash, threshold 8, `ignore_selectors` masks, `wait_selector`, before/after slider + `.diff.png` pixel-diff highlight) · `security_scan` (Cloudflare URL Scanner verdict + technology inventory; needs API token, plain HTTP only) · `html_meta` (title, meta tags, canonical/alternate URLs, JSON-LD types, script srcs; plain HTTP only). Also: point-and-click CSS-selector picker (with on-demand JS preview toggle), opt-in screenshots on signal changes (every run for `visual`), watch notes, up to 10 tags in UI and API, bulk CSV/JSON import/export with sitemap batch creation, adaptive scheduling, chartable scalar value history for `product_price` and `json_field` via `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/value-history`, and a public status badge (`GET .../badge.svg`, no auth, the monitor UUID in the URL is the capability token). Details and limits: [docs/guides/monitoring-modes.md](docs/guides/monitoring-modes.md).
+- `page_content` — main content, optional CSS selector scoping, plain-text files verbatim, `js_required` + `wait_selector` for SPAs
+- `site_links` — sitemap URL set
+- `rss_feed` — RSS/Atom entries
+- `readme` — GitHub README via `owner/repo` or URL, GitHub API first, then bounded raw fallbacks
+- `product_price` — price + currency with optional selector scoping, `ignore_selectors`, and `track_stock` availability; daily schedule by default
+- `list_items` — links under a CSS selector
+- `json_field` — scalar or `[*]` wildcard JSONPath over `GET`/`POST` with encrypted custom `request_headers`
+- `visual` — perceptual screenshot comparison: 256-bit pHash, threshold 8, `ignore_selectors` masks, `wait_selector`, before/after slider + `.diff.png` pixel-diff highlight
+- `security_scan` — Cloudflare URL Scanner verdict + technology inventory; needs API token, plain HTTP only
+- `html_meta` — title, meta tags, canonical/alternate URLs, JSON-LD types, script srcs; plain HTTP only
+- Point-and-click CSS-selector picker (with on-demand JS preview toggle), opt-in screenshots on signal changes (every run for `visual`), watch notes, up to 10 tags in UI and API
+- Bulk CSV/JSON import/export with sitemap batch creation, adaptive scheduling
+- Chartable scalar value history for `product_price` and `json_field` via `GET /api/v1/workspaces/{id}/monitors/{monitor_id}/value-history`
+- Public status badge (`GET .../badge.svg`, no auth, the monitor UUID in the URL is the capability token)
+- Details and limits: [docs/guides/monitoring-modes.md](docs/guides/monitoring-modes.md)
 
 ### Change intelligence
 
-GitHub-style unified/split diffs plus readable views for list/price/value modes · optional AI summaries (heuristic default, any OpenAI-compatible gateway via `LLM_API_BASE`, catalog at `GET /api/v1/model-catalog`) · optional TypeSafe AI Decisions triage gate (`TYPESAFE_ENABLED`, model `jev-latest`) for noise rejection, category and impact scoring before summarization · per-monitor `watch_note` relevance filter marking routine noise `is_noise=true` (held in inbox, excluded from notifications/digests, fails open on LLM error) · plain-English semantic triggers · per-monitor `alert_config` JSONB: `track_stock`, `price_below`/`price_above` for `product_price`, `value_below`/`value_above` for scalar `json_field`, plus `percent_change`, `list_min_added`/`list_min_removed`, `min_diff_chars`, plain-text `keyword_must_include`/`keyword_must_exclude`, regex must/must-not-match (oversized, unparseable or >50 ms regexes suppress with an explicit reason) · per-plan daily notification quotas and a 60-minute failure-notice cooldown · change Q&A (`POST /changes/{id}/ask-ai`, 5/minute, text modes only — visual monitors return 400) · alerts inbox with `is_read`/`is_noise` and Signal/Unread/Noise filters.
+- GitHub-style unified/split diffs plus readable views for list/price/value modes
+- Optional AI summaries (heuristic default, any OpenAI-compatible gateway via `LLM_API_BASE`, catalog at `GET /api/v1/model-catalog`)
+- Optional TypeSafe AI Decisions triage gate (`TYPESAFE_ENABLED`, model `jev-latest`) for noise rejection, category and impact scoring before summarization
+- Per-monitor `watch_note` relevance filter marking routine noise `is_noise=true` (held in inbox, excluded from notifications/digests, fails open on LLM error)
+- Plain-English semantic triggers
+- Per-monitor `alert_config` JSONB: `track_stock`, `price_below`/`price_above` for `product_price`, `value_below`/`value_above` for scalar `json_field`, plus `percent_change`, `list_min_added`/`list_min_removed`, `min_diff_chars`, plain-text `keyword_must_include`/`keyword_must_exclude`, regex must/must-not-match (oversized, unparseable or >50 ms regexes suppress with an explicit reason)
+- Per-plan daily notification quotas and a 60-minute failure-notice cooldown
+- Change Q&A (`POST /changes/{id}/ask-ai`, 5/minute, text modes only — visual monitors return 400)
+- Alerts inbox with `is_read`/`is_noise` and Signal/Unread/Noise filters
 
 ### Alerting & delivery
 
-Email (Resend), Slack and Discord webhooks with Send-test buttons · HMAC-signed (`X-MTW-Signature`) webhook deliveries with log and exponential backoff, secrets encrypted at rest · atomic outbox/webhook claiming with attempt caps and an abandoned-row reaper (no double-sends after retries) · daily/weekly workspace digests with noise excluded · failure alerts after N consecutive failures (`CONSECUTIVE_FAILURE_NOTIFY_THRESHOLD`).
+- Email (Resend), Slack and Discord webhooks with Send-test buttons
+- HMAC-signed (`X-MTW-Signature`) webhook deliveries with log and exponential backoff, secrets encrypted at rest
+- Atomic outbox/webhook claiming with attempt caps and an abandoned-row reaper (no double-sends after retries)
+- Daily/weekly workspace digests with noise excluded
+- Failure alerts after N consecutive failures (`CONSECUTIVE_FAILURE_NOTIFY_THRESHOLD`)
 
 ### Data & observability
 
-Logs page with outcome and monitor/date filters (`GET /api/v1/workspaces/{id}/runs`, 15s refresh) · CSV/JSON export (`GET /api/v1/workspaces/{id}/export/runs?format=csv\|json`, 20k cap, audited) · per-monitor SSE (1-hour lifetime, 15s heartbeats, Redis wakeup hints, 1.5s poll fallback without Redis) · change-activity card (7/14/30-day ranges, trend vs prior period) · Prometheus counters at `GET /metrics` for monitor totals, 24h runs/changes, and outbox/webhook backlog.
+- Logs page with outcome and monitor/date filters (`GET /api/v1/workspaces/{id}/runs`, 15s refresh)
+- CSV/JSON export (`GET /api/v1/workspaces/{id}/export/runs?format=csv\|json`, 20k cap, audited)
+- Per-monitor SSE (1-hour lifetime, 15s heartbeats, Redis wakeup hints, 1.5s poll fallback without Redis)
+- Change-activity card (7/14/30-day ranges, trend vs prior period)
+- Prometheus counters at `GET /metrics` for monitor totals, 24h runs/changes, and outbox/webhook backlog
 
 ### Platform & security
 
-RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace switching · `mtw_...` API keys · free/pro/business/enterprise quota tiers (`GET /api/v1/billing/plans` read-only catalog; Stripe billing removed) · managed or per-workspace BYO keys (`LLM_API_*`, `RESEND_API_KEY`) · opaque-token `/share/{token}` pages (unguessable, hashed at rest, expiring, no login) · brand-aware dashboard (logo/title/description/hero re-hosted, favicon fallback in inbox) · retention: unreferenced snapshots 30 days, referenced snapshot objects 90 days (`SNAPSHOT_OBJECT_RETENTION_DAYS`), runs 90 days, change events survive run cleanup (migration `015`) · SSRF-pinned fetcher with redirect re-validation, ReDoS/size-capped regexes, input length caps, HKDF-purposed crypto, [threat model](docs/security/threat-model.md).
+- RBAC (owner/admin/member/viewer), audit log, expiring invite links, workspace switching
+- `mtw_...` API keys
+- Free/pro/business/enterprise quota tiers (`GET /api/v1/billing/plans` read-only catalog; Stripe billing removed)
+- Managed or per-workspace BYO keys (`LLM_API_*`, `RESEND_API_KEY`)
+- Opaque-token `/share/{token}` pages (unguessable, hashed at rest, expiring, no login)
+- Brand-aware dashboard (logo/title/description/hero re-hosted, favicon fallback in inbox)
+- Retention: unreferenced snapshots 30 days, referenced snapshot objects 90 days (`SNAPSHOT_OBJECT_RETENTION_DAYS`), runs 90 days, change events survive run cleanup (migration `015`)
+- SSRF-pinned fetcher with redirect re-validation, ReDoS/size-capped regexes, input length caps, HKDF-purposed crypto, [threat model](docs/security/threat-model.md)
 
 ### Cloudflare free tier (optional)
 
-Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`). The `share-cache` Worker's shipped configuration is inert (routes disabled, `CACHE_HOST` empty) until configured for your domain. Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md).
+- Opt-in and inactive until configured: R2 snapshots (`STORAGE_BACKEND=s3`), URL Scanner for `security_scan`, R2 screenshot CDN (`NEXT_PUBLIC_SCREENSHOT_CDN_URL`), cookie-less Web Analytics (`NEXT_PUBLIC_CF_BEACON_TOKEN`)
+- The `share-cache` Worker's shipped configuration is inert (routes disabled, `CACHE_HOST` empty) until configured for your domain
+- Full setup: [docs/guides/cloudflare-free-features.md](docs/guides/cloudflare-free-features.md)
 
 Monitor previews are snapshots from the last successful check, not live views. With `STORAGE_BACKEND=local` they live on the machine that ran the check; moving the database needs fresh runs (or S3 storage). Bot-protected, login-only, and private-network URLs can fail even if accepted. See [fetch reliability](docs/guides/monitoring-modes.md#fetch-reliability-and-previews).
 
