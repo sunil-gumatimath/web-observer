@@ -75,7 +75,6 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.backend != 'false' }}
     timeout-minutes: 10
     runs-on: ubuntu-latest
-    timeout-minutes: 10
     defaults:
       run:
         working-directory: backend
@@ -345,7 +344,6 @@ jobs:
     if: ${{ !cancelled() && needs.changes.outputs.container != 'false' }}
     timeout-minutes: 15
     runs-on: ubuntu-latest
-    timeout-minutes: 15
     permissions:
       contents: read
       packages: read
