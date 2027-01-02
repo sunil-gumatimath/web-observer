@@ -124,7 +124,8 @@ the app makes **zero** analytics network calls until you opt in.
 | Cross-site tracking | **None** |
 | Fingerprinting | **None** |
 | Personal data | **None**, no IP addresses, no user agents stored |
-| Data retention | 24 hours, aggregated |
+| Data retention | Unsampled beacon data is kept for 7 days; older data is aggregated to around 10% of its original volume. Data is accessible for the previous six months ([Cloudflare FAQ](https://developers.cloudflare.com/web-analytics/faq/)). |
+| Dashboard default range | Previous 24 hours; this is a display default, not the retention period. |
 
 It reports aggregate page views, unique visitors, referrers, and Core Web
 Vitals (LCP, CLS, INP) for the hostname the script is served from. Because it
